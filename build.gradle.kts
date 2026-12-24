@@ -29,16 +29,20 @@ tasks.register("verifyArchitecture") {
 
             val forbiddenPrefixes = listOf(
                 ".claude/",
+                ".codex/",
                 ".gradle/",
                 ".idea/",
                 ".kotlin/",
+                ".pi/",
                 "app/.cxx/",
                 "app/release/",
                 "build/",
                 "io/",
                 "key/",
+                "local/",
                 "local_docs/",
                 "log/",
+                "output/",
                 "target_app/",
                 "tmp_jadx_async/",
                 "tools/",
@@ -73,7 +77,8 @@ tasks.register("verifyArchitecture") {
                     val normalized = path.replace('\\', '/').lowercase()
                     val fileName = normalized.substringAfterLast('/')
                     val extension = fileName.substringAfterLast('.', missingDelimiterValue = "")
-                    normalized == "local.properties" ||
+                    normalized == "agents.md" ||
+                        normalized == "local.properties" ||
                         normalized == "build.log" ||
                         (fileName.startsWith(".env") && fileName != ".env.example") ||
                         forbiddenPrefixes.any(normalized::startsWith) ||

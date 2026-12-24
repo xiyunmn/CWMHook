@@ -15,6 +15,7 @@ import android.view.WindowManager
 import android.widget.FrameLayout
 import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
 import com.xiyunmn.cwmhook.core.runtime.ModuleViewTaskRegistry
+import com.xiyunmn.cwmhook.core.runtime.ModuleSystemBarWindows
 import com.xiyunmn.cwmhook.ui.common.PanelTheme
 import java.util.WeakHashMap
 
@@ -56,6 +57,7 @@ object ModuleSettingsPageWindow {
 
         val theme = PanelTheme.from(activity)
         val dialog = Dialog(activity, android.R.style.Theme_Material_NoActionBar).apply {
+            ModuleSystemBarWindows.mark(window)
             requestWindowFeature(Window.FEATURE_NO_TITLE)
             setCanceledOnTouchOutside(false)
         }

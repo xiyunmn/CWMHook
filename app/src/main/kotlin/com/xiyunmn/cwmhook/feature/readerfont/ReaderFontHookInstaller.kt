@@ -2,9 +2,9 @@ package com.xiyunmn.cwmhook.feature.readerfont
 
 import android.app.Activity
 import android.content.Context
-import android.content.Intent
 import com.xiyunmn.cwmhook.core.XposedCompat
 import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
+import com.xiyunmn.cwmhook.core.runtime.ModuleFilePicker
 import com.xiyunmn.cwmhook.host.CiweiMaoClasses
 import io.github.libxposed.api.XposedModule
 
@@ -22,7 +22,7 @@ internal class ReaderFontHookInstaller(
     fun install(module: XposedModule, classLoader: ClassLoader) {
         hookFontProvider(module, classLoader)
         hookTextTypeActivity(module, classLoader)
-        hookActivityResult(module)
+        textTypeResultHookInstalled = ModuleFilePicker.install(module)
         hookReaderTextSetting(module, classLoader)
     }
 
@@ -102,39 +102,6 @@ internal class ReaderFontHookInstaller(
                 textTypeChooseHookInstalled = true
                 ModuleFileLogger.i(logTag, "TextTypeActivity choose hook installed")
             }
-        }
-    }
-
-    private fun hookActivityResult(module: XposedModule) {
-        if (textTypeResultHookInstalled) {
-            return
-        }
-        val method = Activity::class.java.getDeclaredMethod(
-            "onActivityResult",
-            Int::class.javaPrimitiveType,
-            Int::class.javaPrimitiveType,
-            Intent::class.java,
-        ).also { it.isAccessible = true }
-        val hooked = XposedCompat.hookAfter(module, method, "$logTag.Activity.onActivityResult") { chain ->
-            val activity = chain.thisObject as? Activity ?: return@hookAfter
-            val requestCode = chain.getArg(0) as? Int ?: return@hookAfter
-            val resultCode = chain.getArg(1) as? Int ?: return@hookAfter
-            val data = chain.getArg(2) as? Intent
-            if (activity.javaClass.name == CiweiMaoClasses.READER_TEXT_TYPE_ACTIVITY) {
-                settingsInjector.handleActivityResult(
-                    activity = activity,
-                    activityClass = activity.javaClass,
-                    requestCode = requestCode,
-                    resultCode = resultCode,
-                    data = data,
-                )
-            } else {
-                settingsInjector.handleImportResult(activity, requestCode, resultCode, data)
-            }
-        }
-        if (hooked) {
-            textTypeResultHookInstalled = true
-            ModuleFileLogger.i(logTag, "TextTypeActivity result hook installed")
         }
     }
 

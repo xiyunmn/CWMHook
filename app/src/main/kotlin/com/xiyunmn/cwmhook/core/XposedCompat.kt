@@ -1,6 +1,7 @@
 ﻿package com.xiyunmn.cwmhook.core
 
 import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
+import com.xiyunmn.cwmhook.core.runtime.HookDiagnostics
 import io.github.libxposed.api.XposedInterface
 import io.github.libxposed.api.XposedModule
 import java.lang.reflect.Executable
@@ -18,9 +19,21 @@ object XposedCompat {
     @Volatile
     private var retiring = false
 
-    private val replacementLock = Any()
-    private var oldHandlesById: MutableMap<String, ArrayDeque<XposedInterface.HookHandle>>? = null
-    private var consumedOldHandles: MutableSet<XposedInterface.HookHandle>? = null
+    private val registrationLock = Any()
+    // Executable equality includes the declaring Class, so distinct host loaders cannot alias.
+    private val installed = mutableMapOf<Executable, MutableSet<String>>()
+    private var replacement: Replacement? = null
+
+    private class Replacement(handles: List<XposedInterface.HookHandle>) {
+        val pending = Collections.newSetFromMap(IdentityHashMap<XposedInterface.HookHandle, Boolean>())
+        val byId = handles.groupBy { runCatching { it.id }.getOrNull() }
+        var added = 0
+        var failures = 0
+
+        init {
+            pending.addAll(handles)
+        }
+    }
 
     fun attach(module: XposedModule) {
         this.module = module
@@ -38,32 +51,25 @@ object XposedCompat {
     fun isRetiring(): Boolean = retiring
 
     fun beginHookReplacement(oldHandles: List<XposedInterface.HookHandle>) {
-        synchronized(replacementLock) {
-            oldHandlesById = buildMap<String, ArrayDeque<XposedInterface.HookHandle>> {
-                oldHandles.forEach { handle ->
-                    val id = runCatching { handle.id }.getOrNull() ?: return@forEach
-                    getOrPut(id) { ArrayDeque() }.addLast(handle)
-                }
-            }.toMutableMap()
-            consumedOldHandles = Collections.newSetFromMap(IdentityHashMap())
-        }
+        synchronized(registrationLock) { replacement = Replacement(oldHandles) }
     }
 
-    fun finishHookReplacement(oldHandles: List<XposedInterface.HookHandle>) {
-        val consumed = synchronized(replacementLock) {
-            val result = consumedOldHandles.orEmpty().toSet()
-            oldHandlesById = null
-            consumedOldHandles = null
-            result
+    fun finishHookReplacement(): String {
+        val batch = synchronized(registrationLock) {
+            checkNotNull(replacement).also { replacement = null }
         }
-        oldHandles.forEach { handle ->
-            if (handle !in consumed) {
-                runCatching { handle.unhook() }
-                    .onFailure { throwable ->
-                        ModuleFileLogger.w(TAG, "Failed to remove obsolete hot-reload hook id=${runCatching { handle.id }.getOrNull()}", throwable)
-                    }
+        val replaced = batch.byId.values.sumOf { it.size } - batch.pending.size
+        var removed = 0
+        for (obsolete in batch.pending) {
+            try {
+                obsolete.unhook()
+                removed++
+            } catch (failure: Throwable) {
+                batch.failures++
+                ModuleFileLogger.w(TAG, "Failed to remove obsolete hook", failure)
             }
         }
+        return "热重载 · 替换 $replaced，新增 ${batch.added}，卸载 $removed，失败 ${batch.failures}"
     }
 
     fun hookAfter(
@@ -85,13 +91,9 @@ object XposedCompat {
         after: (XposedInterface.Chain) -> Unit,
     ): Boolean {
         return installHook(module, executable, feature) { chain ->
-            if (retiring) {
-                chain.proceed()
-            } else {
-                    val result = chain.proceed()
-                    after(chain)
-                    result
-                }
+            val result = chain.proceed()
+            if (!retiring) after(chain)
+            result
         }
     }
 
@@ -114,12 +116,17 @@ object XposedCompat {
         intercept: (XposedInterface.Chain) -> Any?,
     ): Boolean {
         return installHook(module, executable, feature) { chain ->
-            if (retiring) chain.proceed() else intercept(chain)
+            intercept(chain)
         }
     }
 
     fun findClassOrNull(name: String, classLoader: ClassLoader): Class<*>? {
-        return runCatching { Class.forName(name, false, classLoader) }.getOrNull()
+        return try {
+            Class.forName(name, false, classLoader).also { HookDiagnostics.resolved(name) }
+        } catch (failure: Throwable) {
+            HookDiagnostics.unavailable(name, failure.javaClass.simpleName)
+            null
+        }
     }
 
     private fun installHook(
@@ -127,37 +134,40 @@ object XposedCompat {
         executable: Executable,
         feature: String,
         hooker: XposedInterface.Hooker,
-    ): Boolean {
+    ): Boolean = synchronized(registrationLock) {
+        if (retiring) return false
         val id = hookId(feature, executable)
-        return runCatching {
-            val oldHandle = takeOldHandle(id)
-            if (oldHandle != null) {
-                oldHandle.replaceHook(hooker)
-                synchronized(replacementLock) {
-                    consumedOldHandles?.add(oldHandle)
-                }
-                ModuleFileLogger.i(TAG, "Hook atomically replaced: $id")
+        if (installed[executable]?.contains(feature) == true) {
+            HookDiagnostics.installed(id)
+            return true
+        }
+        val status = HookDiagnostics.current()
+        val guarded = XposedInterface.Hooker { chain ->
+            if (retiring) return@Hooker chain.proceed()
+            status?.onCallback()
+            hooker.intercept(chain)
+        }
+        val batch = replacement
+        try {
+            val old = batch?.byId?.get(id)?.firstOrNull { it in batch.pending && it.executable == executable }
+            if (old != null) {
+                old.replaceHook(guarded)
+                batch.pending.remove(old)
             } else {
                 module.hook(executable)
                     .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
                     .setId(id)
-                    .intercept(hooker)
+                    .intercept(guarded)
+                if (batch != null) batch.added++
             }
+            installed.getOrPut(executable) { mutableSetOf() }.add(feature)
+            HookDiagnostics.installed(id)
             true
-        }.getOrElse { throwable ->
-            ModuleFileLogger.e(TAG, "Hook install failed: feature=$feature id=$id", throwable)
+        } catch (failure: Throwable) {
+            if (batch != null) batch.failures++
+            HookDiagnostics.unavailable(id, failure.javaClass.simpleName)
+            ModuleFileLogger.e(TAG, "Hook install failed: $id", failure)
             false
-        }
-    }
-
-    private fun takeOldHandle(id: String): XposedInterface.HookHandle? {
-        return synchronized(replacementLock) {
-            val queue = oldHandlesById?.get(id) ?: return@synchronized null
-            queue.removeFirstOrNull().also {
-                if (queue.isEmpty()) {
-                    oldHandlesById?.remove(id)
-                }
-            }
         }
     }
 

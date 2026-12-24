@@ -7,6 +7,8 @@ import android.os.Bundle
 import android.util.Log
 import com.xiyunmn.cwmhook.core.XposedCompat
 import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
+import com.xiyunmn.cwmhook.core.runtime.HookDiagnostics
+import com.xiyunmn.cwmhook.core.runtime.HostProcessInspector
 import com.xiyunmn.cwmhook.feature.startupprobe.StartupNetworkTaskProbe
 import com.xiyunmn.cwmhook.feature.startupprobe.StartupTimelineProbe
 import com.xiyunmn.cwmhook.host.CiweiMaoClasses
@@ -22,12 +24,13 @@ import io.github.libxposed.api.XposedModuleInterface.PackageReadyParam
 
 class CiweiMaoHookModule : XposedModule() {
     private var processName: String = ""
-    @Volatile
-    private var applicationReadyRetried = false
+    private val installer = HookInstaller(this)
+    private var firstHostActivity = true
 
     override fun onModuleLoaded(param: ModuleLoadedParam) {
-        XposedCompat.attach(this)
         processName = param.processName
+        if (!CiweiMaoHookPlanner.supports(processName)) return
+        XposedCompat.attach(this)
         StartupTimelineProbe.mark("moduleLoaded", processName)
         log(Log.INFO, TAG, "Module loaded in process $processName")
         log(Log.INFO, TAG, "Framework $frameworkName $frameworkVersionCode, API $apiVersion")
@@ -35,7 +38,7 @@ class CiweiMaoHookModule : XposedModule() {
     }
 
     override fun onPackageReady(param: PackageReadyParam) {
-        if (param.packageName != CiweiMaoPackages.NOVEL || !param.isFirstPackage) {
+        if (!CiweiMaoHookPlanner.supports(processName) || param.packageName != CiweiMaoPackages.NOVEL || !param.isFirstPackage) {
             return
         }
 
@@ -51,11 +54,12 @@ class CiweiMaoHookModule : XposedModule() {
                 "process=$processName, classLoader=${param.classLoader}"
         )
         StartupTimelineProbe.mark("packageReady", processName)
-        installStartupProbe(param.classLoader)
-        HookInstaller.install(CiweiMaoHookPlanner.packageReadyPlan(this, processName), param.classLoader)
+        installStartupProbe()
+        installer.install(CiweiMaoHookPlanner.packageReady, param.classLoader, "packageReady")
     }
 
     override fun onHotReloading(param: HotReloadingParam): Boolean {
+        if (!CiweiMaoHookPlanner.supports(processName)) return true
         val state = HotReloadCoordinator.prepare(processName) ?: return false
         state.putBundle("requestExtras", param.extras)
         param.setSavedInstanceState(state)
@@ -63,47 +67,44 @@ class CiweiMaoHookModule : XposedModule() {
     }
 
     override fun onHotReloaded(param: HotReloadedParam) {
+        processName = param.processName
+        if (!CiweiMaoHookPlanner.supports(processName)) {
+            param.oldHookHandles.forEach { runCatching { it.unhook() } }
+            return
+        }
         XposedCompat.attach(this)
-        val state = param.savedInstanceState as? Bundle
-        processName = state?.getString("processName").orEmpty().ifBlank { param.processName }
-        val application = com.xiyunmn.cwmhook.core.runtime.HostProcessInspector.currentApplication()
+        val application = HostProcessInspector.currentApplication()
         if (application != null) {
             ModuleFileLogger.init(application, processName)
             StartupTimelineProbe.configure(application, "hotReloaded")
             StartupNetworkTaskProbe.configure(application)
+            HookDiagnostics.observeHost(application, processName)
         }
-        val classLoader = HotReloadCoordinator.resolveHostClassLoader()
-        if (classLoader == null) {
-            param.oldHookHandles.forEach { runCatching { it.unhook() } }
-            log(Log.ERROR, TAG, "Hot reload failed to resolve host classloader")
-            ModuleFileLogger.e(TAG, "Hot reload failed to resolve host classloader")
-            return
-        }
-        applicationReadyRetried = true
+        val loader = HotReloadCoordinator.resolveHostClassLoader()
         XposedCompat.beginHookReplacement(param.oldHookHandles)
         try {
-            installStartupProbe(classLoader)
-            HookInstaller.install(CiweiMaoHookPlanner.packageReadyPlan(this, processName), classLoader)
-            HookInstaller.install(
-                CiweiMaoHookPlanner.applicationReadyRetryPlan(
-                    module = this,
-                    processName = processName,
-                    reason = "hotReloaded",
-                ),
-                classLoader,
-            )
+            installStartupProbe()
+            if (loader != null) {
+                installer.install(CiweiMaoHookPlanner.applicationReady, loader, "hotReloaded")
+            } else {
+                ModuleFileLogger.w(TAG, "Host loader unavailable at reload, waiting for host lifecycle")
+            }
         } finally {
-            XposedCompat.finishHookReplacement(param.oldHookHandles)
+            val counts = XposedCompat.finishHookReplacement()
+            HookDiagnostics.recordReload(counts)
+            val message = "Hot reload: process=$processName oldHooks=${param.oldHookHandles.size} $counts"
+            log(Log.INFO, TAG, message)
+            ModuleFileLogger.i(TAG, message)
         }
-        val replacedCount = param.oldHookHandles.count { runCatching { it.id != null }.getOrDefault(false) }
-        log(Log.INFO, TAG, "Hot reload completed in $processName, oldHooks=${param.oldHookHandles.size}, identified=$replacedCount")
-        ModuleFileLogger.i(TAG, "Hot reload completed: process=$processName oldHooks=${param.oldHookHandles.size}")
-        HotReloadCoordinator.recreateForegroundActivity("module hot reloaded")
+        HotReloadCoordinator.restoreAfterReload()
     }
 
-    private fun installStartupProbe(classLoader: ClassLoader) {
+    private fun Application.hostLoader(): ClassLoader =
+        if (javaClass.name == CiweiMaoClasses.APP) javaClass.classLoader ?: classLoader else classLoader
+
+    private fun installStartupProbe() {
         installApplicationAttachProbe()
-        installApplicationOnCreateProbe(classLoader)
+        installApplicationOnCreateProbe()
         installActivityStartupProbe()
     }
 
@@ -134,7 +135,7 @@ class CiweiMaoHookModule : XposedModule() {
         }
     }
 
-    private fun installApplicationOnCreateProbe(classLoader: ClassLoader) {
+    private fun installApplicationOnCreateProbe() {
         val onCreate = runCatching { Application::class.java.getDeclaredMethod("onCreate") }.getOrElse { throwable ->
             log(Log.ERROR, TAG, "Failed to install startup probe", throwable)
             ModuleFileLogger.e(TAG, "Failed to install startup probe", throwable)
@@ -157,16 +158,16 @@ class CiweiMaoHookModule : XposedModule() {
             ModuleFileLogger.i(TAG, "Application.onCreate begin: $applicationName")
             try {
                 val result = chain.proceed()
-                if (!applicationReadyRetried) {
-                    applicationReadyRetried = true
-                    HookInstaller.install(
-                        CiweiMaoHookPlanner.applicationReadyRetryPlan(
-                            module = this,
-                            processName = processName,
-                            reason = "Application.onCreate:$applicationName",
-                        ),
-                        classLoader,
-                    )
+                if (application?.packageName == CiweiMaoPackages.NOVEL) {
+                    // SecShell calls the framework method before the reader Application does.
+                    // Only the latter owns the business loader used by long-lived host bridges.
+                    HookDiagnostics.observeHost(application, processName)
+                    val entries = if (applicationName == CiweiMaoClasses.APP) {
+                        CiweiMaoHookPlanner.applicationReady
+                    } else {
+                        CiweiMaoHookPlanner.packageReady
+                    }
+                    installer.install(entries, application.hostLoader(), "Application.onCreate:$applicationName")
                 }
                 ModuleFileLogger.i(TAG, "Application.onCreate end: $applicationName")
                 StartupTimelineProbe.mark("Application.onCreate.end", startupClassLabel(applicationName))
@@ -192,6 +193,11 @@ class CiweiMaoHookModule : XposedModule() {
             "$TAG.Activity.onCreate.startupProbe",
         ) { chain ->
             val activity = chain.thisObject as? Activity ?: return@hookAfter
+            if (firstHostActivity && activity.packageName == CiweiMaoPackages.NOVEL) {
+                firstHostActivity = false
+                activity.application?.let { HookDiagnostics.observeHost(it, processName) }
+                installer.retryMissing(CiweiMaoHookPlanner.applicationReady, activity.classLoader)
+            }
             val label = startupActivityLabel(activity.javaClass.name) ?: return@hookAfter
             StartupTimelineProbe.configure(activity, "Activity.onCreate:$label")
             StartupTimelineProbe.mark("Activity.onCreate", label)
@@ -224,7 +230,7 @@ class CiweiMaoHookModule : XposedModule() {
 
     private fun startupClassLabel(className: String): String {
         return when (className) {
-            CiweiMaoClasses.STUB_APP -> "StubApp"
+            CiweiMaoClasses.SHELL_APP -> "SecShell"
             CiweiMaoClasses.APP -> "App"
             else -> className.substringAfterLast('.')
         }

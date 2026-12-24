@@ -1,12 +1,9 @@
 package com.xiyunmn.cwmhook.feature.startupprobe
 
 import android.content.Context
-import android.os.Handler
-import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import com.xiyunmn.cwmhook.config.debug.DebugConfigStore
-import com.xiyunmn.cwmhook.config.startupopt.StartupOptimizeConfig
 import com.xiyunmn.cwmhook.config.startupopt.StartupOptimizeConfigStore
 import com.xiyunmn.cwmhook.core.XposedCompat
 import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
@@ -14,35 +11,27 @@ import com.xiyunmn.cwmhook.core.runtime.HostLoadActivityTracker
 import com.xiyunmn.cwmhook.host.CiweiMaoClasses
 import com.xiyunmn.cwmhook.host.CiweiMaoPackages
 import io.github.libxposed.api.XposedModule
-import java.lang.reflect.Field
 import java.lang.reflect.Method
-import java.util.Collections
-import java.util.WeakHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
 object StartupNetworkTaskProbe {
     private const val TAG = "CWMHook.StartupNetwork"
     private const val STARTUP_WINDOW_MS = 30_000L
-    private const val AUXILIARY_DELAY_WINDOW_MS = 4_000L
-    private const val AUXILIARY_DELAY_MS = 1_800L
     private const val MAX_TASK_LINES = 120
     private const val MAX_NET_LINES = 120
     private const val SLOW_NET_MS = 900L
 
     private val taskLines = AtomicInteger()
     private val netLines = AtomicInteger()
-    private val delayedTaskStartMs = Collections.synchronizedMap(WeakHashMap<Any, Long>())
-    private val mainHandlerDelegate = lazy { Handler(Looper.getMainLooper()) }
-    private val mainHandler by mainHandlerDelegate
 
     @Volatile
     private var baseElapsedMs = 0L
 
     @Volatile
-    private var baseTaskHooked = false
+    private var hookedBaseTask: Class<*>? = null
 
     @Volatile
-    private var netUtilsHooked = false
+    private var hookedNetUtils: Class<*>? = null
 
     @Volatile
     private var startupConfig = StartupOptimizeConfigStore.defaultConfig()
@@ -52,9 +41,6 @@ object StartupNetworkTaskProbe {
 
     @Volatile
     private var lastConfigReadMs = 0L
-
-    @Volatile
-    private var taskContextField: Field? = null
 
     fun configure(context: Context) {
         val now = SystemClock.elapsedRealtime()
@@ -79,111 +65,63 @@ object StartupNetworkTaskProbe {
     }
 
     fun prepareForHotReload() {
-        if (mainHandlerDelegate.isInitialized()) {
-            mainHandler.removeCallbacksAndMessages(null)
-        }
-        delayedTaskStartMs.clear()
-        taskContextField = null
+        hookedBaseTask = null
+        hookedNetUtils = null
     }
 
     private fun installBaseTaskProbe(module: XposedModule, classLoader: ClassLoader) {
-        if (baseTaskHooked) {
-            return
-        }
         val baseTaskClass = XposedCompat.findClassOrNull(CiweiMaoClasses.BASE_TASK_NEW, classLoader) ?: return
+        if (hookedBaseTask === baseTaskClass) return
         val executeMethod = runCatching {
             baseTaskClass.getDeclaredMethod("execute", Array<Any>::class.java).also { it.isAccessible = true }
         }.getOrNull() ?: return
-        taskContextField = runCatching {
+        val taskContextField = runCatching {
             baseTaskClass.getDeclaredField("context").also { it.isAccessible = true }
         }.getOrNull()
 
         val hooked = XposedCompat.interceptProtective(module, executeMethod, "$TAG.BaseTaskNew.execute") { chain ->
-            val task = chain.thisObject
             HostLoadActivityTracker.onTaskScheduled()
-            val context = taskContext(task)
-            if (context != null) {
-                configure(context)
-            }
+            val task = chain.thisObject ?: return@interceptProtective chain.proceed()
+            runCatching { taskContextField?.get(task) as? Context }.getOrNull()?.let(::configure)
             val config = startupConfig
-            val shouldProbe = probeEnabled
-            if (!config.enabled && !shouldProbe) {
+            if (!config.enabled && !probeEnabled) {
                 return@interceptProtective chain.proceed()
             }
 
             val startMs = SystemClock.elapsedRealtime()
-            val shouldLog = shouldProbe && shouldLogTask(startMs)
-            val taskName = task.javaClass.name
-            val caller = if (shouldLog) callerFromStack() else ""
-
-            delayedTaskStartMs.remove(task)?.let { scheduledMs ->
-                val result = chain.proceed()
-                if (shouldLog) {
+            val scheduledMs = StartupTaskPolicy.consumeDelivery(task)
+            val args = chain.getArg(0) as? Array<*>
+            val deferred = scheduledMs == null && StartupTaskPolicy.deferIfNeeded(
+                config, startMs - baseElapsedMs, startMs, task, executeMethod, args,
+            )
+            val result = if (deferred) null else chain.proceed()
+            if (probeEnabled && shouldLogTask(startMs)) {
+                // 观测失败不能让保护模式重新执行已经接管的调用。
+                runCatching {
+                    val taskName = task.javaClass.name
+                    val category = taskCategory(taskName)
                     logTask(
                         startMs = startMs,
                         taskName = taskName,
-                        category = taskCategory(taskName),
-                        args = chain.getArg(0) as? Array<*>,
-                        scheduleCostMs = SystemClock.elapsedRealtime() - startMs,
-                        caller = "delayed:${startMs - scheduledMs}ms",
-                    )
-                }
-                return@interceptProtective result
-            }
-
-            if (config.enabled && shouldDelayTask(config, taskName, startMs)) {
-                val args = (chain.getArg(0) as? Array<*>)?.copyOf() ?: emptyArray<Any?>()
-                delayedTaskStartMs[task] = startMs
-                mainHandler.postDelayed({
-                    runCatching {
-                        executeMethod.invoke(task, args as Any)
-                    }.onFailure { throwable ->
-                        delayedTaskStartMs.remove(task)
-                        ModuleFileLogger.e(
-                            TAG,
-                            "Delayed startup task failed: task=${taskName.substringAfterLast('.')}",
-                            throwable,
-                        )
-                    }
-                }, AUXILIARY_DELAY_MS)
-                if (shouldLog) {
-                    logTask(
-                        startMs = startMs,
-                        taskName = taskName,
-                        category = "${taskCategory(taskName)}-delayed",
+                        category = if (deferred) "$category-delayed" else category,
                         args = args,
-                        scheduleCostMs = 0L,
-                        caller = caller,
+                        scheduleCostMs = SystemClock.elapsedRealtime() - startMs,
+                        caller = if (scheduledMs != null) "delayed:${startMs - scheduledMs}ms" else callerFromStack(),
                     )
                 }
-                return@interceptProtective null
-            }
-
-            val result = chain.proceed()
-            if (shouldLog) {
-                logTask(
-                    startMs = startMs,
-                    taskName = taskName,
-                    category = taskCategory(taskName),
-                    args = chain.getArg(0) as? Array<*>,
-                    scheduleCostMs = SystemClock.elapsedRealtime() - startMs,
-                    caller = caller,
-                )
             }
             result
         }
         if (hooked) {
-            baseTaskHooked = true
+            hookedBaseTask = baseTaskClass
             ModuleFileLogger.i(TAG, "BaseTaskNew execute probe installed")
         }
     }
 
     private fun installNetUtilsProbe(module: XposedModule, classLoader: ClassLoader) {
-        if (netUtilsHooked) {
-            return
-        }
         val netUtilsClass = XposedCompat.findClassOrNull(CiweiMaoClasses.NET_UTILS, classLoader) ?: return
-        val hookedAny = hookNativeLogSwitch(module, netUtilsClass) or
+        if (hookedNetUtils === netUtilsClass) return
+        val hookedAll = hookNativeLogSwitch(module, netUtilsClass) and
             hookNetMethod(
                 module = module,
                 netUtilsClass = netUtilsClass,
@@ -194,7 +132,7 @@ object StartupNetworkTaskProbe {
                     String::class.java,
                     Int::class.javaPrimitiveType!!,
                 ),
-            ) or
+            ) and
             hookNetMethod(
                 module = module,
                 netUtilsClass = netUtilsClass,
@@ -206,7 +144,7 @@ object StartupNetworkTaskProbe {
                     Int::class.javaPrimitiveType!!,
                     String::class.java,
                 ),
-            ) or
+            ) and
             hookNetMethod(
                 module = module,
                 netUtilsClass = netUtilsClass,
@@ -217,7 +155,7 @@ object StartupNetworkTaskProbe {
                     String::class.java,
                     Int::class.javaPrimitiveType!!,
                 ),
-            ) or
+            ) and
             hookNetMethod(
                 module = module,
                 netUtilsClass = netUtilsClass,
@@ -229,15 +167,15 @@ object StartupNetworkTaskProbe {
                     Int::class.javaPrimitiveType!!,
                     String::class.java,
                 ),
-            ) or
+            ) and
             hookNetMethod(
                 module = module,
                 netUtilsClass = netUtilsClass,
                 name = "trackS",
                 parameterTypes = arrayOf(Context::class.java, String::class.java, String::class.java),
             )
-        if (hookedAny) {
-            netUtilsHooked = true
+        if (hookedAll) {
+            hookedNetUtils = netUtilsClass
             ModuleFileLogger.i(TAG, "NetUtils startup probe installed")
         }
     }
@@ -252,7 +190,7 @@ object StartupNetworkTaskProbe {
         return XposedCompat.interceptProtective(module, method, "$TAG.NetUtils.isDisplayLog") { chain ->
             val requested = chain.getArg(0) as? Boolean
             val config = startupConfig
-            if (config.enabled && config.disableNativeNetworkLog && requested == true) {
+            if (requested == true && StartupTaskPolicy.suppressNativeLog(config)) {
                 ModuleFileLogger.throttled(
                     key = "$TAG.disableNativeLog",
                     intervalMs = 60_000L,
@@ -291,22 +229,15 @@ object StartupNetworkTaskProbe {
                 val startMs = SystemClock.elapsedRealtime()
                 val call = describeNetCall(method, chain.getArgs())
                 val caller = if (shouldPrepareCaller(startMs)) callerFromStack() else ""
-                try {
-                    val result = chain.proceed()
-                    logNetCallIfNeeded(startMs, call, caller, result as? String, null)
-                    result
-                } catch (throwable: Throwable) {
-                    logNetCallIfNeeded(startMs, call, caller, null, throwable)
-                    throw throwable
+                val outcome = runCatching { chain.proceed() }
+                runCatching {
+                    logNetCallIfNeeded(startMs, call, caller, outcome.getOrNull() as? String, outcome.exceptionOrNull())
                 }
+                outcome.getOrThrow()
             } finally {
                 HostLoadActivityTracker.onNetworkCallFinished()
             }
         }
-    }
-
-    private fun taskContext(task: Any): Context? {
-        return runCatching { taskContextField?.get(task) as? Context }.getOrNull()
     }
 
     private fun shouldLogTask(nowMs: Long): Boolean {
@@ -403,24 +334,6 @@ object StartupNetworkTaskProbe {
             else -> "business"
         }
     }
-
-    private fun shouldDelayTask(config: StartupOptimizeConfig, className: String, nowMs: Long): Boolean {
-        if (!config.delayAuxiliaryStartupTasks || nowMs - baseElapsedMs > AUXILIARY_DELAY_WINDOW_MS) {
-            return false
-        }
-        return className.substringAfterLast('.') in auxiliaryStartupTasks
-    }
-
-    private val auxiliaryStartupTasks = setOf(
-        "UpdateTask",
-        "GetCheckTask",
-        "CheckTask1",
-        "GetThirdTask",
-        "SignRecordTask",
-        "GetNewUserTask",
-        "PsonHomePropTask",
-        "SendShenceTask",
-    )
 
     private fun callerFromStack(): String {
         return Thread.currentThread().stackTrace

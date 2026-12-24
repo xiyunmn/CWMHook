@@ -3,7 +3,6 @@ package com.xiyunmn.cwmhook.feature.chapterbackup
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
-import android.content.Intent
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -19,6 +18,7 @@ import com.xiyunmn.cwmhook.core.icons.CommonIconPainter
 import com.xiyunmn.cwmhook.core.hostui.HostSkinPalette
 import com.xiyunmn.cwmhook.core.XposedCompat
 import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
+import com.xiyunmn.cwmhook.core.runtime.ModuleFilePicker
 import com.xiyunmn.cwmhook.core.runtime.ModuleViewTaskRegistry
 import com.xiyunmn.cwmhook.host.CiweiMaoClasses
 import io.github.libxposed.api.XposedModule
@@ -38,7 +38,7 @@ internal class ChapterBackupHookInstaller(
             exporter = ChapterBackupExporter(classLoader, logTag)
         }
         hookCatalogFragment(module, classLoader)
-        hookActivityResult(module)
+        activityResultHookInstalled = ModuleFilePicker.install(module)
         hookActivityLifecycle(module)
         hookSkinChange(module, classLoader)
     }
@@ -97,7 +97,7 @@ internal class ChapterBackupHookInstaller(
         }
     }
 
-    private fun injectCatalogExportEntry(fragment: Any?) {
+    fun injectCatalogExportEntry(fragment: Any?) {
         val downLay = fragment?.declaredField("downLay") as? View ?: return
         if (!ChapterBackupConfigStore.readLocal(downLay.context).enabled) {
             return
@@ -225,29 +225,6 @@ internal class ChapterBackupHookInstaller(
     private fun Any.catalogDownloadType(): String? {
         val catalogData = declaredField("catalogData")
         return if (catalogData?.booleanMethod("isIs_comic") == true) "comic" else null
-    }
-
-    private fun hookActivityResult(module: XposedModule) {
-        if (activityResultHookInstalled) {
-            return
-        }
-        val method = Activity::class.java.getDeclaredMethod(
-            "onActivityResult",
-            Int::class.javaPrimitiveType,
-            Int::class.javaPrimitiveType,
-            Intent::class.java,
-        ).also { it.isAccessible = true }
-        val hooked = XposedCompat.hookAfter(module, method, "$logTag.Activity.onActivityResult") { chain ->
-            val activity = chain.thisObject as? Activity ?: return@hookAfter
-            val requestCode = chain.getArg(0) as? Int ?: return@hookAfter
-            val resultCode = chain.getArg(1) as? Int ?: return@hookAfter
-            val data = chain.getArg(2) as? Intent
-            ChapterBackupDirectoryPicker.handleActivityResult(activity, requestCode, resultCode, data, logTag)
-        }
-        if (hooked) {
-            activityResultHookInstalled = true
-            ModuleFileLogger.i(logTag, "Chapter backup Activity result hook installed")
-        }
     }
 
     private fun hookActivityLifecycle(module: XposedModule) {

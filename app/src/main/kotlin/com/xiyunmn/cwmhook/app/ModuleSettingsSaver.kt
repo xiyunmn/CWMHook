@@ -1,0 +1,186 @@
+package com.xiyunmn.cwmhook.app
+
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import com.xiyunmn.cwmhook.config.autosignin.AutoSignInConfigStore
+import com.xiyunmn.cwmhook.config.bookshelf.BookshelfConfigStore
+import com.xiyunmn.cwmhook.config.bottomtab.BottomTabConfigStore
+import com.xiyunmn.cwmhook.config.chapterbackup.ChapterBackupConfigStore
+import com.xiyunmn.cwmhook.config.debug.DebugConfigStore
+import com.xiyunmn.cwmhook.config.glassbar.GlassBarsConfigStore
+import com.xiyunmn.cwmhook.config.library.LibraryToolsConfigStore
+import com.xiyunmn.cwmhook.config.readerfont.ReaderFontConfigStore
+import com.xiyunmn.cwmhook.config.rewardad.RewardAdSkipConfigStore
+import com.xiyunmn.cwmhook.config.startupopt.StartupOptimizeConfigStore
+import com.xiyunmn.cwmhook.config.startuptab.StartupTabConfigStore
+import com.xiyunmn.cwmhook.config.statusbar.StatusBarConfigStore
+import com.xiyunmn.cwmhook.core.XposedCompat
+import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
+import com.xiyunmn.cwmhook.core.runtime.ModuleLifetime
+import com.xiyunmn.cwmhook.ui.settings.ModuleSettingsDraft
+import com.xiyunmn.cwmhook.ui.settings.SettingsAction
+import com.xiyunmn.cwmhook.ui.settings.SettingsSaveResult
+import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
+
+internal object ModuleSettingsSaver {
+    private const val TAG = "CWMHook.ModuleSettings"
+    private val busy = AtomicBoolean()
+    private val main = Handler(Looper.getMainLooper())
+
+    fun save(
+        context: Context,
+        action: SettingsAction,
+        original: ModuleSettingsDraft,
+        draft: ModuleSettingsDraft,
+        complete: (SettingsSaveResult) -> Unit,
+    ) {
+        if (!busy.compareAndSet(false, true)) {
+            complete(SettingsSaveResult(original, listOf("其他设置正在保存")))
+            return
+        }
+        if (!ModuleLifetime.beginTask()) {
+            busy.set(false)
+            complete(SettingsSaveResult(original, listOf("模块正在重载")))
+            return
+        }
+        fun finish() {
+            busy.set(false)
+            ModuleLifetime.finishTask()
+        }
+        fun deliver(result: SettingsSaveResult) {
+            try {
+                if (!XposedCompat.isRetiring()) complete(result)
+            } finally {
+                finish()
+            }
+        }
+        try {
+            Thread({
+                var posted = false
+                try {
+                    val result = runCatching { commitChanges(context, action, original, draft) }
+                        .getOrElse {
+                            ModuleFileLogger.e(TAG, "Settings save failed", it)
+                            SettingsSaveResult(original, listOf("模块设置"))
+                        }
+                    posted = main.post { deliver(result) }
+                } catch (failure: Throwable) {
+                    ModuleFileLogger.e(TAG, "Cannot deliver settings save", failure)
+                } finally {
+                    if (!posted) finish()
+                }
+            }, "CWMHook-Settings").start()
+        } catch (failure: Throwable) {
+            ModuleFileLogger.e(TAG, "Cannot start settings save", failure)
+            deliver(SettingsSaveResult(original, listOf("无法启动保存任务")))
+        }
+    }
+
+    private fun commitChanges(
+        context: Context,
+        action: SettingsAction,
+        old: ModuleSettingsDraft,
+        edits: ModuleSettingsDraft,
+    ): SettingsSaveResult {
+        val failures = mutableListOf<String>()
+        fun commit(label: String, write: () -> Boolean): Boolean {
+            val saved = runCatching(write).getOrElse {
+                ModuleFileLogger.w(TAG, "Cannot save $label", it)
+                false
+            }
+            if (!saved) failures += label
+            return saved
+        }
+
+        // 即时操作只提交自身依赖的项，其他编辑仍是草稿。
+        val draft = when (action) {
+            SettingsAction.Apply, SettingsAction.Restart -> edits
+            SettingsAction.ImportFonts -> old.copy(readerFont = edits.readerFont)
+            SettingsAction.ExportChapters -> old.copy(chapterBackup = edits.chapterBackup)
+            SettingsAction.ClearDirectory -> old.copy(
+                chapterBackup = old.chapterBackup.copy(exportTreeUri = null),
+            )
+            is SettingsAction.ReorderFonts -> {
+                commit("字体顺序") { ReaderFontConfigStore.writeFonts(context, action.paths) }
+                return SettingsSaveResult(old, failures)
+            }
+            is SettingsAction.DeleteFont -> {
+                val target = File(action.path).absolutePath
+                val remaining = ReaderFontConfigStore.readFonts(context).filterNot { File(it).absolutePath == target }
+                if (commit("字体列表") { ReaderFontConfigStore.writeFonts(context, remaining) }) {
+                    runCatching {
+                        val fontsDir = File(context.filesDir, "cwmhook/fonts").canonicalFile
+                        val file = File(target).canonicalFile
+                        if (file.path.startsWith(fontsDir.path + File.separator) && file.isFile) file.delete()
+                    }.onFailure { ModuleFileLogger.w(TAG, "Cannot remove font copy", it) }
+                }
+                return SettingsSaveResult(old, failures)
+            }
+        }
+
+        // 版本只在内容变化时递增。切换后再切回、恢复默认值均按实际值比较。
+        fun <T> changed(
+            label: String,
+            previous: T,
+            version: Int,
+            read: (Context) -> T,
+            write: (Context, T) -> Boolean,
+            withVersion: (Int) -> T,
+        ): T {
+            if (previous == withVersion(version)) return previous
+            val next = withVersion(if (version == Int.MAX_VALUE) 1 else version + 1)
+            if (commit(label) { write(context, next) }) return next
+            // A failed commit can still expose the edited values to the next host callback.
+            // Only restore this group, and never overwrite a newer value from another writer.
+            runCatching {
+                if (read(context) == next && !write(context, previous)) {
+                    ModuleFileLogger.w(TAG, "Cannot restore $label after a failed commit")
+                }
+            }.onFailure { ModuleFileLogger.w(TAG, "Cannot restore $label", it) }
+            return previous
+        }
+
+        val saved = old.copy()
+        saved.debug = changed(
+            "详细日志", old.debug, old.debug.version, DebugConfigStore::readLocal, DebugConfigStore::writeLocal,
+        ) { draft.debug.copy(version = it) }
+        saved.statusBar = changed(
+            "状态栏", old.statusBar, old.statusBar.version, StatusBarConfigStore::readLocal, StatusBarConfigStore::writeLocal,
+        ) { draft.statusBar.copy(version = it) }
+        saved.bookshelf = changed(
+            "隐藏续读卡片", old.bookshelf, old.bookshelf.version, BookshelfConfigStore::readLocal, BookshelfConfigStore::writeLocal,
+        ) { draft.bookshelf.copy(version = it) }
+        saved.bottomTab = changed(
+            "底栏", old.bottomTab, old.bottomTab.version, BottomTabConfigStore::readLocal, BottomTabConfigStore::writeLocal,
+        ) { draft.bottomTab.copy(version = it) }
+        saved.glassBars = changed(
+            "玻璃底栏", old.glassBars, old.glassBars.version, GlassBarsConfigStore::readLocal, GlassBarsConfigStore::writeLocal,
+        ) { draft.glassBars.copy(version = it) }
+        saved.readerFont = changed(
+            "阅读字体", old.readerFont, old.readerFont.version, ReaderFontConfigStore::readLocal, ReaderFontConfigStore::writeLocal,
+        ) { draft.readerFont.copy(version = it) }
+        saved.autoSignIn = changed(
+            "自动签到", old.autoSignIn, old.autoSignIn.version, AutoSignInConfigStore::readLocal, AutoSignInConfigStore::writeLocal,
+        ) { draft.autoSignIn.copy(version = it) }
+        saved.startupOptimize = changed(
+            "启动加速", old.startupOptimize, old.startupOptimize.version, StartupOptimizeConfigStore::readLocal, StartupOptimizeConfigStore::writeLocal,
+        ) { draft.startupOptimize.copy(version = it) }
+        saved.startupTab = changed(
+            "启动默认页", old.startupTab, old.startupTab.version, StartupTabConfigStore::readLocal, StartupTabConfigStore::writeLocal,
+        ) { draft.startupTab.copy(version = it) }
+        saved.rewardAdSkip = changed(
+            "奖励设置", old.rewardAdSkip, old.rewardAdSkip.version, RewardAdSkipConfigStore::readLocal, RewardAdSkipConfigStore::writeLocal,
+        ) { draft.rewardAdSkip.copy(version = it) }
+        saved.chapterBackup = changed(
+            "章节导出", old.chapterBackup, old.chapterBackup.version, ChapterBackupConfigStore::readLocal, ChapterBackupConfigStore::writeLocal,
+        ) { draft.chapterBackup.copy(version = it) }
+        if (draft.libraryTools != old.libraryTools &&
+            commit("搜索与正文图片保存") { LibraryToolsConfigStore.writeLocal(context, draft.libraryTools) }
+        ) {
+            saved.libraryTools = draft.libraryTools
+        }
+        return SettingsSaveResult(saved, failures)
+    }
+}

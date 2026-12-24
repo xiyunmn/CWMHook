@@ -2,6 +2,9 @@ package com.xiyunmn.cwmhook.config.bottomtab
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
+import com.xiyunmn.cwmhook.core.runtime.ModuleLifetime
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class BottomTabSpec(
     val key: String,
@@ -36,6 +39,11 @@ object BottomTabConfigStore {
     val DEFAULT_ORDER = TABS.map { it.key }
 
     private val tabKeys = DEFAULT_ORDER.toSet()
+    private val migrating = AtomicBoolean()
+    private data class LocalValue(val config: BottomTabConfig, val legacy: Boolean)
+
+    // commit 失败后新 pref 的内存值仍可能存在，不能据此认定迁移成功。
+    @Volatile private var previous: LocalValue? = null
 
     fun read(prefs: SharedPreferences?): BottomTabConfig {
         if (prefs == null) {
@@ -89,28 +97,67 @@ object BottomTabConfigStore {
 
     fun readLocal(context: Context): BottomTabConfig {
         val app = context.applicationContext ?: context
-        val prefs = app.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-        if (hasStoredConfig(prefs)) {
-            return read(prefs)
-        }
-        val legacyPrefs = app.getSharedPreferences(LEGACY_LOCAL_PREF, Context.MODE_PRIVATE)
-        if (!hasStoredConfig(legacyPrefs)) {
-            return defaultConfig()
-        }
-        val legacyConfig = read(legacyPrefs)
-        write(prefs.edit(), legacyConfig)
-        legacyPrefs.edit().clear().apply()
-        return legacyConfig
+        val value = localValue(app)
+        if (value.legacy) migrate(app)
+        return value.config
     }
 
+    private fun localValue(app: Context): LocalValue {
+        previous?.let { return it }
+        val prefs = app.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        if (hasStoredConfig(prefs)) {
+            return LocalValue(read(prefs), false)
+        }
+        val legacyPrefs = app.getSharedPreferences(LEGACY_LOCAL_PREF, Context.MODE_PRIVATE)
+        return LocalValue(read(legacyPrefs), hasStoredConfig(legacyPrefs))
+    }
+
+    private fun migrate(app: Context) {
+        if (!migrating.compareAndSet(false, true)) return
+        if (!ModuleLifetime.beginTask()) {
+            migrating.set(false)
+            return
+        }
+        fun finish() {
+            migrating.set(false)
+            ModuleLifetime.finishTask()
+        }
+        try {
+            Thread({
+                try {
+                    // 与用户保存串行，排队期间已有新配置时绝不覆盖。
+                    synchronized(this) {
+                        val current = localValue(app)
+                        if (current.legacy && !writeLocal(app, current.config)) {
+                            ModuleFileLogger.w("CWMHook.BottomTab", "Migration failed, keeping legacy preferences")
+                        }
+                    }
+                } catch (failure: Throwable) {
+                    ModuleFileLogger.w("CWMHook.BottomTab", "Migration failed", failure)
+                } finally {
+                    finish()
+                }
+            }, "CWMHook-BottomTabMigration").start()
+        } catch (failure: Throwable) {
+            finish()
+            ModuleFileLogger.w("CWMHook.BottomTab", "Cannot start migration", failure)
+        }
+    }
+
+    @Synchronized
     fun writeLocal(context: Context, config: BottomTabConfig): Boolean {
         val app = context.applicationContext ?: context
+        previous = localValue(app)
         val persisted = write(
             app.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit(),
             config,
         )
         if (persisted) {
-            app.getSharedPreferences(LEGACY_LOCAL_PREF, Context.MODE_PRIVATE).edit().clear().apply()
+            previous = null
+            runCatching {
+                val legacy = app.getSharedPreferences(LEGACY_LOCAL_PREF, Context.MODE_PRIVATE)
+                if (hasStoredConfig(legacy)) legacy.edit().clear().apply()
+            }.onFailure { ModuleFileLogger.w("CWMHook.BottomTab", "Cannot clear legacy preferences", it) }
         }
         return persisted
     }

@@ -62,7 +62,7 @@ object GlassBarsFeature {
         CiweiMaoClasses.MAIN_FRAME_ACTIVITY -> GlassBarKind.MAIN
         CiweiMaoClasses.BOOK_DETAIL_ACTIVITY -> GlassBarKind.DETAIL
         CiweiMaoClasses.CATALOG_ACTIVITY, CiweiMaoClasses.CATALOG_ACTIVITY_LANDSCAPE,
-        CiweiMaoClasses.READER_ACTIVITY, "${CiweiMaoClasses.READER_ACTIVITY}_LANDSCAPE" -> GlassBarKind.CATALOG
+        CiweiMaoClasses.READER_ACTIVITY, CiweiMaoClasses.READER_LANDSCAPE -> GlassBarKind.CATALOG
         else -> null
     }
 }

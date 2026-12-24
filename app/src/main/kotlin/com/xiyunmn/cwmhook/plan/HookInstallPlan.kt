@@ -1,36 +1,41 @@
 ﻿package com.xiyunmn.cwmhook.plan
 
 import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
+import com.xiyunmn.cwmhook.core.runtime.HookDiagnostics
+import io.github.libxposed.api.XposedModule
 
-data class HookInstallEntry(
+internal data class HookInstallEntry(
     val id: String,
-    val install: (ClassLoader) -> Unit,
+    val label: String,
+    val install: (XposedModule, ClassLoader) -> Unit,
+    val retry: (XposedModule, ClassLoader, String) -> Unit,
+    val early: Boolean = false,
 )
 
-data class HookInstallPlan(
-    val processName: String,
-    val phase: String,
-    val entries: List<HookInstallEntry>,
-)
+/** A failed installer can run again when the next host loader becomes available. */
+internal class HookInstaller(private val module: XposedModule) {
+    private val started = mutableSetOf<String>()
 
-object HookInstaller {
-    private const val TAG = "CWMHook.HookInstaller"
+    fun retryMissing(entries: List<HookInstallEntry>, loader: ClassLoader) {
+        val pending = entries.filter { it.id !in started || HookDiagnostics.needsRetry(it.id) }
+        install(pending, loader, "firstActivity")
+    }
 
-    fun install(plan: HookInstallPlan, classLoader: ClassLoader) {
-        if (plan.entries.isEmpty()) {
-            ModuleFileLogger.i(TAG, "Hook plan empty phase=${plan.phase} process=${plan.processName}")
-            return
-        }
-        plan.entries.forEach { entry ->
-            runCatching {
-                ModuleFileLogger.i(TAG, "Installing ${entry.id} phase=${plan.phase} process=${plan.processName}")
-                entry.install(classLoader)
-            }.onFailure { throwable ->
-                ModuleFileLogger.e(
-                    TAG,
-                    "Install failed id=${entry.id} phase=${plan.phase} process=${plan.processName}",
-                    throwable,
-                )
+    fun install(entries: List<HookInstallEntry>, loader: ClassLoader, phase: String) {
+        for (entry in entries) {
+            HookDiagnostics.begin(entry.id, entry.label)
+            try {
+                if (entry.id in started) {
+                    entry.retry(module, loader, phase)
+                } else {
+                    entry.install(module, loader)
+                    started.add(entry.id)
+                }
+            } catch (failure: Throwable) {
+                HookDiagnostics.unavailable("安装过程", failure.javaClass.simpleName)
+                ModuleFileLogger.e("CWMHook.HookInstaller", "Install failed: ${entry.id} phase=$phase", failure)
+            } finally {
+                HookDiagnostics.end()
             }
         }
     }

@@ -6,99 +6,36 @@ import com.xiyunmn.cwmhook.feature.bottomtab.BottomTabFeature
 import com.xiyunmn.cwmhook.feature.bookshelf.BookshelfFeature
 import com.xiyunmn.cwmhook.feature.chapterbackup.ChapterBackupFeature
 import com.xiyunmn.cwmhook.feature.glassbar.GlassBarsFeature
+import com.xiyunmn.cwmhook.feature.library.LibraryActionsFeature
 import com.xiyunmn.cwmhook.feature.readerfont.ReaderFontFeature
 import com.xiyunmn.cwmhook.feature.rewardad.RewardAdSkipFeature
+import com.xiyunmn.cwmhook.feature.shelfsearch.ShelfSearchFeature
 import com.xiyunmn.cwmhook.feature.startupopt.StartupOptimizeFeature
 import com.xiyunmn.cwmhook.feature.startuptab.StartupTabFeature
 import com.xiyunmn.cwmhook.feature.statusbar.ImmersiveStatusBarFeature
-import io.github.libxposed.api.XposedModule
+import com.xiyunmn.cwmhook.host.CiweiMaoPackages
 
-object CiweiMaoHookPlanner {
-    fun packageReadyPlan(module: XposedModule, processName: String): HookInstallPlan {
-        return HookInstallPlan(
-            processName = processName,
-            phase = "packageReady",
-            entries = listOf(
-                HookInstallEntry("ImmersiveStatusBarFeature.install") { classLoader ->
-                    ImmersiveStatusBarFeature.install(module, classLoader)
-                },
-                HookInstallEntry("BottomTabFeature.install") { classLoader ->
-                    BottomTabFeature.install(module, classLoader)
-                },
-                HookInstallEntry("BookshelfFeature.install") { classLoader ->
-                    BookshelfFeature.install(module, classLoader)
-                },
-                HookInstallEntry("StartupOptimizeFeature.install") { classLoader ->
-                    StartupOptimizeFeature.install(module, classLoader)
-                },
-                HookInstallEntry("StartupTabFeature.install") { classLoader ->
-                    StartupTabFeature.install(module, classLoader)
-                },
-                HookInstallEntry("ReaderFontFeature.install") { classLoader ->
-                    ReaderFontFeature.install(module, classLoader)
-                },
-                HookInstallEntry("AutoSignInFeature.install") { classLoader ->
-                    AutoSignInFeature.install(module, classLoader)
-                },
-                HookInstallEntry("RewardAdSkipFeature.install") { classLoader ->
-                    RewardAdSkipFeature.install(module, classLoader)
-                },
-                HookInstallEntry("ChapterBackupFeature.install") { classLoader ->
-                    ChapterBackupFeature.install(module, classLoader)
-                },
-                HookInstallEntry("ModuleSettingsFeature.install") { classLoader ->
-                    ModuleSettingsFeature.install(module, classLoader)
-                },
-                HookInstallEntry("GlassBarsFeature.install") { classLoader ->
-                    GlassBarsFeature.install(module, classLoader)
-                },
-            ),
+internal object CiweiMaoHookPlanner {
+    // 2.9.371 runs the reader, bookshelf and account session in the main process.
+    fun supports(processName: String): Boolean = processName == CiweiMaoPackages.NOVEL
+
+    val applicationReady by lazy {
+        listOf(
+            HookInstallEntry("statusbar", "状态栏", ImmersiveStatusBarFeature::install, ImmersiveStatusBarFeature::retryDeferredHooks),
+            HookInstallEntry("bottomtab", "底栏", BottomTabFeature::install, BottomTabFeature::retryDeferredHooks),
+            HookInstallEntry("bookshelf", "书架浮层", BookshelfFeature::install, BookshelfFeature::retryDeferredHooks),
+            HookInstallEntry("startup", "启动优化", StartupOptimizeFeature::install, StartupOptimizeFeature::retryDeferredHooks, early = true),
+            HookInstallEntry("startuptab", "启动页", StartupTabFeature::install, StartupTabFeature::retryDeferredHooks),
+            HookInstallEntry("readerfont", "阅读字体", ReaderFontFeature::install, ReaderFontFeature::retryDeferredHooks),
+            HookInstallEntry("autosignin", "自动签到", AutoSignInFeature::install, AutoSignInFeature::retryDeferredHooks),
+            HookInstallEntry("reward", "任务页", RewardAdSkipFeature::install, RewardAdSkipFeature::retryDeferredHooks),
+            HookInstallEntry("chapterbackup", "章节导出", ChapterBackupFeature::install, ChapterBackupFeature::retryDeferredHooks),
+            HookInstallEntry("settings", "模块设置", ModuleSettingsFeature::install, ModuleSettingsFeature::retryDeferredHooks),
+            HookInstallEntry("glassbar", "悬浮底栏", GlassBarsFeature::install, GlassBarsFeature::retryDeferredHooks),
+            HookInstallEntry("shelfsearch", "书架搜索", ShelfSearchFeature::install, ShelfSearchFeature::retryDeferredHooks),
+            HookInstallEntry("library", "标签搜索与存图", LibraryActionsFeature::install, LibraryActionsFeature::retryDeferredHooks),
         )
     }
 
-    fun applicationReadyRetryPlan(
-        module: XposedModule,
-        processName: String,
-        reason: String,
-    ): HookInstallPlan {
-        return HookInstallPlan(
-            processName = processName,
-            phase = "applicationReadyRetry",
-            entries = listOf(
-                HookInstallEntry("ImmersiveStatusBarFeature.retryDeferredHooks") { classLoader ->
-                    ImmersiveStatusBarFeature.retryDeferredHooks(module, classLoader, reason)
-                },
-                HookInstallEntry("BottomTabFeature.retryDeferredHooks") { classLoader ->
-                    BottomTabFeature.retryDeferredHooks(module, classLoader, reason)
-                },
-                HookInstallEntry("BookshelfFeature.retryDeferredHooks") { classLoader ->
-                    BookshelfFeature.retryDeferredHooks(module, classLoader, reason)
-                },
-                HookInstallEntry("StartupOptimizeFeature.retryDeferredHooks") { classLoader ->
-                    StartupOptimizeFeature.retryDeferredHooks(module, classLoader, reason)
-                },
-                HookInstallEntry("StartupTabFeature.retryDeferredHooks") { classLoader ->
-                    StartupTabFeature.retryDeferredHooks(module, classLoader, reason)
-                },
-                HookInstallEntry("ReaderFontFeature.retryDeferredHooks") { classLoader ->
-                    ReaderFontFeature.retryDeferredHooks(module, classLoader, reason)
-                },
-                HookInstallEntry("AutoSignInFeature.retryDeferredHooks") { classLoader ->
-                    AutoSignInFeature.retryDeferredHooks(module, classLoader, reason)
-                },
-                HookInstallEntry("RewardAdSkipFeature.retryDeferredHooks") { classLoader ->
-                    RewardAdSkipFeature.retryDeferredHooks(module, classLoader, reason)
-                },
-                HookInstallEntry("ChapterBackupFeature.retryDeferredHooks") { classLoader ->
-                    ChapterBackupFeature.retryDeferredHooks(module, classLoader, reason)
-                },
-                HookInstallEntry("ModuleSettingsFeature.retryDeferredHooks") { classLoader ->
-                    ModuleSettingsFeature.retryDeferredHooks(module, classLoader, reason)
-                },
-                HookInstallEntry("GlassBarsFeature.retryDeferredHooks") { classLoader ->
-                    GlassBarsFeature.retryDeferredHooks(module, classLoader, reason)
-                },
-            ),
-        )
-    }
+    val packageReady by lazy { applicationReady.filter { it.early } }
 }

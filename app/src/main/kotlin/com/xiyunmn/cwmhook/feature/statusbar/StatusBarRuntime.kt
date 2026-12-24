@@ -1,0 +1,382 @@
+package com.xiyunmn.cwmhook.feature.statusbar
+
+import android.app.Activity
+import android.app.Dialog
+import android.content.Context
+import android.graphics.Color
+import android.graphics.drawable.Drawable
+import android.os.Handler
+import android.os.Looper
+import android.view.View
+import android.view.ViewGroup
+import android.view.ViewTreeObserver
+import android.view.Window
+import android.widget.PopupWindow
+import com.xiyunmn.cwmhook.config.statusbar.StatusBarConfigStore
+import com.xiyunmn.cwmhook.core.runtime.ModuleSystemBarWindows
+import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
+import com.xiyunmn.cwmhook.host.CiweiMaoPackages
+import com.xiyunmn.cwmhook.host.CiweiMaoIds
+import java.lang.ref.WeakReference
+import java.util.IdentityHashMap
+import java.util.WeakHashMap
+
+/** All callbacks execute on the host main thread. No global current color or focus-based owner guesses. */
+internal class StatusBarRuntime(
+    private val enabledProvider: (Context) -> Boolean = { StatusBarConfigStore.readLocal(it).enabled },
+    private val accepts: (Activity) -> Boolean = { it.javaClass.name.startsWith("${CiweiMaoPackages.NOVEL}.") },
+) {
+    private val sessions = IdentityHashMap<Activity, StatusBarSession>()
+    private val leaving = IdentityHashMap<StatusBarSession, View.OnAttachStateChangeListener>()
+    private val overlays = IdentityHashMap<Any, OverlayObservation>()
+    private val floatingOwners = WeakHashMap<Activity, WeakReference<Activity>>()
+    private val known = mutableListOf<WeakReference<Activity>>()
+    private var enabled: Boolean? = null
+    @Volatile private var retired = false
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private fun deferToMain(action: () -> Unit): Boolean {
+        if (Looper.myLooper() == Looper.getMainLooper()) return false
+        if (!retired) mainHandler.post { if (!retired) action() }
+        return true
+    }
+
+    fun activityReady(activity: Activity, active: Boolean = false) {
+        if (retired || !accepts(activity) || activity.isFinishing || activity.isDestroyed) return
+        remember(activity)
+        if (StatusBarSceneResolver.floating(activity)) {
+            val owner = ownerForFloating(activity) ?: return
+            val content = activity.findViewById<ViewGroup>(android.R.id.content) ?: return
+            val root = (0 until content.childCount).map(content::getChildAt).firstOrNull() ?: content
+            observe(activity, owner, root, activity.window)
+            return
+        }
+        val session = session(activity) ?: return
+        if (active) session.setActive(true)
+        if (session.reader) syncReader(activity) else session.refresh()
+    }
+
+    fun activityPaused(activity: Activity) {
+        sessions[activity]?.setActive(overlays.values.any { it.owner === activity && !it.selfManaged })
+    }
+
+    fun activityStopped(activity: Activity) { sessions[activity]?.setActive(false) }
+
+    fun focusChanged(activity: Activity, focused: Boolean) {
+        if (focused) activityReady(activity, active = true)
+        else sessions[activity]?.let { session ->
+            session.setActive(overlays.values.any { it.owner === activity && !it.selfManaged })
+        }
+    }
+
+    fun activityDestroyed(activity: Activity) {
+        overlays.values.toList().filter { it.owner === activity || it.source === activity }.forEach { it.close() }
+        floatingOwners.remove(activity)
+        known.removeAll { it.get() == null || it.get() === activity }
+        val session = sessions.remove(activity) ?: return
+        session.stopObserving()
+        if (!session.decor.isAttachedToWindow) { session.close(); return }
+        val listener = object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) = Unit
+            override fun onViewDetachedFromWindow(v: View) {
+                v.removeOnAttachStateChangeListener(this)
+                leaving.remove(session)
+                session.close()
+            }
+        }
+        leaving[session] = listener
+        session.decor.addOnAttachStateChangeListener(listener)
+    }
+
+    fun changed(activity: Activity) {
+        if (retired) return
+        if (sessions[activity] == null) activityReady(activity)
+        sessions[activity]?.let { if (it.reader) syncReader(activity) else it.refresh() }
+    }
+
+    fun themeChanged() {
+        if (deferToMain(::themeChanged)) return
+        if (retired) return
+        sessions.values.toList().filter { it.active }.forEach { session ->
+            if (session.reader) syncReader(session.activity) else session.refresh()
+        }
+    }
+
+    // The host has just posted its optional onSuccess callback to the main Looper.
+    fun skinLoaded() {
+        if (!retired) mainHandler.post { themeChanged() }
+    }
+
+    fun captureHero(activity: Activity, view: View) {
+        if (deferToMain { captureHero(activity, view) }) return
+        session(activity)?.captureHero(view)
+    }
+
+    fun detailScrolled(activity: Activity, scrollY: Int) {
+        if (retired || StatusBarSamplingGuard.active || activity.isFinishing || activity.isDestroyed) return
+        sessions[activity]?.detailScrolled(scrollY)
+    }
+
+    fun readerVisibility(title: View) {
+        val activity = StatusBarSceneResolver.activity(title.context) ?: return
+        if (!accepts(activity) || !StatusBarSceneResolver.reader(activity)) return
+        session(activity)?.let {
+            if (title.visibility == View.VISIBLE) it.showReader(title) else it.hideReader()
+        }
+    }
+
+    fun syncReader(activity: Activity) {
+        if (retired || StatusBarSamplingGuard.active || !accepts(activity) || !StatusBarSceneResolver.reader(activity)) return
+        val drawer = StatusBarSceneResolver.find(activity.window.decorView, CiweiMaoIds.READER_CATALOG)
+        if (drawer != null) {
+            val progress = StatusBarReaderDrawer.visibleOffset(drawer)
+            if (progress > 0f) {
+                session(activity)?.readerDrawerChanged(drawer, progress)
+                return
+            }
+            if (StatusBarReaderDrawer.idleClosed(drawer)) {
+                session(activity)?.readerDrawerChanged(drawer, 0f, settled = true)
+            }
+        }
+        val title = StatusBarSceneResolver.find(activity.window.decorView, "titleBar") ?: return
+        readerVisibility(title)
+    }
+
+    fun readerDrawerOpening(activity: Activity) {
+        if (retired || !accepts(activity) || !StatusBarSceneResolver.reader(activity)) return
+        val drawer = StatusBarSceneResolver.find(activity.window.decorView, CiweiMaoIds.READER_CATALOG) ?: return
+        session(activity)?.readerDrawerChanged(drawer, StatusBarReaderDrawer.visibleOffset(drawer), opening = true)
+    }
+
+    fun readerDrawerChanged(drawer: View, progress: Float, settled: Boolean = false) {
+        if (retired || StatusBarSamplingGuard.active) return
+        val activity = StatusBarSceneResolver.activity(drawer.context) ?: return
+        if (activity.isFinishing || activity.isDestroyed) return
+        sessions[activity]?.readerDrawerChanged(drawer, progress, settled = settled)
+    }
+
+    fun dialogShown(dialog: Dialog) {
+        if (retired) return
+        val window = dialog.window ?: return
+        val content = window.findViewById<ViewGroup>(android.R.id.content) ?: return
+        val owner = resolveOwner(dialog.ownerActivity ?: StatusBarSceneResolver.activity(dialog.context), window.decorView) ?: return
+        val root = (0 until content.childCount).map(content::getChildAt).firstOrNull() ?: content
+        observe(dialog, owner, root, window)
+    }
+
+    fun popupShown(popup: PopupWindow, anchor: View?) {
+        if (retired || !popup.isShowing) return
+        val content = popup.contentView ?: return
+        val activity = StatusBarSceneResolver.activity(anchor?.context) ?: StatusBarSceneResolver.activity(content.context)
+        val owner = resolveOwner(activity, anchor ?: content) ?: return
+        observe(popup, owner, content, background = { popup.background })
+    }
+
+    fun overlayHidden(source: Any) { overlays[source]?.close() }
+    fun overlayDismissed(source: Any) {
+        // OnDismiss callbacks may synchronously show the very same instance again before the
+        // outer dismiss hook returns. That old dismissal must not retire the new observation.
+        if (source is PopupWindow && source.isShowing || source is Dialog && source.isShowing) return
+        overlays[source]?.let { if (!it.presented || !it.content.isAttachedToWindow) it.close() else it.dismissing = true }
+    }
+
+    fun applyRuntimeConfig(context: Context) {
+        if (deferToMain { applyRuntimeConfig(context) }) return
+        if (retired) return
+        enabled = enabledProvider(context)
+        if (enabled != true) {
+            sessions.values.toList().forEach(StatusBarSession::close)
+            sessions.clear()
+            leaving.keys.toList().forEach(::closeLeaving)
+            overlays.values.forEach { it.resetToken() }
+            return
+        }
+        known.mapNotNull { it.get() }.forEach { activity ->
+            activityReady(activity, active = activity.hasWindowFocus() || overlays.values.any { it.owner === activity })
+        }
+        overlays.values.toList().forEach { it.update() }
+    }
+
+    fun clearColorCache(context: Context): Boolean {
+        context.getSharedPreferences("cwmhook_status_bar_cache", Context.MODE_PRIVATE).edit().clear().apply()
+        sessions.values.toList().forEach(StatusBarSession::clearCache)
+        return true
+    }
+
+    fun reapplyForeground() { sessions.values.toList().filter { it.active }.forEach { changed(it.activity) } }
+
+    fun close() {
+        retired = true
+        mainHandler.removeCallbacksAndMessages(null)
+        overlays.values.toList().forEach { it.close() }
+        sessions.values.toList().forEach(StatusBarSession::close)
+        sessions.clear()
+        leaving.keys.toList().forEach(::closeLeaving)
+        known.clear()
+        floatingOwners.clear()
+    }
+
+    private fun closeLeaving(session: StatusBarSession) {
+        leaving.remove(session)?.let(session.decor::removeOnAttachStateChangeListener)
+        session.close()
+    }
+
+    private fun isEnabled(context: Context): Boolean {
+        if (enabled == null) enabled = enabledProvider(context)
+        return !retired && enabled == true
+    }
+
+    private fun session(activity: Activity): StatusBarSession? {
+        if (!accepts(activity) || activity.isFinishing || activity.isDestroyed || !isEnabled(activity) || StatusBarSceneResolver.floating(activity)) return null
+        return sessions.getOrPut(activity) { StatusBarSession(activity, enabled = { !retired && enabled == true }) }
+    }
+
+    private fun remember(activity: Activity) {
+        known.removeAll { it.get() == null }
+        if (known.none { it.get() === activity }) known.add(WeakReference(activity))
+    }
+
+    private fun resolveOwner(activity: Activity?, anchor: View): Activity? {
+        if (activity != null && accepts(activity)) {
+            if (!StatusBarSceneResolver.floating(activity)) return activity
+            return ownerForFloating(activity)
+        }
+        val token = anchor.applicationWindowToken ?: return null
+        return known.mapNotNull { it.get() }.firstOrNull {
+            !it.isDestroyed && it.window.decorView.applicationWindowToken === token && !StatusBarSceneResolver.floating(it)
+        }
+    }
+
+    private fun ownerForFloating(activity: Activity): Activity? {
+        floatingOwners[activity]?.get()?.takeUnless { it.isDestroyed || it.isFinishing }?.let { return it }
+        // A floating Activity is a separate token. Link only to an existing page in its task/display.
+        val owner = known.asReversed().mapNotNull { it.get() }.firstOrNull {
+            it !== activity && !it.isFinishing && !it.isDestroyed && it.taskId == activity.taskId &&
+                it.window.decorView.display?.displayId == activity.window.decorView.display?.displayId && !StatusBarSceneResolver.floating(it)
+        } ?: return null
+        floatingOwners[activity] = WeakReference(owner)
+        return owner
+    }
+
+    private fun observe(source: Any, owner: Activity, content: View, window: Window? = null, background: () -> Drawable? = { null }) {
+        if (!accepts(owner)) return
+        remember(owner)
+        val current = overlays[source]
+        if (current?.owner === owner && current.content === content && current.windowRoot === content.rootView && !current.dismissing) {
+            current.update()
+            return
+        }
+        if (current?.owner !== owner) current?.close()
+        val observation = OverlayObservation(source, owner, content, window, background)
+        overlays[source] = observation
+        observation.attach()
+        // Publish the replacement and its mask before removing old listeners/tokens. Closing
+        // first would render an unshaded frame between two show episodes of the same window.
+        current?.close()
+    }
+
+    private inner class OverlayObservation(
+        val source: Any,
+        val owner: Activity,
+        val content: View,
+        val window: Window?,
+        background: () -> Drawable?,
+    ) : AutoCloseable, View.OnAttachStateChangeListener {
+        var dismissing = false
+        var presented = false
+            private set
+        val windowRoot = content.rootView
+        val selfManaged: Boolean get() = window?.let(ModuleSystemBarWindows::contains) == true
+        private var token: StatusBarOverlayStack.Token? = null
+        private var tokenSession: StatusBarSession? = null
+        private var released = false
+        private val probe = StatusBarMaskProbe(content, background)
+        private var watched: ViewTreeObserver? = null
+        private val layout = ViewTreeObserver.OnGlobalLayoutListener { probe.invalidateLayout() }
+        private val draw = ViewTreeObserver.OnPreDrawListener {
+            runCatching { update(fromDraw = true) }.onFailure {
+                ModuleFileLogger.w("CWMHook.StatusBar", "Overlay observation released after failure", it)
+                close()
+            }
+            true
+        }
+
+        fun attach() {
+            content.addOnAttachStateChangeListener(this)
+            watch()
+            val needsBase = sessions[owner] == null
+            val session = session(owner)
+            update()
+            if (selfManaged) session?.setActive(false)
+            else {
+                session?.setActive(true)
+                // A popup does not change the page baseline. Re-sampling it here both blocks
+                // the show call and can publish a temporary fallback before the mask is ready.
+                if (needsBase) session?.refresh()
+            }
+        }
+        private fun unwatch() {
+            val previous = watched ?: return
+            val observer = if (previous.isAlive) previous else content.viewTreeObserver
+            observer.removeOnPreDrawListener(draw)
+            observer.removeOnGlobalLayoutListener(layout)
+            watched = null
+        }
+        private fun watch() {
+            unwatch()
+            watched = content.viewTreeObserver.also {
+                it.addOnPreDrawListener(draw)
+                it.addOnGlobalLayoutListener(layout)
+            }
+        }
+        override fun onViewAttachedToWindow(v: View) { if (!released) { watch(); update() } }
+        override fun onViewDetachedFromWindow(v: View) { close() }
+        fun update(fromDraw: Boolean = false) {
+            if (released || overlays[source] !== this || retired || owner.isDestroyed || !isEnabled(owner)) return
+            val session = session(owner) ?: return
+            if (tokenSession !== session) {
+                resetToken()
+                tokenSession = session
+                // Reserve/replace the episode without painting an unrendered popup. The stack
+                // preserves any displayed contribution of the replaced episode until drawing.
+                token = session.overlays.open(source)
+            }
+            // showAtLocation only schedules a window traversal. A rapid show/dismiss may never
+            // draw at all; applying a root-color guess here creates a visible status-bar pulse.
+            if (!presented && !fromDraw) return
+            if (!presented && source is PopupWindow && !source.isShowing) { close(); return }
+            // Native FLAG_DIM_BEHIND is already composed by WindowManager. Only actual content
+            // masks are extended; a native-dim-only Dialog contributes transparent here.
+            val color = if (selfManaged) Color.TRANSPARENT else
+                probe.readWhenReady(session.pageBounds(), session.statusBounds()) ?: return
+            presented = true
+            if (session.overlays.update(requireNotNull(token), color)) {
+                session.composeOverlays()
+                ModuleFileLogger.throttled("status-overlay:${System.identityHashCode(source)}", 500L,
+                    android.util.Log.DEBUG, "CWMHook.StatusBar",
+                    "Overlay ${source.javaClass.simpleName}: mask=#%08X count=${session.overlays.size}".format(color))
+            }
+        }
+        fun resetToken() {
+            val oldSession = tokenSession
+            token?.let { oldSession?.overlays?.close(it) }
+            token = null
+            tokenSession = null
+        }
+        override fun close() {
+            if (released) return
+            released = true
+            content.removeOnAttachStateChangeListener(this)
+            unwatch()
+            val oldSession = tokenSession
+            resetToken()
+            if (overlays[source] !== this) return
+            overlays.remove(source)
+            if (!retired && !owner.isDestroyed && !owner.isFinishing) {
+                oldSession?.composeOverlays()
+                val managed = overlays.values.any { it.owner === owner && it.selfManaged }
+                oldSession?.setActive(!managed && (owner.hasWindowFocus() || overlays.values.any { it.owner === owner }))
+            }
+        }
+    }
+}

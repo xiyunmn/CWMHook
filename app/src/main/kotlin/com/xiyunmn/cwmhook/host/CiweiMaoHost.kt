@@ -10,7 +10,7 @@ object CiweiMaoPaths {
 }
 
 object CiweiMaoClasses {
-    const val STUB_APP = "com.stub.StubApp"
+    const val SHELL_APP = "com.SecShell.SecShell.AW"
     const val APP = "com.kuangxiangciweimao.novel.App"
     const val SPLASH_ACTIVITY = "com.kuangxiangciweimao.novel.activity.SplashActivity"
     const val WELCOME_ACTIVITY = "com.kuangxiangciweimao.novel.activity.WelcomeActivity"
@@ -20,6 +20,7 @@ object CiweiMaoClasses {
     const val DG_FRAME_ACTIVITY = "com.kuangxiangciweimao.novel.activity.frame.call.DGFrameActivity"
     const val RECOMMEND_FRAGMENT = "com.kuangxiangciweimao.novel.activity.frame.FragRecommendNew"
     const val READER_ACTIVITY = "com.kuangxiangciweimao.novel.activity.bookshelf.reader.ReaderActivity4"
+    const val READER_LANDSCAPE = "${READER_ACTIVITY}_LANDSCAPE"
     const val CATALOG_ACTIVITY = "com.kuangxiangciweimao.novel.activity.bookshelf.reader.catalog.CatalogActivity2"
     const val CATALOG_ACTIVITY_LANDSCAPE =
         "com.kuangxiangciweimao.novel.activity.bookshelf.reader.catalog.CatalogActivity2_LANDSCAPE"
@@ -30,6 +31,7 @@ object CiweiMaoClasses {
     const val READER_TEXT_SETTING_LAYOUT = "com.kuangxiangciweimao.novel.widgets.reader.ReaderTextSettingLayout"
     const val COUSTM_FONT = "com.kuangxiangciweimao.novel.utils.CoustmFont"
     const val READER_TITLE_BAR = "com.kuangxiangciweimao.novel.widgets.reader.ReaderTitleBar"
+    const val READER_PAGE_UTIL = "com.kuangxiangciweimao.novel.activity.bookshelf.reader.page.PageUtil"
     const val LOGINED_USER = "com.kuangxiangciweimao.novel.entity.LoginedUser"
     const val DAO_FACTORY = "com.kuangxiangciweimao.novel.dao.DaoFactory"
     const val BASE64_HELPER = "com.kuangxiangciweimao.novel.activity.booklist.ada.b"
@@ -55,9 +57,10 @@ object CiweiMaoClasses {
     const val SKIN_CHANGE_LISTENER = "com.kuangxiangciweimao.skin.helper.SkinChangeHelper\$OnSkinChangeListener"
     const val BOOK_SHELF_FRAGMENT = "com.kuangxiangciweimao.novel.activity.bookshelf.newbookshelf.BookShelfFrgment1"
     const val RANK_FRAGMENT = "com.kuangxiangciweimao.novel.activity.frame.FragmentRank"
-    const val FIND_FRAGMENT = "com.kuangxiangciweimao.novel.activity.frame.FragmentFind"
+    const val FIND_FRAGMENT = "com.kuangxiangciweimao.novel.activity.frame.find.FragmentFind"
     const val MINE_FRAGMENT = "com.kuangxiangciweimao.novel.activity.frame.Fragment5"
     const val BOOK_DETAIL_ACTIVITY = "com.kuangxiangciweimao.novel.activity.bookshelf.detail.BookDetailActivity"
+    const val AUTHOR_MAIN_ACTIVITY = "com.kuangxiangciweimao.novel.activity.rank.AuthorMainActivity"
     const val BOOK_INFO_TOP_LAYOUT = "com.kuangxiangciweimao.novel.activity.bookshelf.detail.BookInfoTopLayout"
     const val RECHARGE_ACTIVITY = "com.kuangxiangciweimao.novel.activity.my.pay.PayMainActicvity"
     const val RECOMMEND_VIEW_FRAGMENT_PREFIX =
@@ -76,6 +79,10 @@ object CiweiMaoIds {
     const val CATALOG_BOTTOM_DIVIDER = "div2"
     const val FLOATING_ENTRY = "animation_view"
     const val READER_MORE_LAYOUT = "iv_more_layout"
+    const val READER_CATALOG = "catalogLay"
+    const val READER_CONTENT = "readViewLay"
+    const val CATALOG_STATUS_FILL = "liuhaiView"
+    const val CATALOG_TITLE = "titleLayout"
     const val MAIN_VIEW_PAGER = "viewPage"
     const val VIEW_PAGER_ALT = "viewPager"
     const val VIEW_PAGER_LOWER = "viewpager"
@@ -91,6 +98,7 @@ object CiweiMaoMembers {
 object CiweiMaoViewClasses {
     const val RECYCLER_VIEW = "androidx.recyclerview.widget.RecyclerView"
     const val NESTED_SCROLL_VIEW = "androidx.core.widget.NestedScrollView"
+    const val DRAWER_LAYOUT = "androidx.drawerlayout.widget.DrawerLayout"
 }
 
 object CiweiMaoIntentExtras {

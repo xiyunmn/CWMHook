@@ -7,6 +7,7 @@ import android.view.LayoutInflater
 import android.view.ViewGroup
 import com.xiyunmn.cwmhook.core.XposedCompat
 import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
+import com.xiyunmn.cwmhook.core.runtime.HookDiagnostics
 import com.xiyunmn.cwmhook.core.runtime.ModuleViewTaskRegistry
 import com.xiyunmn.cwmhook.host.CiweiMaoClasses
 import io.github.libxposed.api.XposedInterface
@@ -26,10 +27,6 @@ internal class ModuleSettingsHookInstaller(
     private val hasPanel: (Activity) -> Boolean,
     private val closePanel: (Activity, String) -> Boolean,
 ) {
-    private var bookShelfHookInstalled = false
-    private var activityHookInstalled = false
-    private var skinHookInstalled = false
-
     fun install(module: XposedModule, classLoader: ClassLoader) {
         hookMainActivityLifecycle(module)
         hookSkinChange(module, classLoader)
@@ -37,24 +34,12 @@ internal class ModuleSettingsHookInstaller(
     }
 
     fun retryDeferredHooks(module: XposedModule, classLoader: ClassLoader, reason: String) {
-        hookMainActivityLifecycle(module)
-        hookSkinChange(module, classLoader)
-        if (!bookShelfHookInstalled) {
-            ModuleFileLogger.i(logTag, "Retry bookshelf module settings entry hook: $reason")
-            hookBookShelfEntry(module, classLoader)
-        }
+        ModuleFileLogger.i(logTag, "Retry settings hooks: $reason")
+        install(module, classLoader)
     }
 
     private fun hookBookShelfEntry(module: XposedModule, classLoader: ClassLoader) {
-        if (bookShelfHookInstalled) {
-            return
-        }
-        val fragmentClass = try {
-            Class.forName(CiweiMaoClasses.BOOK_SHELF_FRAGMENT, false, classLoader)
-        } catch (_: Throwable) {
-            ModuleFileLogger.i(logTag, "BookShelfFrgment1 not visible yet, module settings entry hook deferred")
-            return
-        }
+        val fragmentClass = XposedCompat.findClassOrNull(CiweiMaoClasses.BOOK_SHELF_FRAGMENT, classLoader) ?: return
         val method = runCatching {
             fragmentClass.getDeclaredMethod(
                 "onCreateView",
@@ -63,84 +48,65 @@ internal class ModuleSettingsHookInstaller(
                 Bundle::class.java,
             ).also { it.isAccessible = true }
         }.getOrElse { throwable ->
+            HookDiagnostics.unavailable("书架设置入口", throwable.javaClass.simpleName)
             ModuleFileLogger.e(logTag, "BookShelfFrgment1.onCreateView not found", throwable)
             return
         }
 
-        val hooked = hookAfter(module, method) { chain ->
-            onBookShelfEntryReady(chain.thisObject)
-        }
-        if (!hooked) {
-            return
-        }
-        bookShelfHookInstalled = true
-        ModuleFileLogger.i(logTag, "Bookshelf module settings entry hook installed")
+        HookDiagnostics.resolved("书架设置入口")
+        hookAfter(module, method) { chain -> onBookShelfEntryReady(chain.thisObject) }
     }
 
     private fun hookMainActivityLifecycle(module: XposedModule) {
-        if (activityHookInstalled) {
-            return
-        }
-        val resumeHooked = hookAfter(module, Activity::class.java.getDeclaredMethod("onPostResume")) { chain ->
+        hookAfter(module, Activity::class.java.getDeclaredMethod("onPostResume")) { chain ->
             val activity = chain.thisObject as? Activity ?: return@hookAfter
+            if (!activity.isModuleSettingsHostActivity()) return@hookAfter
             ModuleViewTaskRegistry.post(activity.window.decorView) {
                 dispatchActivityReady(activity, "activity:onPostResume")
             }
         }
-        val focusHooked = hookAfter(module, Activity::class.java.getDeclaredMethod("onWindowFocusChanged", Boolean::class.javaPrimitiveType)) { chain ->
+        hookAfter(module, Activity::class.java.getDeclaredMethod("onWindowFocusChanged", Boolean::class.javaPrimitiveType)) { chain ->
             val activity = chain.thisObject as? Activity ?: return@hookAfter
             val hasFocus = chain.args.firstOrNull() as? Boolean ?: return@hookAfter
-            if (hasFocus) {
+            if (hasFocus && activity.isModuleSettingsHostActivity()) {
                 ModuleViewTaskRegistry.post(activity.window.decorView) {
                     dispatchActivityReady(activity, "activity:onWindowFocus")
                 }
             }
         }
-        val saveStateHooked = hookAfter(module, Activity::class.java.getDeclaredMethod("onSaveInstanceState", Bundle::class.java)) { chain ->
+        hookAfter(module, Activity::class.java.getDeclaredMethod("onSaveInstanceState", Bundle::class.java)) { chain ->
             val activity = chain.thisObject as? Activity ?: return@hookAfter
             if (activity.isModuleSettingsHostActivity()) {
                 onMainFrameActivitySaveState(activity, "activity:onSaveInstanceState")
             }
         }
-        val destroyHooked = hookAfter(module, Activity::class.java.getDeclaredMethod("onDestroy")) { chain ->
+        hookAfter(module, Activity::class.java.getDeclaredMethod("onDestroy")) { chain ->
             val activity = chain.thisObject as? Activity ?: return@hookAfter
             if (activity.isModuleSettingsHostActivity()) {
                 onMainFrameActivityDestroy(activity, "activity:onDestroy")
             }
         }
-        val backHooked = hookBackClose(module)
-        if (!resumeHooked || !focusHooked || !saveStateHooked || !destroyHooked || !backHooked) {
-            return
-        }
-        activityHookInstalled = true
-        ModuleFileLogger.i(logTag, "Module settings Activity lifecycle hooks installed")
+        hookBackClose(module)
     }
 
     private fun dispatchActivityReady(activity: Activity, reason: String) {
+        if (activity.isDestroyed || activity.isFinishing || XposedCompat.isRetiring()) return
         when (activity.javaClass.name) {
             CiweiMaoClasses.MAIN_FRAME_ACTIVITY -> onMainFrameActivityReady(activity, reason)
-            CiweiMaoClasses.READER_ACTIVITY -> onReaderActivityReady(activity, reason)
+            CiweiMaoClasses.READER_ACTIVITY, CiweiMaoClasses.READER_LANDSCAPE -> onReaderActivityReady(activity, reason)
         }
     }
 
     private fun Activity.isModuleSettingsHostActivity(): Boolean {
         return javaClass.name == CiweiMaoClasses.MAIN_FRAME_ACTIVITY ||
-            javaClass.name == CiweiMaoClasses.READER_ACTIVITY
+            javaClass.name == CiweiMaoClasses.READER_ACTIVITY || javaClass.name == CiweiMaoClasses.READER_LANDSCAPE
     }
 
     private fun hookSkinChange(module: XposedModule, classLoader: ClassLoader) {
-        if (skinHookInstalled) {
-            return
-        }
         val helperClass = XposedCompat.findClassOrNull(CiweiMaoClasses.SKIN_CHANGE_HELPER, classLoader) ?: return
         val listenerClass = XposedCompat.findClassOrNull(CiweiMaoClasses.SKIN_CHANGE_LISTENER, classLoader) ?: return
-        var installed = false
-        installed = hookSkinMethod(module, helperClass, "switchSkinMode", String::class.java, listenerClass) || installed
-        installed = hookSkinMethod(module, helperClass, "refreshSkin", listenerClass) || installed
-        if (installed) {
-            skinHookInstalled = true
-            ModuleFileLogger.i(logTag, "Module settings skin hooks installed")
-        }
+        hookSkinMethod(module, helperClass, "switchSkinMode", String::class.java, listenerClass)
+        hookSkinMethod(module, helperClass, "refreshSkin", listenerClass)
     }
 
     private fun hookSkinMethod(
@@ -151,7 +117,11 @@ internal class ModuleSettingsHookInstaller(
     ): Boolean {
         val method = runCatching {
             helperClass.getDeclaredMethod(methodName, *parameterTypes).also { it.isAccessible = true }
-        }.getOrNull() ?: return false
+        }.getOrElse {
+            HookDiagnostics.unavailable(methodName, it.javaClass.simpleName)
+            return false
+        }
+        HookDiagnostics.resolved(methodName)
         return XposedCompat.interceptProtective(module, method, "$logTag.SkinChangeHelper.$methodName") { chain ->
             onHostThemeChangeStarted("SkinChangeHelper.$methodName:before")
             val result = chain.proceed()
@@ -160,8 +130,8 @@ internal class ModuleSettingsHookInstaller(
         }
     }
 
-    private fun hookBackClose(module: XposedModule): Boolean {
-        val dispatchHooked = XposedCompat.interceptProtective(
+    private fun hookBackClose(module: XposedModule) {
+        XposedCompat.interceptProtective(
             module,
             Activity::class.java.getDeclaredMethod("dispatchKeyEvent", KeyEvent::class.java),
             "$logTag.Activity.dispatchKeyEvent",
@@ -178,7 +148,7 @@ internal class ModuleSettingsHookInstaller(
             }
         }
 
-        val backPressedHooked = XposedCompat.interceptProtective(
+        XposedCompat.interceptProtective(
             module,
             Activity::class.java.getDeclaredMethod("onBackPressed"),
             "$logTag.Activity.onBackPressed",
@@ -190,7 +160,6 @@ internal class ModuleSettingsHookInstaller(
                 chain.proceed()
             }
         }
-        return dispatchHooked && backPressedHooked
     }
 
     private fun hookAfter(

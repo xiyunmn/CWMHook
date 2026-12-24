@@ -4,44 +4,27 @@ import android.app.Activity
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.Toast
-import com.xiyunmn.cwmhook.config.autosignin.AutoSignInConfig
-import com.xiyunmn.cwmhook.config.autosignin.AutoSignInConfigStore
-import com.xiyunmn.cwmhook.config.bookshelf.BookshelfConfig
-import com.xiyunmn.cwmhook.config.bookshelf.BookshelfConfigStore
-import com.xiyunmn.cwmhook.config.bottomtab.BottomTabConfig
-import com.xiyunmn.cwmhook.config.bottomtab.BottomTabConfigStore
-import com.xiyunmn.cwmhook.config.chapterbackup.ChapterBackupConfig
-import com.xiyunmn.cwmhook.config.chapterbackup.ChapterBackupConfigStore
-import com.xiyunmn.cwmhook.config.debug.DebugConfig
-import com.xiyunmn.cwmhook.config.debug.DebugConfigStore
 import com.xiyunmn.cwmhook.config.disclaimer.ModuleDisclaimerStore
 import com.xiyunmn.cwmhook.config.hidden.HiddenFeatureUnlockStore
-import com.xiyunmn.cwmhook.config.glassbar.GlassBarsConfig
-import com.xiyunmn.cwmhook.config.glassbar.GlassBarsConfigStore
-import com.xiyunmn.cwmhook.config.readerfont.ReaderFontConfig
-import com.xiyunmn.cwmhook.config.readerfont.ReaderFontConfigStore
-import com.xiyunmn.cwmhook.config.rewardad.RewardAdSkipConfig
-import com.xiyunmn.cwmhook.config.rewardad.RewardAdSkipConfigStore
-import com.xiyunmn.cwmhook.config.startupopt.StartupOptimizeConfig
-import com.xiyunmn.cwmhook.config.startupopt.StartupOptimizeConfigStore
-import com.xiyunmn.cwmhook.config.startuptab.StartupTabConfig
-import com.xiyunmn.cwmhook.config.startuptab.StartupTabConfigStore
-import com.xiyunmn.cwmhook.config.statusbar.StatusBarConfig
-import com.xiyunmn.cwmhook.config.statusbar.StatusBarConfigStore
 import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
 import com.xiyunmn.cwmhook.feature.autosignin.AutoSignInFeature
 import com.xiyunmn.cwmhook.feature.bottomtab.BottomTabFeature
 import com.xiyunmn.cwmhook.feature.chapterbackup.ChapterBackupFeature
 import com.xiyunmn.cwmhook.feature.glassbar.GlassBarsFeature
+import com.xiyunmn.cwmhook.feature.library.LibraryActionsFeature
 import com.xiyunmn.cwmhook.feature.readerfont.ReaderFontFeature
 import com.xiyunmn.cwmhook.feature.settings.ModuleSettingsEntryResolver
 import com.xiyunmn.cwmhook.feature.settings.ModuleSettingsHookInstaller
+import com.xiyunmn.cwmhook.feature.shelfsearch.ShelfSearchFeature
+import com.xiyunmn.cwmhook.feature.statusbar.ImmersiveStatusBarFeature
 import com.xiyunmn.cwmhook.runtime.XposedRuntimeGate
 import com.xiyunmn.cwmhook.ui.common.PanelTheme
 import com.xiyunmn.cwmhook.ui.restart.SettingsHostRestarter
+import com.xiyunmn.cwmhook.ui.settings.ModuleRiskDisclaimerDialog
+import com.xiyunmn.cwmhook.ui.settings.ModuleSettingsDraft
 import com.xiyunmn.cwmhook.ui.settings.ModuleSettingsPage
 import com.xiyunmn.cwmhook.ui.settings.ModuleSettingsPageWindow
-import com.xiyunmn.cwmhook.ui.settings.ModuleRiskDisclaimerDialog
+import com.xiyunmn.cwmhook.ui.settings.ModuleSettingsSession
 import io.github.libxposed.api.XposedModule
 import java.util.WeakHashMap
 
@@ -82,7 +65,7 @@ object ModuleSettingsFeature {
         attachedEntries.clear()
     }
 
-    private fun attachBookShelfLongPressEntry(fragment: Any) {
+    internal fun attachBookShelfLongPressEntry(fragment: Any) {
         val anchor = entryResolver.bookShelfAnchor(fragment) ?: return
         attachLongPressEntry(anchor, "bookshelf:onCreateView") {
             entryResolver.findActivity(anchor.context) ?: entryResolver.fragmentActivity(fragment)
@@ -98,7 +81,7 @@ object ModuleSettingsFeature {
         attachReaderEntry(activity, reason)
     }
 
-    private fun attachReaderEntry(activity: Activity, reason: String) {
+    internal fun attachReaderEntry(activity: Activity, reason: String) {
         val anchor = entryResolver.readerMoreAnchor(activity) ?: return
         attachLongPressEntry(anchor, "reader:$reason") { activity }
     }
@@ -175,24 +158,15 @@ object ModuleSettingsFeature {
     }
 
     private fun createPage(activity: Activity, overlay: FrameLayout, theme: PanelTheme, restoreState: Any?): View {
+        val restored = restoreState as? ModuleSettingsPage.RestoreState
         return ModuleSettingsPage(
             activity = activity,
             overlay = overlay,
             theme = theme,
-            initialStatusBarConfig = StatusBarConfigStore.readLocal(activity),
-            initialBookshelfConfig = BookshelfConfigStore.readLocal(activity),
-            initialBottomTabConfig = BottomTabConfigStore.readLocal(activity),
-            initialGlassBarsConfig = GlassBarsConfigStore.readLocal(activity),
-            initialReaderFontConfig = ReaderFontConfigStore.readLocal(activity),
-            initialAutoSignInConfig = AutoSignInConfigStore.readLocal(activity),
-            initialStartupOptimizeConfig = StartupOptimizeConfigStore.readLocal(activity),
-            initialStartupTabConfig = StartupTabConfigStore.readLocal(activity),
-            initialRewardAdSkipConfig = RewardAdSkipConfigStore.readLocal(activity),
-            initialChapterBackupConfig = ChapterBackupConfigStore.readLocal(activity),
-            initialDebugConfig = DebugConfigStore.readLocal(activity),
+            session = restored?.session ?: ModuleSettingsSession(ModuleSettingsDraft.readLocal(activity)),
             hiddenFeaturesUnlocked = HiddenFeatureUnlockStore.isUnlocked(activity),
             chapterBackupUnlockAllowed = XposedRuntimeGate.isRootFramework(activity),
-            restoreState = restoreState as? ModuleSettingsPage.RestoreState,
+            restoreState = restored,
             onManualAutoSignIn = {
                 AutoSignInFeature.triggerManual(activity)
             },
@@ -202,43 +176,16 @@ object ModuleSettingsFeature {
             onChooseChapterBackupDirectory = {
                 ChapterBackupFeature.launchDirectoryPicker(activity)
             },
-            onClearChapterBackupDirectory = {
-                ChapterBackupFeature.clearExportDirectory(activity)
-            },
             onExportCachedChapters = {
                 ChapterBackupFeature.exportCachedBooks(activity)
             },
             onUnlockHiddenFeatures = {
                 HiddenFeatureUnlockStore.setUnlocked(activity)
             },
-            onSave = { statusBarConfig,
-                    bookshelfConfig,
-                    bottomTabConfig,
-                    glassBarsConfig,
-                    readerFontConfig,
-                    autoSignInConfig,
-                    startupOptimizeConfig,
-                    startupTabConfig,
-                    rewardAdSkipConfig,
-                    chapterBackupConfig,
-                    debugConfig,
-                    showToast ->
-                saveAllConfigs(
-                    activity,
-                    statusBarConfig,
-                    bookshelfConfig,
-                    bottomTabConfig,
-                    glassBarsConfig,
-                    readerFontConfig,
-                    autoSignInConfig,
-                    startupOptimizeConfig,
-                    startupTabConfig,
-                    rewardAdSkipConfig,
-                    chapterBackupConfig,
-                    debugConfig,
-                    showToast,
-                )
+            onSave = { action, original, draft, complete ->
+                ModuleSettingsSaver.save(activity.applicationContext, action, original, draft, complete)
             },
+            onApply = { original, saved -> applyChanges(activity, original, saved) },
             onRestartHost = {
                 restartHost(activity)
             },
@@ -248,61 +195,29 @@ object ModuleSettingsFeature {
         )
     }
 
-    private fun saveAllConfigs(
-        activity: Activity,
-        statusBarConfig: StatusBarConfig,
-        bookshelfConfig: BookshelfConfig,
-        bottomTabConfig: BottomTabConfig,
-        glassBarsConfig: GlassBarsConfig,
-        readerFontConfig: ReaderFontConfig,
-        autoSignInConfig: AutoSignInConfig,
-        startupOptimizeConfig: StartupOptimizeConfig,
-        startupTabConfig: StartupTabConfig,
-        rewardAdSkipConfig: RewardAdSkipConfig,
-        chapterBackupConfig: ChapterBackupConfig,
-        debugConfig: DebugConfig,
-        showToast: Boolean = true,
-    ) {
-        val debugSaved = DebugConfigStore.writeLocal(activity, debugConfig)
-        if (debugSaved) {
-            ModuleFileLogger.setDetailedFileLoggingEnabled(debugConfig.detailedFileLogEnabled)
+    private fun applyChanges(activity: Activity, old: ModuleSettingsDraft, saved: ModuleSettingsDraft) {
+        fun applySetting(label: String, action: () -> Unit) {
+            runCatching(action).onFailure { ModuleFileLogger.w(TAG, "Cannot apply $label", it) }
         }
-        val statusBarSaved = StatusBarConfigStore.writeLocal(activity, statusBarConfig)
-        val bookshelfSaved = BookshelfConfigStore.writeLocal(activity, bookshelfConfig)
-        val bottomTabSaved = BottomTabConfigStore.writeLocal(activity, bottomTabConfig)
-        val glassBarsSaved = GlassBarsConfigStore.writeLocal(activity, glassBarsConfig)
-        val readerFontSaved = ReaderFontConfigStore.writeLocal(activity, readerFontConfig)
-        val autoSignInSaved = AutoSignInConfigStore.writeLocal(activity, autoSignInConfig)
-        val startupOptimizeSaved = StartupOptimizeConfigStore.writeLocal(activity, startupOptimizeConfig)
-        val startupTabSaved = StartupTabConfigStore.writeLocal(activity, startupTabConfig)
-        val rewardAdSkipSaved = RewardAdSkipConfigStore.writeLocal(activity, rewardAdSkipConfig)
-        val chapterBackupSaved = ChapterBackupConfigStore.writeLocal(
-            activity,
-            chapterBackupConfig,
-        )
-
-        BottomTabFeature.applyRuntimeConfig(activity, bottomTabConfig, "module settings")
-        if (glassBarsSaved) GlassBarsFeature.applyRuntimeConfig()
-
-        val message = if (
-            statusBarSaved &&
-            bookshelfSaved &&
-            bottomTabSaved &&
-            glassBarsSaved &&
-            readerFontSaved &&
-            autoSignInSaved &&
-            startupOptimizeSaved &&
-            startupTabSaved &&
-            rewardAdSkipSaved &&
-            chapterBackupSaved &&
-            debugSaved
-        ) {
-            "已保存，界面设置已应用，启动相关设置下次启动生效"
-        } else {
-            "部分配置保存失败，请查看日志"
+        if (saved.debug != old.debug) applySetting("debug") {
+            ModuleFileLogger.setDetailedFileLoggingEnabled(saved.debug.detailedFileLogEnabled)
         }
-        if (showToast) {
-            Toast.makeText(activity, message, Toast.LENGTH_LONG).show()
+        if (saved.statusBar != old.statusBar) applySetting("status bar") {
+            ImmersiveStatusBarFeature.applyRuntimeConfig(activity)
+        }
+        if (saved.bottomTab != old.bottomTab) applySetting("bottom tab") {
+            BottomTabFeature.applyRuntimeConfig(activity, saved.bottomTab, "module settings")
+        }
+        if (saved.glassBars != old.glassBars) applySetting("glass bars") {
+            GlassBarsFeature.applyRuntimeConfig()
+        }
+        val before = old.libraryTools
+        val after = saved.libraryTools
+        if (before.shelfSearch != after.shelfSearch) applySetting("shelf search") {
+            ShelfSearchFeature.applyRuntimeConfig(activity)
+        }
+        if (before.tagSearch != after.tagSearch || before.saveReaderImage != after.saveReaderImage) {
+            applySetting("library actions") { LibraryActionsFeature.applyRuntimeConfig(activity) }
         }
     }
 

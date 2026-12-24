@@ -33,11 +33,10 @@ internal class ReaderFontTypefaceProvider(
         if (!file.isFile || !file.canRead() || !isFontFile(file.name)) {
             return null
         }
-        cache[path]?.let { return it }
+        synchronized(cache) { cache[path] }?.let { return it }
         return runCatching {
             Typeface.createFromFile(file).also { typeface ->
-                cache[path] = typeface
-                trimCache()
+                remember(path, typeface)
             }
         }.getOrElse { throwable ->
             ModuleFileLogger.throttled(
@@ -52,8 +51,15 @@ internal class ReaderFontTypefaceProvider(
         }
     }
 
-    fun validate(path: String): Boolean {
-        return load(path) != null
+    fun validate(file: File): Boolean {
+        // 删除后重新导入同名文件时必须验证新内容，不能直接命中旧缓存。
+        val typeface = Typeface.Builder(file).build() ?: return false
+        remember(file.absolutePath, typeface)
+        return true
+    }
+
+    fun forget(path: String) {
+        synchronized(cache) { cache.remove(path) }
     }
 
     fun currentTextTypePath(context: Context): String {
@@ -88,7 +94,8 @@ internal class ReaderFontTypefaceProvider(
         return name.substringBeforeLast('.', name)
     }
 
-    private fun trimCache() {
+    private fun remember(path: String, typeface: Typeface) = synchronized(cache) {
+        cache[path] = typeface
         while (cache.size > 8) {
             val iterator = cache.entries.iterator()
             if (iterator.hasNext()) {

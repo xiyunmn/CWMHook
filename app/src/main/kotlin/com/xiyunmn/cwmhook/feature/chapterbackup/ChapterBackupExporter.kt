@@ -8,6 +8,7 @@ import com.xiyunmn.cwmhook.config.chapterbackup.ChapterBackupConfig
 import com.xiyunmn.cwmhook.config.chapterbackup.ChapterBackupConfigStore
 import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
 import com.xiyunmn.cwmhook.host.CiweiMaoClasses
+import com.xiyunmn.cwmhook.host.bookshelf.ShelfBooks
 import java.io.File
 import java.lang.reflect.InvocationHandler
 import java.lang.reflect.InvocationTargetException
@@ -594,15 +595,8 @@ internal class ChapterBackupExporter(
         )
     }
 
-    private fun shelfBooks(): List<ChapterBackupBook> {
-        val daoFactory = Class.forName(CiweiMaoClasses.DAO_FACTORY, false, classLoader)
-        val shelfDao = daoFactory.getMethod("getShelfBookInfoDao").invoke(null) ?: return emptyList()
-        val list = shelfDao.javaClass.getMethod("queryAll").invoke(shelfDao) as? List<*> ?: return emptyList()
-        return list.mapNotNull { shelf ->
-            val bookInfo = shelf?.javaClass?.getMethod("getBook_info")?.invoke(shelf) ?: return@mapNotNull null
-            bookInfo.toChapterBackupBook()
-        }.distinctBy { it.bookId }
-    }
+    private fun shelfBooks(): List<ChapterBackupBook> =
+        ShelfBooks(classLoader).allForExport().map { it.toChapterBackupBook() }
 
     private fun catalogChapters(bookId: String): List<Any> {
         val daoFactory = Class.forName(CiweiMaoClasses.DAO_FACTORY, false, classLoader)

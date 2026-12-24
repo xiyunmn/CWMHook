@@ -42,6 +42,7 @@ import com.xiyunmn.cwmhook.core.hostui.HostSkinPalette
 import com.xiyunmn.cwmhook.core.hostui.HostSkinResolver
 import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
 import com.xiyunmn.cwmhook.core.runtime.ModuleViewTaskRegistry
+import com.xiyunmn.cwmhook.core.runtime.ModuleSystemBarWindows
 import com.xiyunmn.cwmhook.host.CiweiMaoClasses
 import java.util.Locale
 
@@ -142,6 +143,7 @@ internal class ChapterExportSelectionWindow(
 
     private fun createDialog(root: View): Dialog {
         return Dialog(activity, android.R.style.Theme_Material_Light_NoActionBar).apply {
+            ModuleSystemBarWindows.mark(window)
             requestWindowFeature(Window.FEATURE_NO_TITLE)
             setContentView(root)
             setCancelable(true)

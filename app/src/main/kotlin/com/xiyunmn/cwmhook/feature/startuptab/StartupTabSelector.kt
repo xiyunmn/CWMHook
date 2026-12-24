@@ -7,12 +7,12 @@ import com.xiyunmn.cwmhook.config.startuptab.StartupTabConfigStore
 import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
 import com.xiyunmn.cwmhook.host.CiweiMaoClasses
 import com.xiyunmn.cwmhook.host.CiweiMaoIntentExtras
-import com.xiyunmn.cwmhook.host.CiweiMaoMembers
+import java.lang.reflect.Field
 
 internal object StartupTabSelector {
     private const val TAG = "CWMHook.StartupTab"
 
-    fun prepareBeforeInitWidgets(activity: Activity) {
+    fun prepareBeforeInitWidgets(activity: Activity, position: Field) {
         if (activity.javaClass.name != CiweiMaoClasses.MAIN_FRAME_ACTIVITY) {
             return
         }
@@ -28,10 +28,7 @@ internal object StartupTabSelector {
         val bottomTabConfig = BottomTabConfigStore.readLocal(activity)
         val targetKey = StartupTabConfigStore.effectiveTabKey(startupConfig, bottomTabConfig) ?: return
         val targetTab = BottomTabConfigStore.tabByKey(targetKey) ?: return
-        if (!setStartPos(activity, targetTab.index)) {
-            ModuleFileLogger.w(TAG, "Startup tab failed, DGFrameActivity.pos not found")
-            return
-        }
+        position.setInt(activity, targetTab.index)
         ModuleFileLogger.i(TAG, "Startup tab applied: key=$targetKey, index=${targetTab.index}")
     }
 
@@ -49,20 +46,5 @@ internal object StartupTabSelector {
             return true
         }
         return intent.action == Intent.ACTION_VIEW
-    }
-
-    private fun setStartPos(activity: Activity, index: Int): Boolean {
-        var clazz: Class<*>? = activity.javaClass
-        while (clazz != null) {
-            val field = runCatching {
-                clazz.getDeclaredField(CiweiMaoMembers.DG_FRAME_START_POS).also { it.isAccessible = true }
-            }.getOrNull()
-            if (field != null) {
-                field.setInt(activity, index)
-                return true
-            }
-            clazz = clazz.superclass
-        }
-        return false
     }
 }

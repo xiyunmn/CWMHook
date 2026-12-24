@@ -7,14 +7,18 @@ import com.xiyunmn.cwmhook.app.ModuleSettingsFeature
 import com.xiyunmn.cwmhook.core.XposedCompat
 import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
 import com.xiyunmn.cwmhook.core.runtime.HostProcessInspector
+import com.xiyunmn.cwmhook.core.runtime.ModuleLifetime
 import com.xiyunmn.cwmhook.core.runtime.ModuleOwnedUiCleaner
 import com.xiyunmn.cwmhook.core.runtime.ModuleViewTaskRegistry
 import com.xiyunmn.cwmhook.feature.autosignin.AutoSignInFeature
 import com.xiyunmn.cwmhook.feature.chapterbackup.ChapterBackupFeature
 import com.xiyunmn.cwmhook.feature.glassbar.GlassBarsFeature
+import com.xiyunmn.cwmhook.feature.library.LibraryActionsFeature
 import com.xiyunmn.cwmhook.feature.rewardad.RewardAdSkipFeature
+import com.xiyunmn.cwmhook.feature.shelfsearch.ShelfSearchFeature
 import com.xiyunmn.cwmhook.feature.startupprobe.StartupNetworkTaskProbe
 import com.xiyunmn.cwmhook.feature.statusbar.ImmersiveStatusBarFeature
+import com.xiyunmn.cwmhook.host.CiweiMaoClasses
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -34,12 +38,20 @@ object HotReloadCoordinator {
             return null
         }
 
-        XposedCompat.beginHotReload()
+        if (!ModuleLifetime.canHotReload()) {
+            ModuleFileLogger.w(TAG, "Hot reload rejected: module tasks or another reload are active")
+            return null
+        }
+        // 等待主线程时仍然允许原有回调执行。真正清理前才原子切换本代状态。
+        val retiring = AtomicBoolean(false)
         val cleaned = runOnMainSync {
-            check(AutoSignInFeature.canHotReload())
-            check(ChapterBackupFeature.canHotReload())
+            if (!AutoSignInFeature.canHotReload() || !ChapterBackupFeature.canHotReload()) return@runOnMainSync
+            if (!ModuleLifetime.beginHotReloadIfIdle()) return@runOnMainSync
+            retiring.set(true)
             check(AutoSignInFeature.prepareForHotReload())
             check(ChapterBackupFeature.prepareForHotReload())
+            ShelfSearchFeature.prepareForHotReload()
+            LibraryActionsFeature.prepareForHotReload()
             RewardAdSkipFeature.prepareForHotReload()
             GlassBarsFeature.prepareForHotReload()
             ModuleViewTaskRegistry.cancelAll()
@@ -50,8 +62,8 @@ object HotReloadCoordinator {
                 ModuleOwnedUiCleaner.clean(activity.window.decorView)
             }
         }
-        if (!cleaned) {
-            XposedCompat.cancelHotReload()
+        if (!cleaned || !retiring.get()) {
+            if (retiring.get()) XposedCompat.cancelHotReload()
             ModuleFileLogger.w(TAG, "Hot reload rejected: old generation could not become idle")
             return null
         }
@@ -68,18 +80,41 @@ object HotReloadCoordinator {
     }
 
     fun resolveHostClassLoader(): ClassLoader? {
-        return HostProcessInspector.currentApplication()?.classLoader
-            ?: Thread.currentThread().contextClassLoader
+        val app = HostProcessInspector.currentApplication() ?: return null
+        if (app.javaClass.name != CiweiMaoClasses.APP) return null
+        return app.javaClass.classLoader ?: app.classLoader
     }
 
-    fun recreateForegroundActivity(reason: String) {
+    fun restoreAfterReload() {
         Handler(Looper.getMainLooper()).post {
-            val activity = HostProcessInspector.currentActivity() ?: return@post
-            if (activity.isFinishing || activity.isDestroyed) {
-                return@post
+            if (XposedCompat.isRetiring()) return@post
+            val foreground = HostProcessInspector.currentActivity()
+            // Recreating ReaderActivity4 on 371 loses its in-memory catalogue. A paused main
+            // activity also keeps its old Fragment view and never repeats onCreateView.
+            for (activity in HostProcessInspector.activities()) {
+                if (activity.isFinishing || activity.isDestroyed) continue
+                runCatching {
+                    when (activity.javaClass.name) {
+                        CiweiMaoClasses.MAIN_FRAME_ACTIVITY -> {
+                            val shelf = HostProcessInspector.attachedFragment(activity, CiweiMaoClasses.BOOK_SHELF_FRAGMENT)
+                            if (shelf != null) {
+                                ModuleSettingsFeature.attachBookShelfLongPressEntry(shelf)
+                                ShelfSearchFeature.attach(shelf)
+                            }
+                        }
+                        CiweiMaoClasses.READER_ACTIVITY, CiweiMaoClasses.READER_LANDSCAPE -> {
+                            ModuleSettingsFeature.attachReaderEntry(activity, "hotReload")
+                            HostProcessInspector.attachedFragment(activity, CiweiMaoClasses.CATALOG_FRAGMENT)
+                                ?.let(ChapterBackupFeature::restoreCatalogEntry)
+                        }
+                        else -> if (activity === foreground) activity.recreate()
+                    }
+                }.onFailure { ModuleFileLogger.w(TAG, "Failed to restore ${activity.javaClass.name}", it) }
             }
-            ModuleFileLogger.i(TAG, "Recreating foreground Activity after hot reload: reason=$reason activity=${activity.javaClass.name}")
-            activity.recreate()
+            runCatching { ImmersiveStatusBarFeature.restoreLiveWindows() }
+                .onFailure { ModuleFileLogger.w(TAG, "Failed to restore status bars", it) }
+            runCatching { GlassBarsFeature.applyRuntimeConfig() }
+                .onFailure { ModuleFileLogger.w(TAG, "Failed to restore glass bars", it) }
         }
     }
 
@@ -89,10 +124,10 @@ object HotReloadCoordinator {
         }
         val latch = CountDownLatch(1)
         val success = AtomicBoolean(false)
-        val started = AtomicBoolean(false)
+        val claimed = AtomicBoolean(false)
         val handler = Handler(Looper.getMainLooper())
         val cleanup = Runnable {
-            started.set(true)
+            if (!claimed.compareAndSet(false, true)) return@Runnable
             success.set(runCatching(block)
                 .onFailure { throwable -> ModuleFileLogger.e(TAG, "Main-thread hot reload cleanup failed", throwable) }
                 .isSuccess)
@@ -103,7 +138,7 @@ object HotReloadCoordinator {
         }
         val completed = runCatching { latch.await(MAIN_CLEANUP_TIMEOUT_MS, TimeUnit.MILLISECONDS) }
             .getOrDefault(false)
-        if (!completed && !started.get()) {
+        if (!completed && claimed.compareAndSet(false, true)) {
             handler.removeCallbacks(cleanup)
             ModuleFileLogger.w(TAG, "Hot reload cleanup timed out before main-thread execution")
             return false

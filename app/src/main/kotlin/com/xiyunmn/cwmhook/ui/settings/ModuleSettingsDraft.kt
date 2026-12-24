@@ -1,0 +1,87 @@
+package com.xiyunmn.cwmhook.ui.settings
+
+import android.content.Context
+import com.xiyunmn.cwmhook.config.autosignin.AutoSignInConfig
+import com.xiyunmn.cwmhook.config.autosignin.AutoSignInConfigStore
+import com.xiyunmn.cwmhook.config.bookshelf.BookshelfConfig
+import com.xiyunmn.cwmhook.config.bookshelf.BookshelfConfigStore
+import com.xiyunmn.cwmhook.config.bottomtab.BottomTabConfig
+import com.xiyunmn.cwmhook.config.bottomtab.BottomTabConfigStore
+import com.xiyunmn.cwmhook.config.chapterbackup.ChapterBackupConfig
+import com.xiyunmn.cwmhook.config.chapterbackup.ChapterBackupConfigStore
+import com.xiyunmn.cwmhook.config.debug.DebugConfig
+import com.xiyunmn.cwmhook.config.debug.DebugConfigStore
+import com.xiyunmn.cwmhook.config.glassbar.GlassBarsConfig
+import com.xiyunmn.cwmhook.config.glassbar.GlassBarsConfigStore
+import com.xiyunmn.cwmhook.config.library.LibraryToolsConfig
+import com.xiyunmn.cwmhook.config.library.LibraryToolsConfigStore
+import com.xiyunmn.cwmhook.config.readerfont.ReaderFontConfig
+import com.xiyunmn.cwmhook.config.readerfont.ReaderFontConfigStore
+import com.xiyunmn.cwmhook.config.rewardad.RewardAdSkipConfig
+import com.xiyunmn.cwmhook.config.rewardad.RewardAdSkipConfigStore
+import com.xiyunmn.cwmhook.config.startupopt.StartupOptimizeConfig
+import com.xiyunmn.cwmhook.config.startupopt.StartupOptimizeConfigStore
+import com.xiyunmn.cwmhook.config.startuptab.StartupTabConfig
+import com.xiyunmn.cwmhook.config.startuptab.StartupTabConfigStore
+import com.xiyunmn.cwmhook.config.statusbar.StatusBarConfig
+import com.xiyunmn.cwmhook.config.statusbar.StatusBarConfigStore
+
+internal data class ModuleSettingsDraft(
+    var statusBar: StatusBarConfig = StatusBarConfigStore.defaultConfig(),
+    var bookshelf: BookshelfConfig = BookshelfConfigStore.defaultConfig(),
+    var bottomTab: BottomTabConfig = BottomTabConfigStore.defaultConfig(),
+    var glassBars: GlassBarsConfig = GlassBarsConfigStore.defaultConfig(),
+    var readerFont: ReaderFontConfig = ReaderFontConfigStore.defaultConfig(),
+    var autoSignIn: AutoSignInConfig = AutoSignInConfigStore.defaultConfig(),
+    var startupOptimize: StartupOptimizeConfig = StartupOptimizeConfigStore.defaultConfig(),
+    var startupTab: StartupTabConfig = StartupTabConfigStore.defaultConfig(),
+    var rewardAdSkip: RewardAdSkipConfig = RewardAdSkipConfigStore.defaultConfig(),
+    var chapterBackup: ChapterBackupConfig = ChapterBackupConfigStore.defaultConfig(),
+    var debug: DebugConfig = DebugConfigStore.defaultConfig(),
+    var libraryTools: LibraryToolsConfig = LibraryToolsConfig(),
+) {
+    companion object {
+        fun readLocal(context: Context) = ModuleSettingsDraft(
+            statusBar = StatusBarConfigStore.readLocal(context),
+            bookshelf = BookshelfConfigStore.readLocal(context),
+            bottomTab = BottomTabConfigStore.readLocal(context),
+            glassBars = GlassBarsConfigStore.readLocal(context),
+            readerFont = ReaderFontConfigStore.readLocal(context),
+            autoSignIn = AutoSignInConfigStore.readLocal(context),
+            startupOptimize = StartupOptimizeConfigStore.readLocal(context),
+            startupTab = StartupTabConfigStore.readLocal(context),
+            rewardAdSkip = RewardAdSkipConfigStore.readLocal(context),
+            chapterBackup = ChapterBackupConfigStore.readLocal(context),
+            debug = DebugConfigStore.readLocal(context),
+            libraryTools = LibraryToolsConfigStore.readLocal(context),
+        )
+    }
+}
+
+internal sealed interface SettingsAction {
+    object Apply : SettingsAction
+    object Restart : SettingsAction
+    object ImportFonts : SettingsAction
+    object ExportChapters : SettingsAction
+    object ClearDirectory : SettingsAction
+    data class ReorderFonts(val paths: List<String>) : SettingsAction
+    data class DeleteFont(val path: String) : SettingsAction
+}
+
+internal data class SettingsSaveResult(
+    val saved: ModuleSettingsDraft,
+    val failures: List<String>,
+)
+
+// 同一份编辑状态随设置窗口恢复。保存期间换肤、重建时，结果只交给当前挂载的页面。
+internal class ModuleSettingsSession(var saved: ModuleSettingsDraft) {
+    var draft = saved.copy()
+    var saving = false
+    var page: ModuleSettingsPage? = null
+    var pending: Pair<SettingsAction, SettingsSaveResult>? = null
+
+    fun complete(action: SettingsAction, result: SettingsSaveResult) {
+        pending = action to result
+        page?.deliverSaveResult()
+    }
+}

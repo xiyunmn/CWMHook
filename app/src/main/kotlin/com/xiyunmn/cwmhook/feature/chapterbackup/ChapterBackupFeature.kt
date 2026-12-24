@@ -24,6 +24,8 @@ object ChapterBackupFeature {
 
     fun canHotReload(): Boolean = hookInstaller.canHotReload()
 
+    internal fun restoreCatalogEntry(fragment: Any) = hookInstaller.injectCatalogExportEntry(fragment)
+
     fun launchDirectoryPicker(activity: Activity) {
         ChapterBackupDirectoryPicker.launch(activity, TAG)
     }

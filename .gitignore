@@ -9,6 +9,9 @@ app/release/
 # IDE and local assistant state
 .idea/
 .claude/
+/.codex/
+/.pi/
+/AGENTS.md
 *.iml
 
 # Local machine config and signing material
@@ -25,6 +28,8 @@ key/
 !.env.example
 
 # Runtime output and local-only notes
+/local/
+/output/
 local_docs/
 log/
 build.log

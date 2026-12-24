@@ -10,6 +10,7 @@ import android.widget.TextView
 import com.xiyunmn.cwmhook.config.bookshelf.BookshelfConfigStore
 import com.xiyunmn.cwmhook.core.XposedCompat
 import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
+import com.xiyunmn.cwmhook.core.runtime.HookDiagnostics
 import com.xiyunmn.cwmhook.host.CiweiMaoClasses
 import io.github.libxposed.api.XposedModule
 import java.lang.reflect.Method
@@ -17,12 +18,7 @@ import java.lang.reflect.Method
 internal class BookshelfContinueReadingHookInstaller(
     private val logTag: String,
 ) {
-    private var installed = false
-
     fun install(module: XposedModule) {
-        if (installed) {
-            return
-        }
         val methods = listOfNotNull(
             popupMethod("showAtLocation", View::class.java, Int::class.javaPrimitiveType, Int::class.javaPrimitiveType, Int::class.javaPrimitiveType),
             popupMethod("showAsDropDown", View::class.java),
@@ -35,21 +31,17 @@ internal class BookshelfContinueReadingHookInstaller(
                 Int::class.javaPrimitiveType,
             ),
         )
-        var hooked = false
-        methods.forEach { method ->
-            hooked = hookPopupShow(module, method) || hooked
-        }
-        if (hooked) {
-            installed = true
-            ModuleFileLogger.i(logTag, "Bookshelf continue reading popup hooks installed")
-        }
+        methods.forEach { method -> hookPopupShow(module, method) }
     }
 
     private fun popupMethod(name: String, vararg parameterTypes: Class<*>?): Method? {
         val types = parameterTypes.filterNotNull().toTypedArray()
+        val target = "PopupWindow.$name(${types.size})"
         return runCatching {
             PopupWindow::class.java.getDeclaredMethod(name, *types).also { it.isAccessible = true }
-        }.getOrNull()
+        }.onSuccess { HookDiagnostics.resolved(target) }
+            .onFailure { HookDiagnostics.unavailable(target, it.javaClass.simpleName) }
+            .getOrNull()
     }
 
     private fun hookPopupShow(module: XposedModule, method: Method): Boolean {

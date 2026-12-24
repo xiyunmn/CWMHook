@@ -1,5 +1,7 @@
 package com.xiyunmn.cwmhook.feature.chapterbackup
 
+import com.xiyunmn.cwmhook.host.bookshelf.ShelfBook
+import com.xiyunmn.cwmhook.host.bookshelf.ShelfBookMapper
 import java.lang.reflect.Field
 
 internal fun Any.stringMethod(name: String): String? {
@@ -33,17 +35,17 @@ internal fun Any.declaredField(name: String): Any? {
     }.getOrNull()
 }
 
-internal fun Any.toChapterBackupBook(): ChapterBackupBook? {
-    val bookId = stringMethod("getBook_id")?.takeIf { it.isNotBlank() } ?: return null
-    return ChapterBackupBook(
-        bookId = bookId,
-        title = stringMethod("getBook_name") ?: bookId,
-        author = stringMethod("getAuthor_name"),
-        description = stringMethod("getDescription"),
-        introduce = stringMethod("getIntroduce"),
-        coverUrl = stringMethod("getCover"),
-    )
-}
+internal fun Any.toChapterBackupBook(): ChapterBackupBook? =
+    ShelfBookMapper(javaClass).read(this)?.toChapterBackupBook()
+
+internal fun ShelfBook.toChapterBackupBook() = ChapterBackupBook(
+    bookId = bookId,
+    title = title,
+    author = author,
+    description = description,
+    introduce = introduce,
+    coverUrl = coverUrl,
+)
 
 private fun findField(type: Class<*>, name: String): Field? {
     var current: Class<*>? = type

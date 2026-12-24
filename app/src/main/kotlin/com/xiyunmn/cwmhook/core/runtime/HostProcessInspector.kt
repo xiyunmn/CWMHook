@@ -21,6 +21,15 @@ object HostProcessInspector {
         return activityRecords().map { it.activity }.distinctBy { System.identityHashCode(it) }
     }
 
+    /** Resolve the current host instance after replacing the module class loader. */
+    fun attachedFragment(activity: Activity, className: String): Any? {
+        val manager = activity.javaClass.getMethod("getSupportFragmentManager").invoke(activity) ?: return null
+        val fragments = manager.javaClass.getMethod("getFragments").invoke(manager) as? List<*> ?: return null
+        return fragments.filterNotNull().singleOrNull { fragment ->
+            fragment.javaClass.name == className && fragment.javaClass.getMethod("getView").invoke(fragment) != null
+        }
+    }
+
     private fun activityRecords(): List<ActivityRecord> {
         return runCatching {
             val activityThreadClass = Class.forName("android.app.ActivityThread")

@@ -9,9 +9,36 @@ internal class StatusBarRenderedColorSampler(
     private val sampleBitmapWidth: Int,
     private val sampleBitmapHeight: Int,
 ) {
+    private class ColorBucket {
+        var count = 0
+        var r = 0L
+        var g = 0L
+        var b = 0L
+    }
     fun sample(appRoot: View, sampleY: Int): Int? {
+        return StatusBarSamplingGuard.sample { drawStrip(appRoot, sampleY) }
+    }
+
+    fun sampleBackground(view: View): Int? = StatusBarSamplingGuard.sample {
+        val background = view.background ?: return@sample null
+        if (view.width <= 0 || view.height <= 0) return@sample null
+        val bitmap = Bitmap.createBitmap(minOf(sampleBitmapWidth, view.width), minOf(sampleBitmapHeight, view.height), Bitmap.Config.ARGB_8888)
+        val bounds = android.graphics.Rect(background.bounds)
+        try {
+            val canvas = Canvas(bitmap)
+            canvas.scale(bitmap.width.toFloat() / view.width, 1f)
+            background.setBounds(0, 0, view.width, view.height)
+            background.draw(canvas)
+            dominantOpaqueColor(bitmap)
+        } finally {
+            background.bounds = bounds
+            bitmap.recycle()
+        }
+    }
+
+    private fun drawStrip(appRoot: View, sampleY: Int): Int? {
         val sourceHeight = minOf(sampleBitmapHeight, appRoot.height - sampleY)
-        if (sourceHeight <= 0) {
+        if (sourceHeight <= 0 || appRoot.width <= 0) {
             return null
         }
         val bitmapWidth = minOf(sampleBitmapWidth, appRoot.width)

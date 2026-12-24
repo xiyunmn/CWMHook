@@ -1,7 +1,6 @@
 package com.xiyunmn.cwmhook.feature.readerfont
 
 import android.app.Activity
-import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.Context
 import android.content.Intent
@@ -12,9 +11,7 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
-import android.net.Uri
 import android.os.Build
-import android.provider.OpenableColumns
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.DragEvent
@@ -32,18 +29,17 @@ import com.xiyunmn.cwmhook.config.readerfont.ReaderFontConfigStore
 import com.xiyunmn.cwmhook.core.hostui.HostSkinResolver
 import com.xiyunmn.cwmhook.core.icons.CommonIconPainter
 import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
+import com.xiyunmn.cwmhook.core.runtime.ModuleFilePicker
 import com.xiyunmn.cwmhook.core.runtime.ModuleViewTaskRegistry
+import com.xiyunmn.cwmhook.host.CiweiMaoClasses
 import java.io.File
-import java.util.Locale
 import kotlin.math.min
 
 internal class ReaderFontSettingsInjector(
     private val typefaceProvider: ReaderFontTypefaceProvider,
     private val logTag: String,
 ) {
-    companion object {
-        const val REQUEST_IMPORT_FONT = 0x434D464E
-    }
+    private val importer = ReaderFontImporter(typefaceProvider, logTag)
 
     private val panelTag = "cwmhook_reader_font_import_panel"
     private val scrollTag = "cwmhook_reader_font_scroll"
@@ -74,44 +70,6 @@ internal class ReaderFontSettingsInjector(
         }.onFailure { throwable ->
             ModuleFileLogger.e(logTag, "Failed to inject reader font settings", throwable)
         }
-    }
-
-    fun handleActivityResult(
-        activity: Activity,
-        activityClass: Class<*>,
-        requestCode: Int,
-        resultCode: Int,
-        data: Intent?,
-    ): Boolean {
-        return handleImportResult(activity, requestCode, resultCode, data) { imported ->
-            applyCustomFontSelection(activity, activityClass, imported.first())
-            rebuildCustomRows(activity, activityClass)
-            updateCustomChecks(activity)
-        }
-    }
-
-    fun handleImportResult(
-        activity: Activity,
-        requestCode: Int,
-        resultCode: Int,
-        data: Intent?,
-        onImported: (List<String>) -> Unit = {},
-    ): Boolean {
-        if (requestCode != REQUEST_IMPORT_FONT) {
-            return false
-        }
-        if (!typefaceProvider.isEnabled(activity)) {
-            Toast.makeText(activity, "阅读页字体自定义未启用", Toast.LENGTH_SHORT).show()
-            return true
-        }
-        if (resultCode != Activity.RESULT_OK) {
-            return true
-        }
-        val result = importSelectedFonts(activity, data)
-        if (result.imported.isNotEmpty()) {
-            onImported(result.imported)
-        }
-        return true
     }
 
     fun updateCustomChecks(activity: Activity) {
@@ -253,132 +211,18 @@ internal class ReaderFontSettingsInjector(
             putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        try {
-            activity.startActivityForResult(intent, REQUEST_IMPORT_FONT)
-        } catch (_: ActivityNotFoundException) {
-            Toast.makeText(activity, "无法打开系统文件选择器", Toast.LENGTH_SHORT).show()
+        ModuleFilePicker.launch(activity, ModuleFilePicker.Request.FONT, intent) { context, data ->
+            importer.importFonts(context, data, ::onFontImported)
         }
     }
 
-    private data class FontImportResult(
-        val imported: List<String>,
-        val failedCount: Int,
-    )
-
-    private fun importSelectedFonts(activity: Activity, data: Intent?): FontImportResult {
-        val uris = selectedFontUris(data)
-        if (uris.isEmpty()) {
-            Toast.makeText(activity, "未读取到字体文件", Toast.LENGTH_SHORT).show()
-            return FontImportResult(emptyList(), 0)
-        }
-
-        return runCatching {
-            val imported = mutableListOf<String>()
-            var failedCount = 0
-            uris.forEach { uri ->
-                runCatching {
-                    val font = copyFontToPrivateDir(activity, uri)
-                    if (typefaceProvider.validate(font.absolutePath)) {
-                        imported += font.absolutePath
-                        ModuleFileLogger.i(logTag, "Imported reader font: ${font.absolutePath}")
-                    } else {
-                        font.delete()
-                        failedCount++
-                    }
-                }.onFailure { throwable ->
-                    failedCount++
-                    ModuleFileLogger.e(logTag, "Failed to import one reader font", throwable)
-                }
-            }
-            if (imported.isEmpty()) {
-                Toast.makeText(activity, "字体文件无法加载", Toast.LENGTH_SHORT).show()
-                FontImportResult(emptyList(), failedCount)
-            } else {
-                ReaderFontConfigStore.rememberFonts(activity, imported)
-                val message = if (failedCount == 0) {
-                    "已导入 ${imported.size} 个字体"
-                } else {
-                    "已导入 ${imported.size} 个字体，${failedCount} 个失败"
-                }
-                Toast.makeText(activity, message, Toast.LENGTH_SHORT).show()
-                FontImportResult(imported, failedCount)
-            }
-        }.getOrElse { throwable ->
-            ModuleFileLogger.e(logTag, "Failed to import reader font", throwable)
-            Toast.makeText(activity, "导入字体失败", Toast.LENGTH_SHORT).show()
-            FontImportResult(emptyList(), 0)
-        }
-    }
-
-    private fun selectedFontUris(data: Intent?): List<Uri> {
-        return buildList {
-            data?.data?.let { add(it) }
-            val clipData = data?.clipData
-            if (clipData != null) {
-                for (index in 0 until clipData.itemCount) {
-                    clipData.getItemAt(index)?.uri?.let { add(it) }
-                }
-            }
-        }.distinctBy { it.toString() }
-    }
-
-    private fun copyFontToPrivateDir(activity: Activity, uri: Uri): File {
-        val name = ensureFontExtension(
-            sanitizeFileName(queryDisplayName(activity, uri) ?: "font_${System.currentTimeMillis()}.ttf"),
-            activity.contentResolver.getType(uri),
-        )
-        val dir = File(activity.filesDir, "cwmhook/fonts").apply { mkdirs() }
-        val target = uniqueFile(dir, name)
-        val input = activity.contentResolver.openInputStream(uri)
-            ?: throw IllegalStateException("openInputStream returned null")
-        input.use { source ->
-            target.outputStream().use { output -> source.copyTo(output) }
-        }
-        return target
-    }
-
-    private fun queryDisplayName(activity: Activity, uri: Uri): String? {
-        return activity.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-            ?.use { cursor ->
-                if (!cursor.moveToFirst()) {
-                    return@use null
-                }
-                val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                if (index >= 0) cursor.getString(index) else null
-            }
-    }
-
-    private fun sanitizeFileName(name: String): String {
-        val cleaned = name
-            .replace(Regex("""[\\/:*?"<>|\p{Cntrl}]"""), "_")
-            .trim()
-            .trim('.', ' ')
-        return cleaned.ifBlank { "font_${System.currentTimeMillis()}.ttf" }
-    }
-
-    private fun ensureFontExtension(name: String, mimeType: String?): String {
-        if (typefaceProvider.isFontFile(name)) {
-            return name
-        }
-        val extension = when (mimeType?.lowercase(Locale.US)) {
-            "font/otf", "application/x-font-otf", "application/vnd.ms-opentype" -> ".otf"
-            "font/collection" -> ".ttc"
-            else -> ".ttf"
-        }
-        return name.substringBeforeLast('.', name) + extension
-    }
-
-    private fun uniqueFile(dir: File, name: String): File {
-        val base = name.substringBeforeLast('.', name)
-        val ext = name.substringAfterLast('.', "")
-        var candidate = File(dir, name)
-        var index = 1
-        while (candidate.exists()) {
-            val suffix = if (ext.isBlank()) "_$index" else "_$index.$ext"
-            candidate = File(dir, base + suffix)
-            index++
-        }
-        return candidate
+    private fun onFontImported(activity: Activity, first: String) {
+        if (activity.javaClass.name != CiweiMaoClasses.READER_TEXT_TYPE_ACTIVITY ||
+            !typefaceProvider.isEnabled(activity)
+        ) return
+        applyCustomFontSelection(activity, activity.javaClass, first)
+        rebuildCustomRows(activity, activity.javaClass)
+        updateCustomChecks(activity)
     }
 
     private fun rebuildCustomRows(activity: Activity, activityClass: Class<*>) {
@@ -795,7 +639,7 @@ internal class ReaderFontSettingsInjector(
             val fontsDir = File(context.filesDir, "cwmhook/fonts").canonicalFile
             val file = File(path).canonicalFile
             if (file.path.startsWith(fontsDir.path + File.separator) && file.isFile) {
-                file.delete()
+                if (file.delete()) typefaceProvider.forget(path)
             }
         }.onFailure { throwable ->
             ModuleFileLogger.e(logTag, "Failed to delete private font copy: $path", throwable)
@@ -826,7 +670,7 @@ internal class ReaderFontSettingsInjector(
             .edit()
             .putString("textTypePath1", path)
             .putString("textType1", textType)
-            .commit()
+            .apply()
         setPrivateString(activity, activityClass, "newPathType", path)
         setPrivateString(activity, activityClass, "newTxtType", textType)
         setResultChanged(activity, activityClass)

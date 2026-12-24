@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Build
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -15,92 +16,42 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import com.xiyunmn.cwmhook.BuildConfig
-import com.xiyunmn.cwmhook.config.autosignin.AutoSignInConfig
-import com.xiyunmn.cwmhook.config.autosignin.AutoSignInConfigStore
-import com.xiyunmn.cwmhook.config.bookshelf.BookshelfConfig
-import com.xiyunmn.cwmhook.config.bookshelf.BookshelfConfigStore
-import com.xiyunmn.cwmhook.config.bottomtab.BottomTabConfig
 import com.xiyunmn.cwmhook.config.bottomtab.BottomTabConfigStore
-import com.xiyunmn.cwmhook.config.chapterbackup.ChapterBackupConfig
 import com.xiyunmn.cwmhook.config.chapterbackup.ChapterBackupConfigStore
-import com.xiyunmn.cwmhook.config.debug.DebugConfig
-import com.xiyunmn.cwmhook.config.debug.DebugConfigStore
-import com.xiyunmn.cwmhook.config.glassbar.GlassBarsConfig
-import com.xiyunmn.cwmhook.config.glassbar.GlassBarsConfigStore
-import com.xiyunmn.cwmhook.config.readerfont.ReaderFontConfig
 import com.xiyunmn.cwmhook.config.readerfont.ReaderFontConfigStore
-import com.xiyunmn.cwmhook.config.rewardad.RewardAdSkipConfig
-import com.xiyunmn.cwmhook.config.rewardad.RewardAdSkipConfigStore
-import com.xiyunmn.cwmhook.config.startupopt.StartupOptimizeConfig
-import com.xiyunmn.cwmhook.config.startupopt.StartupOptimizeConfigStore
-import com.xiyunmn.cwmhook.config.startuptab.StartupTabConfig
-import com.xiyunmn.cwmhook.config.startuptab.StartupTabConfigStore
-import com.xiyunmn.cwmhook.config.statusbar.StatusBarConfig
-import com.xiyunmn.cwmhook.config.statusbar.StatusBarConfigStore
 import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
+import com.xiyunmn.cwmhook.core.runtime.HookDiagnostics
+import com.xiyunmn.cwmhook.core.runtime.ModuleViewTaskRegistry
 import com.xiyunmn.cwmhook.feature.chapterbackup.ChapterBackupDestination
 import com.xiyunmn.cwmhook.host.CiweiMaoPaths
 import com.xiyunmn.cwmhook.ui.bottomtab.BottomTabPanelState
 import com.xiyunmn.cwmhook.ui.common.PanelTheme
 import com.xiyunmn.cwmhook.ui.common.dp
 import com.xiyunmn.cwmhook.ui.icons.IconType
-import com.xiyunmn.cwmhook.core.runtime.ModuleViewTaskRegistry
 import java.io.File
 
 internal class ModuleSettingsPage(
     private val activity: Activity,
     private val overlay: FrameLayout,
     private val theme: PanelTheme,
-    initialStatusBarConfig: StatusBarConfig,
-    initialBookshelfConfig: BookshelfConfig,
-    initialBottomTabConfig: BottomTabConfig,
-    initialGlassBarsConfig: GlassBarsConfig,
-    initialReaderFontConfig: ReaderFontConfig,
-    initialAutoSignInConfig: AutoSignInConfig,
-    initialStartupOptimizeConfig: StartupOptimizeConfig,
-    initialStartupTabConfig: StartupTabConfig,
-    initialRewardAdSkipConfig: RewardAdSkipConfig,
-    initialChapterBackupConfig: ChapterBackupConfig,
-    initialDebugConfig: DebugConfig,
+    private val session: ModuleSettingsSession,
     hiddenFeaturesUnlocked: Boolean,
     private val chapterBackupUnlockAllowed: Boolean,
     restoreState: RestoreState? = null,
     private val onManualAutoSignIn: () -> Unit,
     private val onImportReaderFonts: () -> Unit,
     private val onChooseChapterBackupDirectory: () -> Unit,
-    private val onClearChapterBackupDirectory: () -> Boolean,
     private val onExportCachedChapters: () -> Unit,
     private val onUnlockHiddenFeatures: () -> Boolean,
-    private val onSave: (
-        StatusBarConfig,
-        BookshelfConfig,
-        BottomTabConfig,
-        GlassBarsConfig,
-        ReaderFontConfig,
-        AutoSignInConfig,
-        StartupOptimizeConfig,
-        StartupTabConfig,
-        RewardAdSkipConfig,
-        ChapterBackupConfig,
-        DebugConfig,
-        Boolean,
-    ) -> Unit,
+    private val onSave: (SettingsAction, ModuleSettingsDraft, ModuleSettingsDraft, (SettingsSaveResult) -> Unit) -> Unit,
+    private val onApply: (ModuleSettingsDraft, ModuleSettingsDraft) -> Unit,
     private val onRestartHost: () -> Unit,
     private val onClose: (String) -> Unit,
 ) : LinearLayout(activity), ModuleSettingsPageWindow.RestorablePage {
-    private var statusBarConfig = restoreState?.statusBarConfig ?: initialStatusBarConfig
-    private var bookshelfConfig = restoreState?.bookshelfConfig ?: initialBookshelfConfig
-    private var bottomTabConfig = restoreState?.bottomTabConfig ?: initialBottomTabConfig
-    private var glassBarsConfig = restoreState?.glassBarsConfig ?: initialGlassBarsConfig
-    private var readerFontConfig = restoreState?.readerFontConfig ?: initialReaderFontConfig
-    private var autoSignInConfig = restoreState?.autoSignInConfig ?: initialAutoSignInConfig
-    private var startupOptimizeConfig = restoreState?.startupOptimizeConfig ?: initialStartupOptimizeConfig
-    private var startupTabConfig = restoreState?.startupTabConfig ?: initialStartupTabConfig
-    private var rewardAdSkipConfig = restoreState?.rewardAdSkipConfig ?: initialRewardAdSkipConfig
-    private var chapterBackupConfig = restoreState?.chapterBackupConfig ?: initialChapterBackupConfig
-    private var debugConfig = restoreState?.debugConfig ?: initialDebugConfig
+    private val draft get() = session.draft
+    private var closing = false
     private var hiddenFeaturesUnlocked = hiddenFeaturesUnlocked
-    private var bottomTabState = BottomTabPanelState.from(bottomTabConfig)
+    private var bottomTabState = BottomTabPanelState.from(draft.bottomTab)
     private var currentPage = restoreState?.pageName?.toPage() ?: Page.Overview
     private val pageScrollY = restoreState?.scrollPositions
         ?.mapKeys { it.key.toPage() }
@@ -108,6 +59,7 @@ internal class ModuleSettingsPage(
         ?: mutableMapOf()
     private var actionRowIndex = 0
     private var versionTapCount = 0
+    private val hostVersion by lazy { hostVersionName() }
     private var hasRenderedPage = false
 
     private lateinit var titleText: TextView
@@ -123,7 +75,24 @@ internal class ModuleSettingsPage(
         render(currentPage)
     }
 
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        session.page = this
+        if (session.pending != null) {
+            ModuleViewTaskRegistry.post(this) { deliverSaveResult() }
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        if (session.page === this) session.page = null
+        super.onDetachedFromWindow()
+    }
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean =
+        session.saving || closing || super.dispatchTouchEvent(event)
+
     override fun handleBack(): Boolean {
+        if (session.saving || closing) return true
         if (currentPage == Page.ReaderFontManager) {
             render(Page.ReaderFont)
             return true
@@ -139,17 +108,7 @@ internal class ModuleSettingsPage(
     override fun captureRestoreState(): Any {
         syncChapterBackupPathFromStore()
         return RestoreState(
-            statusBarConfig = statusBarConfig,
-            bookshelfConfig = bookshelfConfig,
-            bottomTabConfig = bottomTabConfig,
-            glassBarsConfig = glassBarsConfig,
-            readerFontConfig = readerFontConfig,
-            autoSignInConfig = autoSignInConfig,
-            startupOptimizeConfig = startupOptimizeConfig,
-            startupTabConfig = startupTabConfig,
-            rewardAdSkipConfig = rewardAdSkipConfig,
-            chapterBackupConfig = chapterBackupConfig,
-            debugConfig = debugConfig,
+            session = session,
             pageName = currentPage.name,
             scrollPositions = captureScrollPositions(),
         )
@@ -187,7 +146,7 @@ internal class ModuleSettingsPage(
                     gravity = Gravity.CENTER
                     setTextColor(theme.accent)
                     isClickable = true
-                    setOnClickListener { saveAndRestart() }
+                    setOnClickListener { save(SettingsAction.Restart) }
                 },
                 LayoutParams(sideWidth, ViewGroup.LayoutParams.MATCH_PARENT),
             )
@@ -220,7 +179,7 @@ internal class ModuleSettingsPage(
             addView(separator(), LayoutParams(1, dp(activity, 28)))
             addView(
                 footerButton("保存并应用", theme.accent) {
-                    saveAndClose()
+                    save(SettingsAction.Apply)
                 },
                 LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f),
             )
@@ -248,11 +207,12 @@ internal class ModuleSettingsPage(
             rememberCurrentScroll()
         }
         currentPage = page
-        titleText.text = page.title
+        titleText.text = if (session.saving) "正在保存…" else page.title
         content.removeAllViews()
         actionRowIndex = 0
         when (page) {
             Page.Overview -> renderOverview()
+            Page.Diagnostics -> renderDiagnostics()
             Page.ChapterBackup -> renderChapterBackupPage()
             Page.ReaderFont -> renderReaderFontPage()
             Page.ReaderFontManager -> renderReaderFontManagerPage()
@@ -314,11 +274,10 @@ internal class ModuleSettingsPage(
         addOverviewRow(
             title = "状态栏背景优化",
             subtitle = "透明状态栏并按页面取色",
-            enabled = statusBarConfig.enabled,
+            enabled = draft.statusBar.enabled,
             onToggle = {
-                statusBarConfig = statusBarConfig.copy(
-                    enabled = !statusBarConfig.enabled,
-                    version = nextVersion(statusBarConfig.version),
+                draft.statusBar = draft.statusBar.copy(
+                    enabled = !draft.statusBar.enabled,
                 )
                 render(Page.Overview)
             },
@@ -336,11 +295,10 @@ internal class ModuleSettingsPage(
         addOverviewRow(
             title = "隐藏续读卡片",
             subtitle = "移除书架页底部“继续阅读”浮层",
-            enabled = bookshelfConfig.hideContinueReadingCard,
+            enabled = draft.bookshelf.hideContinueReadingCard,
             onToggle = {
-                bookshelfConfig = bookshelfConfig.copy(
-                    hideContinueReadingCard = !bookshelfConfig.hideContinueReadingCard,
-                    version = BookshelfConfigStore.nextVersion(bookshelfConfig),
+                draft.bookshelf = draft.bookshelf.copy(
+                    hideContinueReadingCard = !draft.bookshelf.hideContinueReadingCard,
                 )
                 render(Page.Overview)
             },
@@ -349,7 +307,7 @@ internal class ModuleSettingsPage(
         )
         addOverviewRow(
             title = "液态玻璃悬浮底栏",
-            subtitle = "主界面、书籍详情、目录 · 已启用 ${glassBarsConfig.enabledCount}/3 处",
+            subtitle = "主界面、书籍详情、目录 · 已启用 ${draft.glassBars.enabledCount}/3 处",
             enabled = null,
             onToggle = null,
             onOpen = { render(Page.GlassBars) },
@@ -357,15 +315,47 @@ internal class ModuleSettingsPage(
         )
 
         addSectionTitle("阅读")
+        addOverviewRow(
+            title = "书架搜索",
+            subtitle = "跨分组搜索已同步到本机的书架",
+            enabled = draft.libraryTools.shelfSearch,
+            onToggle = {
+                draft.libraryTools = draft.libraryTools.copy(shelfSearch = !draft.libraryTools.shelfSearch)
+                render(Page.Overview)
+            },
+            onOpen = null,
+            icon = IconType.BOOK,
+        )
+        addOverviewRow(
+            title = "标签内搜索",
+            subtitle = "在标签页按关键词查找作品",
+            enabled = draft.libraryTools.tagSearch,
+            onToggle = {
+                draft.libraryTools = draft.libraryTools.copy(tagSearch = !draft.libraryTools.tagSearch)
+                render(Page.Overview)
+            },
+            onOpen = null,
+            icon = IconType.COMPASS,
+        )
+        addOverviewRow(
+            title = "正文图片保存",
+            subtitle = "查看正文图片时显示保存按钮",
+            enabled = draft.libraryTools.saveReaderImage,
+            onToggle = {
+                draft.libraryTools = draft.libraryTools.copy(saveReaderImage = !draft.libraryTools.saveReaderImage)
+                render(Page.Overview)
+            },
+            onOpen = null,
+            icon = IconType.DOWNLOAD,
+        )
         if (showChapterBackupFeature()) {
             addOverviewRow(
                 title = "个人章节导出",
                 subtitle = "导出免费和已购买章节",
-                enabled = chapterBackupConfig.enabled,
+                enabled = draft.chapterBackup.enabled,
                 onToggle = {
-                    chapterBackupConfig = chapterBackupConfig.copy(
-                        enabled = !chapterBackupConfig.enabled,
-                        version = ChapterBackupConfigStore.nextVersion(chapterBackupConfig),
+                    draft.chapterBackup = draft.chapterBackup.copy(
+                        enabled = !draft.chapterBackup.enabled,
                     )
                     render(Page.Overview)
                 },
@@ -376,11 +366,10 @@ internal class ModuleSettingsPage(
         addOverviewRow(
             title = "阅读页字体自定义",
             subtitle = "导入并管理本机字体",
-            enabled = readerFontConfig.enabled,
+            enabled = draft.readerFont.enabled,
             onToggle = {
-                readerFontConfig = readerFontConfig.copy(
-                    enabled = !readerFontConfig.enabled,
-                    version = nextVersion(readerFontConfig.version),
+                draft.readerFont = draft.readerFont.copy(
+                    enabled = !draft.readerFont.enabled,
                 )
                 render(Page.Overview)
             },
@@ -392,11 +381,10 @@ internal class ModuleSettingsPage(
         addOverviewRow(
             title = "启动加速",
             subtitle = startupOptimizeSummary(),
-            enabled = startupOptimizeConfig.enabled,
+            enabled = draft.startupOptimize.enabled,
             onToggle = {
-                startupOptimizeConfig = startupOptimizeConfig.copy(
-                    enabled = !startupOptimizeConfig.enabled,
-                    version = StartupOptimizeConfigStore.nextVersion(startupOptimizeConfig),
+                draft.startupOptimize = draft.startupOptimize.copy(
+                    enabled = !draft.startupOptimize.enabled,
                 )
                 render(Page.Overview)
             },
@@ -406,11 +394,10 @@ internal class ModuleSettingsPage(
         addOverviewRow(
             title = "自动签到",
             subtitle = "每日自动签到，可手动触发",
-            enabled = autoSignInConfig.enabled,
+            enabled = draft.autoSignIn.enabled,
             onToggle = {
-                autoSignInConfig = autoSignInConfig.copy(
-                    enabled = !autoSignInConfig.enabled,
-                    version = AutoSignInConfigStore.nextVersion(autoSignInConfig),
+                draft.autoSignIn = draft.autoSignIn.copy(
+                    enabled = !draft.autoSignIn.enabled,
                 )
                 render(Page.Overview)
             },
@@ -422,11 +409,10 @@ internal class ModuleSettingsPage(
         addOverviewRow(
             title = "启动默认 Tab",
             subtitle = startupTabSummary(),
-            enabled = startupTabConfig.enabled,
+            enabled = draft.startupTab.enabled,
             onToggle = {
-                startupTabConfig = startupTabConfig.copy(
-                    enabled = !startupTabConfig.enabled,
-                    version = StartupTabConfigStore.nextVersion(startupTabConfig),
+                draft.startupTab = draft.startupTab.copy(
+                    enabled = !draft.startupTab.enabled,
                 )
                 render(Page.Overview)
             },
@@ -439,11 +425,10 @@ internal class ModuleSettingsPage(
             addOverviewRow(
                 title = "免广告得奖励",
                 subtitle = "任务中心每周宝箱跳过广告等待，保存重启后生效",
-                enabled = rewardAdSkipConfig.enabled,
+                enabled = draft.rewardAdSkip.enabled,
                 onToggle = {
-                    rewardAdSkipConfig = rewardAdSkipConfig.copy(
-                        enabled = !rewardAdSkipConfig.enabled,
-                        version = RewardAdSkipConfigStore.nextVersion(rewardAdSkipConfig),
+                    draft.rewardAdSkip = draft.rewardAdSkip.copy(
+                        enabled = !draft.rewardAdSkip.enabled,
                     )
                     render(Page.Overview)
                 },
@@ -453,14 +438,16 @@ internal class ModuleSettingsPage(
         }
 
         addSectionTitle("调试")
+        addActionRow("功能安装诊断", "刺猬猫阅读 $hostVersion · 查看安装结果", IconType.HELP) {
+            render(Page.Diagnostics)
+        }
         addOverviewRow(
             title = "启用详细文件日志",
             subtitle = "日志目录：${CiweiMaoPaths.MODULE_LOG_DIR}/",
-            enabled = debugConfig.detailedFileLogEnabled,
+            enabled = draft.debug.detailedFileLogEnabled,
             onToggle = {
-                debugConfig = debugConfig.copy(
-                    detailedFileLogEnabled = !debugConfig.detailedFileLogEnabled,
-                    version = DebugConfigStore.nextVersion(debugConfig),
+                draft.debug = draft.debug.copy(
+                    detailedFileLogEnabled = !draft.debug.detailedFileLogEnabled,
                 )
                 render(Page.Overview)
             },
@@ -502,31 +489,36 @@ internal class ModuleSettingsPage(
         }
     }
 
+    private fun renderDiagnostics() {
+        addSectionTitle("功能安装结果")
+        content.addView(
+            TextView(activity).apply {
+                text = HookDiagnostics.summary().ifBlank { "暂无安装记录" }
+                textSize = 13f
+                setTextColor(theme.text)
+                setBackgroundColor(theme.rowBackground)
+                setLineSpacing(0f, 1.2f)
+                setTextIsSelectable(true)
+                setPadding(dp(activity, 16), dp(activity, 12), dp(activity, 16), dp(activity, 12))
+            },
+            LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
+        )
+    }
+
     private fun renderChapterBackupPage() {
         addActionRow("选择导出路径", chapterBackupPathLabel()) {
             onChooseChapterBackupDirectory()
             scheduleChapterBackupPathRefresh()
         }
         addActionRow("清除导出路径", "恢复到宿主私有导出路径") {
-            if (onClearChapterBackupDirectory()) {
-                chapterBackupConfig = chapterBackupConfig.copy(
-                    exportTreeUri = null,
-                    version = ChapterBackupConfigStore.nextVersion(chapterBackupConfig),
-                )
-                toast("导出路径已清除")
-                render(Page.ChapterBackup)
-            } else {
-                toast("清除失败，请查看日志")
-            }
+            save(SettingsAction.ClearDirectory)
         }
         addActionRow("导出已缓存章节", "扫描书架中当前账号可读的缓存") {
-            if (!chapterBackupConfig.enabled) {
+            if (!draft.chapterBackup.enabled) {
                 toast("请先启用个人章节导出")
                 return@addActionRow
             }
-            syncChapterBackupPathFromStore()
-            ChapterBackupConfigStore.writeLocal(activity, chapterBackupConfig)
-            onExportCachedChapters()
+            save(SettingsAction.ExportChapters)
         }
     }
 
@@ -536,13 +528,11 @@ internal class ModuleSettingsPage(
             subtitle = "选择 .ttf / .otf / .ttc 文件并复制到宿主私有目录",
             icon = IconType.FONT_IMPORT,
         ) {
-            if (!readerFontConfig.enabled) {
+            if (!draft.readerFont.enabled) {
                 toast("请先启用阅读页字体自定义")
                 return@addActionRow
             }
-            ReaderFontConfigStore.writeLocal(activity, readerFontConfig)
-            onImportReaderFonts()
-            scheduleReaderFontListRefresh()
+            save(SettingsAction.ImportFonts)
         }
         addActionRow(
             title = "管理本地字体",
@@ -569,14 +559,9 @@ internal class ModuleSettingsPage(
             paths = paths,
             currentPath = currentReaderFontPath(),
             onSelect = { path -> selectReaderFont(path) },
-            onOrderChanged = { ordered ->
-                ReaderFontConfigStore.writeFonts(activity, ordered)
-                toast("字体顺序已保存")
-            },
-            onDelete = { path -> deleteReaderFont(path) },
-            onRenderRequested = {
-                render(Page.ReaderFontManager)
-            },
+            onOrderChanged = { ordered -> save(SettingsAction.ReorderFonts(ordered)) },
+            onDelete = { path -> save(SettingsAction.DeleteFont(path)) },
+            onRenderRequested = { if (!session.saving) render(Page.ReaderFontManager) },
         )
         paths.forEach { path ->
             container.addView(fontRows.createRow(path, container), fontRows.rowParams())
@@ -588,7 +573,7 @@ internal class ModuleSettingsPage(
         addSectionTitle("启动目标")
         val tabIconFactory = ModuleSettingsTabIconFactory(activity, theme)
         BottomTabConfigStore.TABS.forEach { tab ->
-            val selected = startupTabConfig.tabKey == tab.key
+            val selected = draft.startupTab.tabKey == tab.key
             addChoiceRow(
                 tab.label,
                 selected,
@@ -598,9 +583,8 @@ internal class ModuleSettingsPage(
                     alpha = if (selected) 1f else 0.72f,
                 ),
             ) {
-                startupTabConfig = startupTabConfig.copy(
+                draft.startupTab = draft.startupTab.copy(
                     tabKey = tab.key,
-                    version = StartupTabConfigStore.nextVersion(startupTabConfig),
                 )
                 render(Page.StartupTab)
             }
@@ -612,11 +596,10 @@ internal class ModuleSettingsPage(
         addOverviewRow(
             title = "跳过本站开屏",
             subtitle = "启动时不进入缓存广告或活动页",
-            enabled = startupOptimizeConfig.skipSelfSplash,
+            enabled = draft.startupOptimize.skipSelfSplash,
             onToggle = {
-                startupOptimizeConfig = startupOptimizeConfig.copy(
-                    skipSelfSplash = !startupOptimizeConfig.skipSelfSplash,
-                    version = StartupOptimizeConfigStore.nextVersion(startupOptimizeConfig),
+                draft.startupOptimize = draft.startupOptimize.copy(
+                    skipSelfSplash = !draft.startupOptimize.skipSelfSplash,
                 )
                 render(Page.StartupOptimize)
             },
@@ -626,11 +609,10 @@ internal class ModuleSettingsPage(
         addOverviewRow(
             title = "跳过第三方开屏",
             subtitle = "跳过 Tobid/WindMill 启动广告等待",
-            enabled = startupOptimizeConfig.skipThirdPartySplash,
+            enabled = draft.startupOptimize.skipThirdPartySplash,
             onToggle = {
-                startupOptimizeConfig = startupOptimizeConfig.copy(
-                    skipThirdPartySplash = !startupOptimizeConfig.skipThirdPartySplash,
-                    version = StartupOptimizeConfigStore.nextVersion(startupOptimizeConfig),
+                draft.startupOptimize = draft.startupOptimize.copy(
+                    skipThirdPartySplash = !draft.startupOptimize.skipThirdPartySplash,
                 )
                 render(Page.StartupOptimize)
             },
@@ -640,11 +622,10 @@ internal class ModuleSettingsPage(
         addOverviewRow(
             title = "禁用启动页预取",
             subtitle = "停止拉取和下载下次开屏素材",
-            enabled = startupOptimizeConfig.disableStartPagePrefetch,
+            enabled = draft.startupOptimize.disableStartPagePrefetch,
             onToggle = {
-                startupOptimizeConfig = startupOptimizeConfig.copy(
-                    disableStartPagePrefetch = !startupOptimizeConfig.disableStartPagePrefetch,
-                    version = StartupOptimizeConfigStore.nextVersion(startupOptimizeConfig),
+                draft.startupOptimize = draft.startupOptimize.copy(
+                    disableStartPagePrefetch = !draft.startupOptimize.disableStartPagePrefetch,
                 )
                 render(Page.StartupOptimize)
             },
@@ -654,11 +635,10 @@ internal class ModuleSettingsPage(
         addOverviewRow(
             title = "兜底跳过开屏页",
             subtitle = "旧开屏页出现时立即走宿主跳转",
-            enabled = startupOptimizeConfig.skipAdvertisementActivity,
+            enabled = draft.startupOptimize.skipAdvertisementActivity,
             onToggle = {
-                startupOptimizeConfig = startupOptimizeConfig.copy(
-                    skipAdvertisementActivity = !startupOptimizeConfig.skipAdvertisementActivity,
-                    version = StartupOptimizeConfigStore.nextVersion(startupOptimizeConfig),
+                draft.startupOptimize = draft.startupOptimize.copy(
+                    skipAdvertisementActivity = !draft.startupOptimize.skipAdvertisementActivity,
                 )
                 render(Page.StartupOptimize)
             },
@@ -669,11 +649,10 @@ internal class ModuleSettingsPage(
         addOverviewRow(
             title = "关闭网络详细日志",
             subtitle = "减少 native 网络请求中的日志开销",
-            enabled = startupOptimizeConfig.disableNativeNetworkLog,
+            enabled = draft.startupOptimize.disableNativeNetworkLog,
             onToggle = {
-                startupOptimizeConfig = startupOptimizeConfig.copy(
-                    disableNativeNetworkLog = !startupOptimizeConfig.disableNativeNetworkLog,
-                    version = StartupOptimizeConfigStore.nextVersion(startupOptimizeConfig),
+                draft.startupOptimize = draft.startupOptimize.copy(
+                    disableNativeNetworkLog = !draft.startupOptimize.disableNativeNetworkLog,
                 )
                 render(Page.StartupOptimize)
             },
@@ -683,11 +662,10 @@ internal class ModuleSettingsPage(
         addOverviewRow(
             title = "延后非首屏任务",
             subtitle = "版本检查、开关拉取、签到状态等在首屏稳定后执行",
-            enabled = startupOptimizeConfig.delayAuxiliaryStartupTasks,
+            enabled = draft.startupOptimize.delayAuxiliaryStartupTasks,
             onToggle = {
-                startupOptimizeConfig = startupOptimizeConfig.copy(
-                    delayAuxiliaryStartupTasks = !startupOptimizeConfig.delayAuxiliaryStartupTasks,
-                    version = StartupOptimizeConfigStore.nextVersion(startupOptimizeConfig),
+                draft.startupOptimize = draft.startupOptimize.copy(
+                    delayAuxiliaryStartupTasks = !draft.startupOptimize.delayAuxiliaryStartupTasks,
                 )
                 render(Page.StartupOptimize)
             },
@@ -697,8 +675,8 @@ internal class ModuleSettingsPage(
     }
 
     private fun renderGlassBarsPage() {
-        ModuleSettingsGlassBarRows(rows, glassBarsConfig) { next ->
-            glassBarsConfig = next.copy(version = GlassBarsConfigStore.nextVersion(glassBarsConfig))
+        ModuleSettingsGlassBarRows(rows, draft.glassBars) { next ->
+            draft.glassBars = next
             render(Page.GlassBars)
         }.render()
     }
@@ -713,7 +691,7 @@ internal class ModuleSettingsPage(
             theme = theme,
             state = bottomTabState,
             onStateChanged = {
-                bottomTabConfig = bottomTabState.toConfig()
+                draft.bottomTab = bottomTabState.toConfig()
             },
             onRenderRequested = {
                 render(Page.BottomTab)
@@ -727,7 +705,7 @@ internal class ModuleSettingsPage(
         content.addView(container, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         addActionRow("恢复默认底栏", "恢复为宿主原始顺序和全部显示") {
             bottomTabState.reset()
-            bottomTabConfig = bottomTabState.toConfig()
+            draft.bottomTab = bottomTabState.toConfig()
             toast("已恢复默认，保存后生效")
             render(Page.BottomTab)
         }
@@ -794,43 +772,67 @@ internal class ModuleSettingsPage(
         }
     }
 
-    private fun saveAndClose() {
+    private fun save(action: SettingsAction) {
+        if (session.saving || closing) return
         syncChapterBackupPathFromStore()
-        onSave(
-            statusBarConfig,
-            bookshelfConfig,
-            bottomTabConfig,
-            glassBarsConfig,
-            readerFontConfig,
-            autoSignInConfig,
-            startupOptimizeConfig,
-            startupTabConfig,
-            rewardAdSkipConfig,
-            chapterBackupConfig,
-            debugConfig,
-            true,
-        )
-        onClose("save")
+        val state = session
+        state.saving = true
+        titleText.text = "正在保存…"
+        onSave(action, state.saved, draft.copy()) { result -> state.complete(action, result) }
     }
 
-    private fun saveAndRestart() {
-        syncChapterBackupPathFromStore()
-        onSave(
-            statusBarConfig,
-            bookshelfConfig,
-            bottomTabConfig,
-            glassBarsConfig,
-            readerFontConfig,
-            autoSignInConfig,
-            startupOptimizeConfig,
-            startupTabConfig,
-            rewardAdSkipConfig,
-            chapterBackupConfig,
-            debugConfig,
-            false,
-        )
-        onClose("save-restart")
-        ModuleViewTaskRegistry.post(activity.window.decorView, 250L) { onRestartHost() }
+    internal fun deliverSaveResult() {
+        if (session.page !== this || activity.isFinishing || activity.isDestroyed) return
+        val (action, result) = session.pending ?: return
+        session.pending = null
+        val original = session.saved
+        session.saved = result.saved
+        session.saving = false
+        titleText.text = currentPage.title
+        onApply(original, result.saved)
+        if (result.failures.isNotEmpty()) {
+            val failed = result.failures.joinToString("、")
+            val message = if (action == SettingsAction.Apply || action == SettingsAction.Restart) {
+                "保存失败（$failed），已保留草稿，请重试"
+            } else {
+                "保存失败（$failed），请重试"
+            }
+            Toast.makeText(activity, message, Toast.LENGTH_LONG).show()
+            return
+        }
+        when (action) {
+            SettingsAction.Apply -> {
+                closing = true
+                toast("已保存，启动相关设置下次启动生效")
+                onClose("save")
+            }
+            SettingsAction.Restart -> {
+                closing = true
+                onClose("save-restart")
+                ModuleViewTaskRegistry.post(activity.window.decorView, 250L) { onRestartHost() }
+            }
+            SettingsAction.ImportFonts -> {
+                onImportReaderFonts()
+                scheduleReaderFontListRefresh()
+            }
+            SettingsAction.ExportChapters -> onExportCachedChapters()
+            SettingsAction.ClearDirectory -> {
+                draft.chapterBackup = draft.chapterBackup.copy(exportTreeUri = null)
+                toast("导出路径已清除")
+                render(currentPage)
+            }
+            is SettingsAction.ReorderFonts -> {
+                toast("字体顺序已保存")
+                render(currentPage)
+            }
+            is SettingsAction.DeleteFont -> {
+                if (File(currentReaderFontPath()).absolutePath == File(action.path).absolutePath) {
+                    resetCurrentReaderFont()
+                }
+                toast("已删除 ${fontDisplayName(action.path)}")
+                render(currentPage)
+            }
+        }
     }
 
     private fun confirmResetDrafts() {
@@ -844,74 +846,69 @@ internal class ModuleSettingsPage(
     }
 
     private fun resetDrafts() {
-        statusBarConfig = StatusBarConfigStore.defaultConfig()
-        bookshelfConfig = BookshelfConfigStore.defaultConfig()
-        bottomTabConfig = BottomTabConfigStore.defaultConfig()
-        bottomTabState = BottomTabPanelState.from(bottomTabConfig)
-        glassBarsConfig = GlassBarsConfigStore.defaultConfig()
-        readerFontConfig = ReaderFontConfigStore.defaultConfig()
-        autoSignInConfig = AutoSignInConfigStore.defaultConfig()
-        startupOptimizeConfig = StartupOptimizeConfigStore.defaultConfig()
-        startupTabConfig = StartupTabConfigStore.defaultConfig()
-        rewardAdSkipConfig = RewardAdSkipConfigStore.defaultConfig()
-        chapterBackupConfig = ChapterBackupConfigStore.defaultConfig()
-        debugConfig = DebugConfigStore.defaultConfig()
+        session.draft = ModuleSettingsDraft()
+        bottomTabState = BottomTabPanelState.from(draft.bottomTab)
         toast("已恢复默认草稿，保存后生效")
         render(currentPage)
     }
 
     private fun bottomTabSummary(): String {
-        if (!bottomTabConfig.enabled) {
+        if (!draft.bottomTab.enabled) {
             return "跟随宿主默认"
         }
-        val visibleCount = bottomTabConfig.order.count { it !in bottomTabConfig.hidden }
+        val visibleCount = draft.bottomTab.order.count { it !in draft.bottomTab.hidden }
         return "已自定义：显示 $visibleCount/${BottomTabConfigStore.TABS.size} 个"
     }
 
     private fun startupTabSummary(): String {
-        if (!startupTabConfig.enabled) {
+        if (!draft.startupTab.enabled) {
             return "跟随宿主默认"
         }
-        val label = BottomTabConfigStore.tabByKey(startupTabConfig.tabKey)?.label ?: "书城"
+        val label = BottomTabConfigStore.tabByKey(draft.startupTab.tabKey)?.label ?: "书城"
         return "启动时进入：$label"
     }
 
     private fun startupOptimizeSummary(): String {
-        if (!startupOptimizeConfig.enabled) {
+        if (!draft.startupOptimize.enabled) {
             return "未启用"
         }
         val enabledItems = listOf(
-            startupOptimizeConfig.skipSelfSplash,
-            startupOptimizeConfig.skipThirdPartySplash,
-            startupOptimizeConfig.disableStartPagePrefetch,
-            startupOptimizeConfig.skipAdvertisementActivity,
-            startupOptimizeConfig.disableNativeNetworkLog,
-            startupOptimizeConfig.delayAuxiliaryStartupTasks,
+            draft.startupOptimize.skipSelfSplash,
+            draft.startupOptimize.skipThirdPartySplash,
+            draft.startupOptimize.disableStartPagePrefetch,
+            draft.startupOptimize.skipAdvertisementActivity,
+            draft.startupOptimize.disableNativeNetworkLog,
+            draft.startupOptimize.delayAuxiliaryStartupTasks,
         ).count { it }
         return "已启用 $enabledItems/6 项"
     }
 
     private fun chapterBackupPathLabel(): String {
-        return ChapterBackupDestination(activity, chapterBackupConfig.exportTreeUri, CHAPTER_EXPORT_LOG_TAG)
+        return ChapterBackupDestination(activity, draft.chapterBackup.exportTreeUri, CHAPTER_EXPORT_LOG_TAG)
             .exportDirectoryLabel()
     }
 
     private fun syncChapterBackupPathFromStore(): Boolean {
+        if (session.saving) return false
         val persisted = ChapterBackupConfigStore.readLocal(activity)
-        if (persisted.exportTreeUri == chapterBackupConfig.exportTreeUri) {
-            return false
+        val original = session.saved.chapterBackup
+        // 选择器只写非空目录。清空由本页在提交成功后确认，不能采纳失败后留在内存的 null。
+        val path = persisted.exportTreeUri ?: original.exportTreeUri
+        if (path != original.exportTreeUri) {
+            session.saved.chapterBackup = original.copy(
+                exportTreeUri = path,
+                version = persisted.version,
+            )
         }
-        chapterBackupConfig = chapterBackupConfig.copy(
-            exportTreeUri = persisted.exportTreeUri,
-            version = maxOf(chapterBackupConfig.version, persisted.version),
-        )
+        if (draft.chapterBackup.exportTreeUri == path) return false
+        draft.chapterBackup = draft.chapterBackup.copy(exportTreeUri = path)
         return true
     }
 
     private fun scheduleChapterBackupPathRefresh() {
         listOf(600L, 1500L, 3000L, 6000L, 12000L, 24000L).forEach { delay ->
             ModuleViewTaskRegistry.post(overlay, delay) {
-                if (syncChapterBackupPathFromStore()) {
+                if (session.page === this && syncChapterBackupPathFromStore()) {
                     render(currentPage)
                 }
             }
@@ -921,6 +918,7 @@ internal class ModuleSettingsPage(
     private fun scheduleReaderFontListRefresh() {
         listOf(800L, 1600L, 3200L, 6400L, 12000L).forEach { delay ->
             ModuleViewTaskRegistry.post(overlay, delay) {
+                if (session.page !== this || session.saving) return@post
                 if (currentPage == Page.ReaderFont || currentPage == Page.ReaderFontManager) {
                     render(currentPage)
                 }
@@ -939,19 +937,6 @@ internal class ModuleSettingsPage(
             .distinctBy { File(it).absolutePath }
     }
 
-    private fun deleteReaderFont(path: String) {
-        val target = File(path).absolutePath
-        val remaining = ReaderFontConfigStore.readFonts(activity)
-            .filterNot { File(it).absolutePath == target }
-        ReaderFontConfigStore.writeFonts(activity, remaining)
-        deletePrivateFontCopy(path)
-        if (File(currentReaderFontPath()).absolutePath == target) {
-            resetCurrentReaderFont()
-        }
-        toast("已删除 ${fontDisplayName(path)}")
-        render(Page.ReaderFontManager)
-    }
-
     private fun selectReaderFont(path: String) {
         val file = File(path)
         if (!file.isFile) {
@@ -966,16 +951,6 @@ internal class ModuleSettingsPage(
             .apply()
         toast("已选择 ${fontDisplayName(path)}")
         render(Page.ReaderFontManager)
-    }
-
-    private fun deletePrivateFontCopy(path: String) {
-        runCatching {
-            val fontsDir = File(activity.filesDir, "cwmhook/fonts").canonicalFile
-            val file = File(path).canonicalFile
-            if (file.path.startsWith(fontsDir.path + File.separator) && file.isFile) {
-                file.delete()
-            }
-        }
     }
 
     private fun resetCurrentReaderFont() {
@@ -1004,10 +979,6 @@ internal class ModuleSettingsPage(
         return lower.endsWith(".ttf") || lower.endsWith(".otf") || lower.endsWith(".ttc")
     }
 
-    private fun nextVersion(version: Int): Int {
-        return if (version == Int.MAX_VALUE) 1 else version + 1
-    }
-
     private fun toast(message: String) {
         Toast.makeText(activity, message, Toast.LENGTH_SHORT).show()
     }
@@ -1021,7 +992,7 @@ internal class ModuleSettingsPage(
     }
 
     private fun versionSummary(): String {
-        return "刺猬猫阅读 ${hostVersionName()}\nCWMHook ${BuildConfig.VERSION_NAME}"
+        return "刺猬猫阅读 $hostVersion\nCWMHook ${BuildConfig.VERSION_NAME}"
     }
 
     private fun showChapterBackupFeature(): Boolean {
@@ -1062,23 +1033,14 @@ internal class ModuleSettingsPage(
     }
 
     data class RestoreState(
-        val statusBarConfig: StatusBarConfig,
-        val bookshelfConfig: BookshelfConfig,
-        val bottomTabConfig: BottomTabConfig,
-        val glassBarsConfig: GlassBarsConfig,
-        val readerFontConfig: ReaderFontConfig,
-        val autoSignInConfig: AutoSignInConfig,
-        val startupOptimizeConfig: StartupOptimizeConfig,
-        val startupTabConfig: StartupTabConfig,
-        val rewardAdSkipConfig: RewardAdSkipConfig,
-        val chapterBackupConfig: ChapterBackupConfig,
-        val debugConfig: DebugConfig,
+        val session: ModuleSettingsSession,
         val pageName: String,
         val scrollPositions: Map<String, Int> = emptyMap(),
     )
 
     private enum class Page(val title: String) {
         Overview("模块设置"),
+        Diagnostics("功能安装诊断"),
         ChapterBackup("个人章节导出"),
         ReaderFont("阅读页字体自定义"),
         ReaderFontManager("管理本地字体"),
