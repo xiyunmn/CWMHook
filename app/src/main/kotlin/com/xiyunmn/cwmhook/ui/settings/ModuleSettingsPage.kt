@@ -313,6 +313,19 @@ internal class ModuleSettingsPage(
             onOpen = { render(Page.GlassBars) },
             icon = IconType.UI,
         )
+        addOverviewRow(
+            title = "书籍详情模糊顶栏",
+            subtitle = "等比模糊封面头图，下滑时顶栏平滑磨砂渐变",
+            enabled = draft.libraryTools.bookDetailBlur,
+            onToggle = {
+                draft.libraryTools = draft.libraryTools.copy(
+                    bookDetailBlur = !draft.libraryTools.bookDetailBlur,
+                )
+                render(Page.Overview)
+            },
+            onOpen = null,
+            icon = IconType.STATUS_BAR,
+        )
 
         addSectionTitle("阅读")
         addOverviewRow(
@@ -336,6 +349,19 @@ internal class ModuleSettingsPage(
             },
             onOpen = null,
             icon = IconType.COMPASS,
+        )
+        addOverviewRow(
+            title = "详情页旧版标签入口",
+            subtitle = "保留新版标签入口，补充直达旧版搜索标签页的入口",
+            enabled = draft.libraryTools.classicBookDetailTags,
+            onToggle = {
+                draft.libraryTools = draft.libraryTools.copy(
+                    classicBookDetailTags = !draft.libraryTools.classicBookDetailTags,
+                )
+                render(Page.Overview)
+            },
+            onOpen = null,
+            icon = IconType.TAB,
         )
         addOverviewRow(
             title = "正文图片保存",

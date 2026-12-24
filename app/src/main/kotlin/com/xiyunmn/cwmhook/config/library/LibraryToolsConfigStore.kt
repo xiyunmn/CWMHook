@@ -6,6 +6,8 @@ data class LibraryToolsConfig(
     val shelfSearch: Boolean = false,
     val tagSearch: Boolean = false,
     val saveReaderImage: Boolean = false,
+    val bookDetailBlur: Boolean = false,
+    val classicBookDetailTags: Boolean = false,
 )
 
 object LibraryToolsConfigStore {
@@ -13,6 +15,8 @@ object LibraryToolsConfigStore {
     private const val SHELF_SEARCH = "shelf_search"
     private const val TAG_SEARCH = "tag_search"
     private const val SAVE_READER_IMAGE = "save_reader_image"
+    private const val BOOK_DETAIL_BLUR = "book_detail_blur"
+    private const val CLASSIC_BOOK_DETAIL_TAGS = "classic_book_detail_tags"
 
     // SharedPreferences 在 commit 返回之前就会更新内存，失败时继续使用上一次确认的值。
     @Volatile private var previous: LibraryToolsConfig? = null
@@ -24,6 +28,8 @@ object LibraryToolsConfigStore {
             shelfSearch = prefs.getBoolean(SHELF_SEARCH, false),
             tagSearch = prefs.getBoolean(TAG_SEARCH, false),
             saveReaderImage = prefs.getBoolean(SAVE_READER_IMAGE, false),
+            bookDetailBlur = prefs.getBoolean(BOOK_DETAIL_BLUR, false),
+            classicBookDetailTags = prefs.getBoolean(CLASSIC_BOOK_DETAIL_TAGS, false),
         )
     }
 
@@ -33,6 +39,8 @@ object LibraryToolsConfigStore {
             .putBoolean(SHELF_SEARCH, config.shelfSearch)
             .putBoolean(TAG_SEARCH, config.tagSearch)
             .putBoolean(SAVE_READER_IMAGE, config.saveReaderImage)
+            .putBoolean(BOOK_DETAIL_BLUR, config.bookDetailBlur)
+            .putBoolean(CLASSIC_BOOK_DETAIL_TAGS, config.classicBookDetailTags)
             .commit()
         if (saved) previous = null
         return saved

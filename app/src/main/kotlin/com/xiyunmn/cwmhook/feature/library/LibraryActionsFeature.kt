@@ -155,7 +155,7 @@ object LibraryActionsFeature {
             }
             ctx
         }.getOrNull() ?: return false
-        val enabled = LibraryToolsConfigStore.readLocal(context).tagSearch
+        val enabled = LibraryToolsConfigStore.readLocal(context).let { it.tagSearch || it.classicBookDetailTags }
         tagSearchEnabled = enabled
         return enabled
     }
@@ -177,13 +177,13 @@ object LibraryActionsFeature {
 
     fun applyRuntimeConfig(activity: Activity) {
         val config = LibraryToolsConfigStore.readLocal(activity)
-        tagSearchEnabled = config.tagSearch
+        tagSearchEnabled = config.tagSearch || config.classicBookDetailTags
         pages.keys.toList().forEach { refresh(it, config) }
         searchResultPages.keys.toList().forEach { refreshSearchResultUi(it, config) }
     }
 
     private fun refresh(activity: Activity, config: LibraryToolsConfig) {
-        tagSearchEnabled = config.tagSearch
+        tagSearchEnabled = config.tagSearch || config.classicBookDetailTags
         if (XposedCompat.isRetiring() || activity.isDestroyed || activity.isFinishing) {
             release(activity)
             return
@@ -207,13 +207,14 @@ object LibraryActionsFeature {
     }
 
     private fun refreshSearchResultUi(activity: Activity, config: LibraryToolsConfig) {
-        tagSearchEnabled = config.tagSearch
+        val active = config.tagSearch || config.classicBookDetailTags
+        tagSearchEnabled = active
         if (XposedCompat.isRetiring() || activity.isDestroyed || activity.isFinishing) {
             restoreSearchResultUi(activity)
             searchResultPages.remove(activity)
             return
         }
-        if (!config.tagSearch) {
+        if (!active) {
             restoreSearchResultUi(activity)
             searchResultPages[activity] = null
             return

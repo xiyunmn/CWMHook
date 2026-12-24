@@ -112,6 +112,11 @@ internal class StatusBarRuntime(
         session(activity)?.captureHero(view)
     }
 
+    fun invalidateDetailHeader(activity: Activity) {
+        if (retired || activity.isFinishing || activity.isDestroyed) return
+        sessions[activity]?.invalidateDetailHeader()
+    }
+
     fun detailScrolled(activity: Activity, scrollY: Int) {
         if (retired || StatusBarSamplingGuard.active || activity.isFinishing || activity.isDestroyed) return
         sessions[activity]?.detailScrolled(scrollY)

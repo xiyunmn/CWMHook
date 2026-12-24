@@ -14,5 +14,7 @@ object ImmersiveStatusBarFeature {
     fun reapplyForegroundWindow(reason: String) = runtime.reapplyForeground()
     fun applyRuntimeConfig(context: Context) = runtime.applyRuntimeConfig(context)
     fun prepareForHotReload(activities: List<Activity>) = runtime.close()
+    internal fun notifyDetailHeroUpdated(activity: Activity, view: android.view.View) = runtime.captureHero(activity, view)
+    internal fun invalidateDetailHeader(activity: Activity) = runtime.invalidateDetailHeader(activity)
     internal fun restoreLiveWindows() = HostProcessInspector.activities().forEach { runtime.activityReady(it, it.hasWindowFocus()) }
 }

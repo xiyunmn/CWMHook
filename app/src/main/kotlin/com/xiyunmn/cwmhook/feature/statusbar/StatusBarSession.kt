@@ -43,6 +43,7 @@ internal class StatusBarSession(
     private var detailOverscroll: StatusBarOwnedValue<Int>? = null
     private var lastDetailScrollY: Int? = null
     private var detailImageVisible = false
+    private var detailImageLightIcons = false
     private var applying = false
     var active = false
         private set
@@ -136,8 +137,9 @@ internal class StatusBarSession(
             val source = scene?.backingViews?.firstOrNull()
             val scroll = detailScrollOverride ?: detailScrollView?.scrollY ?: 0
             lastDetailScrollY = scroll
-            val image = source?.let { hero.capture(it, decor, scroll) }
+            val image = source?.let { hero.capture(activity, it, decor, scroll) }
             detailImageVisible = image != null
+            detailImageLightIcons = image?.lightIcons == true
             if (image != null) {
                 renderer.render(image)
                 presentedBase = true
@@ -173,12 +175,18 @@ internal class StatusBarSession(
         invalidatePending()
         val scroll = detailScrollView?.scrollY ?: 0
         lastDetailScrollY = scroll
-        hero.capture(view, decor, scroll)?.let {
+        hero.capture(activity, view, decor, scroll)?.let {
             detailImageVisible = true
+            detailImageLightIcons = it.lightIcons
             presentedBase = true
             renderer.render(it)
         }
         recordObservation()
+    }
+
+    fun invalidateDetailHeader() {
+        if (!detail || closed || !enabled()) return
+        hero.invalidateHeader()
     }
 
     fun detailScrolled(scrollY: Int) {
@@ -188,15 +196,21 @@ internal class StatusBarSession(
         lastDetailScrollY = scrollY
         // Scroll callbacks also run during host/glass drawing. Move the existing header strip,
         // or read the already-resolved toolbar color; never sample or traverse the page here.
-        val image = hero.frame(decor, scrollY)
+        val image = hero.frame(activity, decor, scrollY)
         if (image != null) {
-            if (!detailImageVisible) renderer.render(image)
+            if (!detailImageVisible || detailImageLightIcons != image.lightIcons) {
+                renderer.render(image)
+            }
             detailImageVisible = true
+            detailImageLightIcons = image.lightIcons
         } else {
+            val blurOn = com.xiyunmn.cwmhook.config.library.LibraryToolsConfigStore.readLocal(activity).bookDetailBlur
+            if (blurOn) return
             val color = detailTitleView?.let(StatusBarSceneResolver::solidColor)
             if (color != null && android.graphics.Color.alpha(color) == 255) {
                 renderer.render(StatusBarSurface.Solid(color))
                 detailImageVisible = false
+                detailImageLightIcons = false
             }
         }
     }

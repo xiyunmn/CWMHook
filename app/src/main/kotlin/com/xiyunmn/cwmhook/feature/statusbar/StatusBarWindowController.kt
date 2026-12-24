@@ -19,7 +19,7 @@ import android.view.WindowManager
 
 internal sealed interface StatusBarSurface {
     data class Solid(val color: Int, val reader: Boolean = false) : StatusBarSurface
-    data class Image(val drawable: Drawable) : StatusBarSurface
+    data class Image(val drawable: Drawable, val lightIcons: Boolean = false) : StatusBarSurface
     data class ReaderDrawer(
         val left: Int,
         val right: Int,
@@ -140,7 +140,10 @@ internal class StatusBarWindowController(private val window: Window) : AutoClose
             else -> null
         }
         val iconColor = catalogColor?.let { StatusBarComposition.over(mask, it) } ?: combined
-        val light = iconColor != null && Color.luminance(iconColor) > 0.55
+        val light = when (current) {
+            is StatusBarSurface.Image -> current.lightIcons && Color.alpha(mask) < 120
+            else -> iconColor != null && Color.luminance(iconColor) > 0.55
+        }
         // ReaderActivity owns legacy systemUiVisibility and all fullscreen flags.
         if (!reader) legacyIcons.set(if (light) View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR else 0)
         modernIcons?.set(if (light) WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS else 0)

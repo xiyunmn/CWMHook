@@ -11,6 +11,7 @@ import com.xiyunmn.cwmhook.core.runtime.ModuleLifetime
 import com.xiyunmn.cwmhook.core.runtime.ModuleOwnedUiCleaner
 import com.xiyunmn.cwmhook.core.runtime.ModuleViewTaskRegistry
 import com.xiyunmn.cwmhook.feature.autosignin.AutoSignInFeature
+import com.xiyunmn.cwmhook.feature.bookdetail.BookDetailEnhanceFeature
 import com.xiyunmn.cwmhook.feature.chapterbackup.ChapterBackupFeature
 import com.xiyunmn.cwmhook.feature.glassbar.GlassBarsFeature
 import com.xiyunmn.cwmhook.feature.library.LibraryActionsFeature
@@ -52,6 +53,7 @@ object HotReloadCoordinator {
             check(ChapterBackupFeature.prepareForHotReload())
             ShelfSearchFeature.prepareForHotReload()
             LibraryActionsFeature.prepareForHotReload()
+            BookDetailEnhanceFeature.prepareForHotReload()
             RewardAdSkipFeature.prepareForHotReload()
             GlassBarsFeature.prepareForHotReload()
             ModuleViewTaskRegistry.cancelAll()

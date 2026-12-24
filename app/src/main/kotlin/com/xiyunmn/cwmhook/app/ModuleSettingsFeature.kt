@@ -8,6 +8,7 @@ import com.xiyunmn.cwmhook.config.disclaimer.ModuleDisclaimerStore
 import com.xiyunmn.cwmhook.config.hidden.HiddenFeatureUnlockStore
 import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
 import com.xiyunmn.cwmhook.feature.autosignin.AutoSignInFeature
+import com.xiyunmn.cwmhook.feature.bookdetail.BookDetailEnhanceFeature
 import com.xiyunmn.cwmhook.feature.bottomtab.BottomTabFeature
 import com.xiyunmn.cwmhook.feature.chapterbackup.ChapterBackupFeature
 import com.xiyunmn.cwmhook.feature.glassbar.GlassBarsFeature
@@ -216,8 +217,16 @@ object ModuleSettingsFeature {
         if (before.shelfSearch != after.shelfSearch) applySetting("shelf search") {
             ShelfSearchFeature.applyRuntimeConfig(activity)
         }
-        if (before.tagSearch != after.tagSearch || before.saveReaderImage != after.saveReaderImage) {
+        if (before.tagSearch != after.tagSearch || before.saveReaderImage != after.saveReaderImage ||
+            before.classicBookDetailTags != after.classicBookDetailTags
+        ) {
             applySetting("library actions") { LibraryActionsFeature.applyRuntimeConfig(activity) }
+        }
+        if (before.bookDetailBlur != after.bookDetailBlur || before.classicBookDetailTags != after.classicBookDetailTags) {
+            applySetting("book detail enhance") { BookDetailEnhanceFeature.applyRuntimeConfig(activity) }
+            if (before.bookDetailBlur != after.bookDetailBlur) {
+                applySetting("status bar detail sync") { ImmersiveStatusBarFeature.applyRuntimeConfig(activity) }
+            }
         }
     }
 
