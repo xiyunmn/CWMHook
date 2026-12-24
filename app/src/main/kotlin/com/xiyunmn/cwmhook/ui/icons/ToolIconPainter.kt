@@ -60,11 +60,13 @@ internal object ToolIconPainter {
     }
 
     fun drawStatusBar(canvas: Canvas, paint: Paint, rect: RectF, cx: Float, cy: Float, size: Float) {
-        rect.set(cx - size * 0.68f, cy - size * 0.5f, cx + size * 0.68f, cy + size * 0.5f)
-        canvas.drawRoundRect(rect, size * 0.1f, size * 0.1f, paint)
-        canvas.drawLine(cx - size * 0.68f, cy - size * 0.2f, cx + size * 0.68f, cy - size * 0.2f, paint)
-        canvas.drawCircle(cx - size * 0.42f, cy - size * 0.35f, size * 0.03f, paint)
-        canvas.drawCircle(cx - size * 0.25f, cy - size * 0.35f, size * 0.03f, paint)
+        rect.set(cx - size * 0.68f, cy - size * 0.52f, cx + size * 0.68f, cy + size * 0.52f)
+        canvas.drawRoundRect(rect, size * 0.14f, size * 0.14f, paint)
+        canvas.drawLine(cx - size * 0.68f, cy - size * 0.14f, cx + size * 0.68f, cy - size * 0.14f, paint)
+        // 顶部状态栏简洁短横线指示（替代原先极小圆点在 2dp 描边下糊成一团的问题）
+        val topBarY = cy - size * 0.33f
+        canvas.drawLine(cx - size * 0.44f, topBarY, cx - size * 0.16f, topBarY, paint)
+        canvas.drawLine(cx + size * 0.24f, topBarY, cx + size * 0.44f, topBarY, paint)
     }
 
     fun drawBottomTab(canvas: Canvas, paint: Paint, rect: RectF, cx: Float, cy: Float, size: Float) {
@@ -205,6 +207,196 @@ internal object ToolIconPainter {
     fun drawChevronRight(canvas: Canvas, paint: Paint, cx: Float, cy: Float, size: Float) {
         canvas.drawLine(cx - size * 0.18f, cy - size * 0.34f, cx + size * 0.18f, cy, paint)
         canvas.drawLine(cx + size * 0.18f, cy, cx - size * 0.18f, cy + size * 0.34f, paint)
+    }
+
+    fun drawBack(canvas: Canvas, paint: Paint, cx: Float, cy: Float, size: Float) {
+        canvas.drawLine(cx + size * 0.2f, cy - size * 0.38f, cx - size * 0.2f, cy, paint)
+        canvas.drawLine(cx - size * 0.2f, cy, cx + size * 0.2f, cy + size * 0.38f, paint)
+    }
+
+    fun drawOverflowMore(canvas: Canvas, paint: Paint, cx: Float, cy: Float, size: Float) {
+        paint.style = Paint.Style.FILL
+        val r = size * 0.1f
+        canvas.drawCircle(cx, cy - size * 0.42f, r, paint)
+        canvas.drawCircle(cx, cy, r, paint)
+        canvas.drawCircle(cx, cy + size * 0.42f, r, paint)
+        paint.style = Paint.Style.STROKE
+    }
+
+    fun drawGlassBar(canvas: Canvas, paint: Paint, rect: RectF, cx: Float, cy: Float, size: Float) {
+        rect.set(cx - size * 0.68f, cy + size * 0.04f, cx + size * 0.68f, cy + size * 0.56f)
+        canvas.drawRoundRect(rect, size * 0.26f, size * 0.26f, paint)
+        canvas.drawLine(cx - size * 0.36f, cy + size * 0.3f, cx - size * 0.04f, cy + size * 0.3f, paint)
+        canvas.drawLine(cx - size * 0.38f, cy - size * 0.2f, cx - size * 0.22f, cy - size * 0.46f, paint)
+        canvas.drawLine(cx, cy - size * 0.26f, cx, cy - size * 0.56f, paint)
+        canvas.drawLine(cx + size * 0.38f, cy - size * 0.2f, cx + size * 0.22f, cy - size * 0.46f, paint)
+    }
+
+    fun drawBlur(canvas: Canvas, paint: Paint, cx: Float, cy: Float, size: Float) {
+        canvas.drawCircle(cx, cy, size * 0.22f, paint)
+        for (i in 0 until 8) {
+            val angle = Math.toRadians(i * 45.0)
+            val x = cx + kotlin.math.cos(angle).toFloat() * size * 0.54f
+            val y = cy + kotlin.math.sin(angle).toFloat() * size * 0.54f
+            paint.style = Paint.Style.FILL
+            canvas.drawCircle(x, y, size * 0.075f, paint)
+        }
+        paint.style = Paint.Style.STROKE
+    }
+
+    fun drawRefract(canvas: Canvas, paint: Paint, cx: Float, cy: Float, size: Float) {
+        val path = Path().apply {
+            moveTo(cx, cy - size * 0.62f)
+            lineTo(cx + size * 0.64f, cy + size * 0.52f)
+            lineTo(cx - size * 0.64f, cy + size * 0.52f)
+            close()
+        }
+        canvas.drawPath(path, paint)
+        canvas.drawLine(cx, cy - size * 0.62f, cx, cy + size * 0.52f, paint)
+    }
+
+    fun drawSparkle(canvas: Canvas, paint: Paint, cx: Float, cy: Float, size: Float) {
+        val path = Path().apply {
+            moveTo(cx, cy - size * 0.64f)
+            quadTo(cx, cy, cx + size * 0.64f, cy)
+            quadTo(cx, cy, cx, cy + size * 0.64f)
+            quadTo(cx, cy, cx - size * 0.64f, cy)
+            quadTo(cx, cy, cx, cy - size * 0.64f)
+            close()
+        }
+        canvas.drawPath(path, paint)
+    }
+
+    fun drawShadow(canvas: Canvas, paint: Paint, rect: RectF, cx: Float, cy: Float, size: Float) {
+        rect.set(cx - size * 0.58f, cy - size * 0.58f, cx + size * 0.24f, cy + size * 0.24f)
+        canvas.drawRoundRect(rect, size * 0.16f, size * 0.16f, paint)
+        val path = Path().apply {
+            moveTo(cx - size * 0.14f, cy + size * 0.58f)
+            lineTo(cx + size * 0.42f, cy + size * 0.58f)
+            quadTo(cx + size * 0.58f, cy + size * 0.58f, cx + size * 0.58f, cy + size * 0.42f)
+            lineTo(cx + size * 0.58f, cy - size * 0.14f)
+        }
+        canvas.drawPath(path, paint)
+    }
+
+    fun drawTilt(canvas: Canvas, paint: Paint, rect: RectF, cx: Float, cy: Float, size: Float) {
+        canvas.save()
+        canvas.rotate(-14f, cx, cy)
+        rect.set(cx - size * 0.36f, cy - size * 0.6f, cx + size * 0.36f, cy + size * 0.6f)
+        canvas.drawRoundRect(rect, size * 0.14f, size * 0.14f, paint)
+        canvas.drawLine(cx - size * 0.14f, cy + size * 0.38f, cx + size * 0.14f, cy + size * 0.38f, paint)
+        canvas.restore()
+    }
+
+    fun drawSpring(canvas: Canvas, paint: Paint, cx: Float, cy: Float, size: Float) {
+        val path = Path().apply {
+            moveTo(cx - size * 0.64f, cy + size * 0.24f)
+            cubicTo(cx - size * 0.44f, cy - size * 0.58f, cx - size * 0.2f, cy - size * 0.58f, cx, cy + size * 0.24f)
+            cubicTo(cx + size * 0.2f, cy - size * 0.58f, cx + size * 0.44f, cy - size * 0.58f, cx + size * 0.64f, cy + size * 0.24f)
+        }
+        canvas.drawPath(path, paint)
+    }
+
+    fun drawHeaderBlur(canvas: Canvas, paint: Paint, rect: RectF, cx: Float, cy: Float, size: Float) {
+        rect.set(cx - size * 0.66f, cy - size * 0.52f, cx + size * 0.66f, cy + size * 0.52f)
+        canvas.drawRoundRect(rect, size * 0.12f, size * 0.12f, paint)
+        canvas.drawLine(cx - size * 0.66f, cy - size * 0.08f, cx + size * 0.66f, cy - size * 0.08f, paint)
+        canvas.drawLine(cx - size * 0.36f, cy - size * 0.3f, cx + size * 0.36f, cy - size * 0.3f, paint)
+    }
+
+    fun drawSearch(canvas: Canvas, paint: Paint, cx: Float, cy: Float, size: Float) {
+        val r = size * 0.44f
+        val scx = cx - size * 0.12f
+        val scy = cy - size * 0.12f
+        canvas.drawCircle(scx, scy, r, paint)
+        val off = r * 0.72f
+        canvas.drawLine(scx + off, scy + off, cx + size * 0.56f, cy + size * 0.56f, paint)
+    }
+
+    fun drawTag(canvas: Canvas, paint: Paint, cx: Float, cy: Float, size: Float) {
+        val path = Path().apply {
+            moveTo(cx - size * 0.56f, cy - size * 0.56f)
+            lineTo(cx + size * 0.04f, cy - size * 0.56f)
+            lineTo(cx + size * 0.6f, cy)
+            lineTo(cx, cy + size * 0.6f)
+            lineTo(cx - size * 0.56f, cy + size * 0.04f)
+            close()
+        }
+        canvas.drawPath(path, paint)
+        paint.style = Paint.Style.FILL
+        canvas.drawCircle(cx - size * 0.24f, cy - size * 0.24f, size * 0.09f, paint)
+        paint.style = Paint.Style.STROKE
+    }
+
+    fun drawImage(canvas: Canvas, paint: Paint, rect: RectF, cx: Float, cy: Float, size: Float) {
+        rect.set(cx - size * 0.62f, cy - size * 0.52f, cx + size * 0.62f, cy + size * 0.52f)
+        canvas.drawRoundRect(rect, size * 0.14f, size * 0.14f, paint)
+        canvas.drawCircle(cx - size * 0.24f, cy - size * 0.16f, size * 0.11f, paint)
+        val path = Path().apply {
+            moveTo(cx - size * 0.52f, cy + size * 0.44f)
+            lineTo(cx - size * 0.06f, cy - size * 0.02f)
+            lineTo(cx + size * 0.22f, cy + size * 0.24f)
+            lineTo(cx + size * 0.42f, cy + size * 0.06f)
+            lineTo(cx + size * 0.58f, cy + size * 0.34f)
+        }
+        canvas.drawPath(path, paint)
+    }
+
+    fun drawPalette(canvas: Canvas, paint: Paint, rect: RectF, cx: Float, cy: Float, size: Float) {
+        // 完整闭合的调色盘轮廓（避免原弧段与缺口端点错位露尾）
+        val r = size * 0.60f
+        val path = Path().apply {
+            moveTo(cx + r * 0.08f, cy + r)
+            cubicTo(cx - r * 0.66f, cy + r, cx - r, cy + r * 0.52f, cx - r, cy)
+            cubicTo(cx - r, cy - r * 0.58f, cx - r * 0.55f, cy - r, cx, cy - r)
+            cubicTo(cx + r * 0.58f, cy - r, cx + r, cy - r * 0.56f, cx + r, cy - r * 0.06f)
+            cubicTo(cx + r, cy + r * 0.26f, cx + r * 0.78f, cy + r * 0.38f, cx + r * 0.54f, cy + r * 0.38f)
+            cubicTo(cx + r * 0.36f, cy + r * 0.38f, cx + r * 0.28f, cy + r * 0.52f, cx + r * 0.34f, cy + r * 0.70f)
+            cubicTo(cx + r * 0.39f, cy + r * 0.86f, cx + r * 0.26f, cy + r, cx + r * 0.08f, cy + r)
+            close()
+        }
+        canvas.drawPath(path, paint)
+        paint.style = Paint.Style.FILL
+        val dot = size * 0.085f
+        canvas.drawCircle(cx - size * 0.28f, cy - size * 0.14f, dot, paint)
+        canvas.drawCircle(cx - size * 0.04f, cy - size * 0.32f, dot, paint)
+        canvas.drawCircle(cx + size * 0.24f, cy - size * 0.16f, dot, paint)
+        canvas.drawCircle(cx - size * 0.20f, cy + size * 0.20f, dot, paint)
+        paint.style = Paint.Style.STROKE
+    }
+
+    fun drawDiagnostics(canvas: Canvas, paint: Paint, cx: Float, cy: Float, size: Float) {
+        val path = Path().apply {
+            moveTo(cx - size * 0.66f, cy)
+            lineTo(cx - size * 0.34f, cy)
+            lineTo(cx - size * 0.14f, cy - size * 0.48f)
+            lineTo(cx + size * 0.14f, cy + size * 0.48f)
+            lineTo(cx + size * 0.34f, cy)
+            lineTo(cx + size * 0.66f, cy)
+        }
+        canvas.drawPath(path, paint)
+    }
+
+    fun drawLogFile(canvas: Canvas, paint: Paint, cx: Float, cy: Float, size: Float) {
+        val path = Path().apply {
+            moveTo(cx - size * 0.48f, cy - size * 0.62f)
+            lineTo(cx + size * 0.18f, cy - size * 0.62f)
+            lineTo(cx + size * 0.48f, cy - size * 0.32f)
+            lineTo(cx + size * 0.48f, cy + size * 0.62f)
+            lineTo(cx - size * 0.48f, cy + size * 0.62f)
+            close()
+        }
+        canvas.drawPath(path, paint)
+        canvas.drawLine(cx - size * 0.24f, cy - size * 0.08f, cx + size * 0.24f, cy - size * 0.08f, paint)
+        canvas.drawLine(cx - size * 0.24f, cy + size * 0.22f, cx + size * 0.14f, cy + size * 0.22f, paint)
+    }
+
+    fun drawInfo(canvas: Canvas, paint: Paint, cx: Float, cy: Float, size: Float) {
+        canvas.drawCircle(cx, cy, size * 0.6f, paint)
+        canvas.drawLine(cx, cy - size * 0.06f, cx, cy + size * 0.32f, paint)
+        paint.style = Paint.Style.FILL
+        canvas.drawCircle(cx, cy - size * 0.28f, size * 0.075f, paint)
+        paint.style = Paint.Style.STROKE
     }
 
     fun drawFolderOpen(canvas: Canvas, paint: Paint, rect: RectF, cx: Float, cy: Float, size: Float) {

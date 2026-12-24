@@ -71,9 +71,22 @@ internal class ModuleSettingsReaderFontRows(
             )
         }
         row.addView(dragHandle, LinearLayout.LayoutParams(dp(activity, 46), ViewGroup.LayoutParams.MATCH_PARENT))
+        val customTypeface = if (file.isFile) runCatching { Typeface.createFromFile(file) }.getOrNull() else null
         row.addView(
-            InlineIconView(activity, IconType.FONT, if (selected) theme.accent else theme.subText),
-            LinearLayout.LayoutParams(dp(activity, 36), dp(activity, 36)).apply {
+            TextView(activity).apply {
+                text = "永"
+                textSize = 15f
+                gravity = Gravity.CENTER
+                typeface = customTypeface ?: Typeface.DEFAULT_BOLD
+                setTextColor(if (selected) theme.buttonText else theme.text)
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    shape = android.graphics.drawable.GradientDrawable.RECTANGLE
+                    cornerRadius = dp(activity, 8).toFloat()
+                    setColor(if (selected) theme.accent else theme.panelBackground)
+                    setStroke(dp(activity, 1).coerceAtLeast(1), if (selected) theme.accent else theme.separator)
+                }
+            },
+            LinearLayout.LayoutParams(dp(activity, 34), dp(activity, 34)).apply {
                 gravity = Gravity.CENTER_VERTICAL
             },
         )
@@ -81,13 +94,13 @@ internal class ModuleSettingsReaderFontRows(
         val texts = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(activity, 12), 0, dp(activity, 8), 0)
+            setPadding(dp(activity, 10), 0, dp(activity, 8), 0)
         }
         texts.addView(
             TextView(activity).apply {
                 text = displayName(path)
-                textSize = 15f
-                typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                textSize = 14.5f
+                typeface = customTypeface ?: if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
                 setTextColor(if (selected) theme.accent else theme.text)
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
@@ -97,17 +110,13 @@ internal class ModuleSettingsReaderFontRows(
         )
         texts.addView(
             TextView(activity).apply {
-                text = if (file.isFile) {
-                    if (selected) "当前使用 · $path" else path
-                } else {
-                    "文件不存在"
-                }
-                textSize = 11f
+                text = friendlyFontMeta(file, selected)
+                textSize = 11.5f
                 setTextColor(theme.subText)
                 maxLines = 1
-                ellipsize = TextUtils.TruncateAt.MIDDLE
+                ellipsize = TextUtils.TruncateAt.END
                 includeFontPadding = false
-                setPadding(0, dp(activity, 5), 0, 0)
+                setPadding(0, dp(activity, 4), 0, 0)
             },
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
         )
@@ -145,6 +154,18 @@ internal class ModuleSettingsReaderFontRows(
     private fun displayName(path: String): String {
         val name = File(path).name.ifBlank { path }
         return name.substringBeforeLast('.', name)
+    }
+
+    private fun friendlyFontMeta(file: File, selected: Boolean): String {
+        if (!file.isFile) return "文件不存在"
+        val ext = file.extension.uppercase(java.util.Locale.US).ifBlank { "FONT" }
+        val bytes = file.length()
+        val sizeText = when {
+            bytes >= 1024L * 1024L -> String.format(java.util.Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
+            bytes >= 1024L -> "${(bytes / 1024L).coerceAtLeast(1)} KB"
+            else -> "$bytes B"
+        }
+        return if (selected) "当前使用 · $ext · $sizeText" else "$ext · $sizeText"
     }
 }
 

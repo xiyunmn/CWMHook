@@ -15,6 +15,8 @@ import com.xiyunmn.cwmhook.config.glassbar.GlassBarsConfig
 import com.xiyunmn.cwmhook.config.glassbar.GlassBarsConfigStore
 import com.xiyunmn.cwmhook.config.library.LibraryToolsConfig
 import com.xiyunmn.cwmhook.config.library.LibraryToolsConfigStore
+import com.xiyunmn.cwmhook.config.readerbg.ReaderBackgroundConfig
+import com.xiyunmn.cwmhook.config.readerbg.ReaderBackgroundConfigStore
 import com.xiyunmn.cwmhook.config.readerfont.ReaderFontConfig
 import com.xiyunmn.cwmhook.config.readerfont.ReaderFontConfigStore
 import com.xiyunmn.cwmhook.config.rewardad.RewardAdSkipConfig
@@ -39,6 +41,7 @@ internal data class ModuleSettingsDraft(
     var chapterBackup: ChapterBackupConfig = ChapterBackupConfigStore.defaultConfig(),
     var debug: DebugConfig = DebugConfigStore.defaultConfig(),
     var libraryTools: LibraryToolsConfig = LibraryToolsConfig(),
+    var readerBackground: ReaderBackgroundConfig = ReaderBackgroundConfigStore.defaultConfig(),
 ) {
     companion object {
         fun readLocal(context: Context) = ModuleSettingsDraft(
@@ -54,6 +57,7 @@ internal data class ModuleSettingsDraft(
             chapterBackup = ChapterBackupConfigStore.readLocal(context),
             debug = DebugConfigStore.readLocal(context),
             libraryTools = LibraryToolsConfigStore.readLocal(context),
+            readerBackground = ReaderBackgroundConfigStore.readLocal(context),
         )
     }
 }
@@ -66,6 +70,7 @@ internal sealed interface SettingsAction {
     object ClearDirectory : SettingsAction
     data class ReorderFonts(val paths: List<String>) : SettingsAction
     data class DeleteFont(val path: String) : SettingsAction
+    object ImportBackgroundImage : SettingsAction
 }
 
 internal data class SettingsSaveResult(

@@ -27,6 +27,8 @@ enum class IconType {
     CHECK,
     RADIO_SELECTED,
     CHEVRON_RIGHT,
+    BACK,
+    OVERFLOW_MORE,
     FOLDER_OPEN,
     MORE,
     VISIBLE,
@@ -43,6 +45,22 @@ enum class IconType {
     DELETE,
     POWER,
     HELP,
+    // 专属细分图标（消除模块设置撞车）
+    GLASS_BAR,
+    BLUR,
+    REFRACT,
+    SPARKLE,
+    SHADOW,
+    TILT,
+    SPRING,
+    HEADER_BLUR,
+    SEARCH,
+    TAG,
+    IMAGE,
+    PALETTE,
+    DIAGNOSTICS,
+    LOG_FILE,
+    INFO,
 }
 
 class InlineIconView(

@@ -18,6 +18,7 @@ internal object ModuleFilePicker {
     enum class Request(val code: Int, val failure: String) {
         FONT(0x464E, "导入字体失败"),
         EXPORT_DIRECTORY(0x424B, "导出路径保存失败"),
+        BACKGROUND(0x4247, "导入背景图片失败"),
     }
 
     class Result(val message: String, val onDelivered: ((Activity) -> Unit)? = null)

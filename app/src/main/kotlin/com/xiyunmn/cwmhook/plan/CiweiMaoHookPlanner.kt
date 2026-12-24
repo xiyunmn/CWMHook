@@ -8,6 +8,7 @@ import com.xiyunmn.cwmhook.feature.bookshelf.BookshelfFeature
 import com.xiyunmn.cwmhook.feature.chapterbackup.ChapterBackupFeature
 import com.xiyunmn.cwmhook.feature.glassbar.GlassBarsFeature
 import com.xiyunmn.cwmhook.feature.library.LibraryActionsFeature
+import com.xiyunmn.cwmhook.feature.readerbg.ReaderBackgroundFeature
 import com.xiyunmn.cwmhook.feature.readerfont.ReaderFontFeature
 import com.xiyunmn.cwmhook.feature.rewardad.RewardAdSkipFeature
 import com.xiyunmn.cwmhook.feature.shelfsearch.ShelfSearchFeature
@@ -36,6 +37,7 @@ internal object CiweiMaoHookPlanner {
             HookInstallEntry("shelfsearch", "书架搜索", ShelfSearchFeature::install, ShelfSearchFeature::retryDeferredHooks),
             HookInstallEntry("library", "标签搜索与存图", LibraryActionsFeature::install, LibraryActionsFeature::retryDeferredHooks),
             HookInstallEntry("bookdetail", "书籍详情增强", BookDetailEnhanceFeature::install, BookDetailEnhanceFeature::retryDeferredHooks),
+            HookInstallEntry("readerbg", "阅读背景", ReaderBackgroundFeature::install, ReaderBackgroundFeature::retryDeferredHooks),
         )
     }
 

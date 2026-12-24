@@ -48,7 +48,22 @@ data class PanelTheme(
             IconType.POWER,
             IconType.USER,
             IconType.EYE_OFF,
-            IconType.HELP -> accent
+            IconType.HELP,
+            IconType.GLASS_BAR,
+            IconType.BLUR,
+            IconType.REFRACT,
+            IconType.SPARKLE,
+            IconType.SHADOW,
+            IconType.TILT,
+            IconType.SPRING,
+            IconType.HEADER_BLUR,
+            IconType.SEARCH,
+            IconType.TAG,
+            IconType.IMAGE,
+            IconType.PALETTE,
+            IconType.DIAGNOSTICS,
+            IconType.LOG_FILE,
+            IconType.INFO -> accent
             else -> subIcon
         }
     }

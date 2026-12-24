@@ -43,6 +43,8 @@ internal object IconPainter {
             IconType.CHECK -> ToolIconPainter.drawCheck(canvas, paint, cx, cy, size)
             IconType.RADIO_SELECTED -> ToolIconPainter.drawRadioSelected(canvas, paint, cx, cy, size)
             IconType.CHEVRON_RIGHT -> ToolIconPainter.drawChevronRight(canvas, paint, cx, cy, size)
+            IconType.BACK -> ToolIconPainter.drawBack(canvas, paint, cx, cy, size)
+            IconType.OVERFLOW_MORE -> ToolIconPainter.drawOverflowMore(canvas, paint, cx, cy, size)
             IconType.FOLDER_OPEN -> ToolIconPainter.drawFolderOpen(canvas, paint, rect, cx, cy, size)
             IconType.VISIBLE,
             IconType.ORDER,
@@ -59,6 +61,21 @@ internal object IconPainter {
             IconType.DELETE -> ToolIconPainter.drawDelete(canvas, paint, rect, cx, cy, size)
             IconType.POWER -> ToolIconPainter.drawPower(canvas, paint, rect, cx, cy, size)
             IconType.HELP -> ToolIconPainter.drawHelp(canvas, paint, rect, cx, cy, size)
+            IconType.GLASS_BAR -> ToolIconPainter.drawGlassBar(canvas, paint, rect, cx, cy, size)
+            IconType.BLUR -> ToolIconPainter.drawBlur(canvas, paint, cx, cy, size)
+            IconType.REFRACT -> ToolIconPainter.drawRefract(canvas, paint, cx, cy, size)
+            IconType.SPARKLE -> ToolIconPainter.drawSparkle(canvas, paint, cx, cy, size)
+            IconType.SHADOW -> ToolIconPainter.drawShadow(canvas, paint, rect, cx, cy, size)
+            IconType.TILT -> ToolIconPainter.drawTilt(canvas, paint, rect, cx, cy, size)
+            IconType.SPRING -> ToolIconPainter.drawSpring(canvas, paint, cx, cy, size)
+            IconType.HEADER_BLUR -> ToolIconPainter.drawHeaderBlur(canvas, paint, rect, cx, cy, size)
+            IconType.SEARCH -> ToolIconPainter.drawSearch(canvas, paint, cx, cy, size)
+            IconType.TAG -> ToolIconPainter.drawTag(canvas, paint, cx, cy, size)
+            IconType.IMAGE -> ToolIconPainter.drawImage(canvas, paint, rect, cx, cy, size)
+            IconType.PALETTE -> ToolIconPainter.drawPalette(canvas, paint, rect, cx, cy, size)
+            IconType.DIAGNOSTICS -> ToolIconPainter.drawDiagnostics(canvas, paint, cx, cy, size)
+            IconType.LOG_FILE -> ToolIconPainter.drawLogFile(canvas, paint, cx, cy, size)
+            IconType.INFO -> ToolIconPainter.drawInfo(canvas, paint, cx, cy, size)
         }
     }
 }

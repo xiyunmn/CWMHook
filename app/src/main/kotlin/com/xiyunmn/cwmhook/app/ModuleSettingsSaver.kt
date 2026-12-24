@@ -10,6 +10,7 @@ import com.xiyunmn.cwmhook.config.chapterbackup.ChapterBackupConfigStore
 import com.xiyunmn.cwmhook.config.debug.DebugConfigStore
 import com.xiyunmn.cwmhook.config.glassbar.GlassBarsConfigStore
 import com.xiyunmn.cwmhook.config.library.LibraryToolsConfigStore
+import com.xiyunmn.cwmhook.config.readerbg.ReaderBackgroundConfigStore
 import com.xiyunmn.cwmhook.config.readerfont.ReaderFontConfigStore
 import com.xiyunmn.cwmhook.config.rewardad.RewardAdSkipConfigStore
 import com.xiyunmn.cwmhook.config.startupopt.StartupOptimizeConfigStore
@@ -98,6 +99,7 @@ internal object ModuleSettingsSaver {
         val draft = when (action) {
             SettingsAction.Apply, SettingsAction.Restart -> edits
             SettingsAction.ImportFonts -> old.copy(readerFont = edits.readerFont)
+            SettingsAction.ImportBackgroundImage -> old.copy(readerBackground = edits.readerBackground)
             SettingsAction.ExportChapters -> old.copy(chapterBackup = edits.chapterBackup)
             SettingsAction.ClearDirectory -> old.copy(
                 chapterBackup = old.chapterBackup.copy(exportTreeUri = null),
@@ -181,6 +183,10 @@ internal object ModuleSettingsSaver {
         ) {
             saved.libraryTools = draft.libraryTools
         }
+        saved.readerBackground = changed(
+            "阅读背景", old.readerBackground, old.readerBackground.version,
+            ReaderBackgroundConfigStore::readLocal, ReaderBackgroundConfigStore::writeLocal,
+        ) { draft.readerBackground.copy(version = it) }
         return SettingsSaveResult(saved, failures)
     }
 }

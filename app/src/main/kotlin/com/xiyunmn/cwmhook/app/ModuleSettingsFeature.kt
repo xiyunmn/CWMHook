@@ -13,6 +13,7 @@ import com.xiyunmn.cwmhook.feature.bottomtab.BottomTabFeature
 import com.xiyunmn.cwmhook.feature.chapterbackup.ChapterBackupFeature
 import com.xiyunmn.cwmhook.feature.glassbar.GlassBarsFeature
 import com.xiyunmn.cwmhook.feature.library.LibraryActionsFeature
+import com.xiyunmn.cwmhook.feature.readerbg.ReaderBackgroundFeature
 import com.xiyunmn.cwmhook.feature.readerfont.ReaderFontFeature
 import com.xiyunmn.cwmhook.feature.settings.ModuleSettingsEntryResolver
 import com.xiyunmn.cwmhook.feature.settings.ModuleSettingsHookInstaller
@@ -47,9 +48,13 @@ object ModuleSettingsFeature {
         closePanel = { activity, reason -> closeExistingSettings(activity, reason) },
     )
     private val attachedEntries = WeakHashMap<View, String>()
+    private var pendingInitialPageName: String? = null
 
     fun install(module: XposedModule, classLoader: ClassLoader) {
         hookInstaller.install(module, classLoader)
+        ReaderBackgroundFeature.onOpenFullManager = { act ->
+            showSettings(act, initialPageName = "ReaderBackground")
+        }
         ModuleFileLogger.i(TAG, "Module settings feature install requested")
     }
 
@@ -132,18 +137,19 @@ object ModuleSettingsFeature {
         ModuleFileLogger.i(TAG, "Module settings long press entry attached: $reason")
     }
 
-    private fun showSettings(activity: Activity) {
+    private fun showSettings(activity: Activity, initialPageName: String? = null) {
         if (!ModuleDisclaimerStore.isAccepted(activity)) {
             val theme = PanelTheme.from(activity)
             ModuleRiskDisclaimerDialog(activity, theme).show {
                 if (ModuleDisclaimerStore.setAccepted(activity)) {
-                    showSettings(activity)
+                    showSettings(activity, initialPageName)
                 } else {
                     Toast.makeText(activity, "确认状态保存失败，请稍后重试", Toast.LENGTH_SHORT).show()
                 }
             }
             return
         }
+        pendingInitialPageName = initialPageName
         ModuleSettingsPageWindow.show(
             activity = activity,
             createPage = ::createPage,
@@ -159,7 +165,15 @@ object ModuleSettingsFeature {
     }
 
     private fun createPage(activity: Activity, overlay: FrameLayout, theme: PanelTheme, restoreState: Any?): View {
-        val restored = restoreState as? ModuleSettingsPage.RestoreState
+        val targetInitial = pendingInitialPageName
+        pendingInitialPageName = null
+        val restored = (restoreState as? ModuleSettingsPage.RestoreState)
+            ?: targetInitial?.let { pageName ->
+                ModuleSettingsPage.RestoreState(
+                    session = ModuleSettingsSession(ModuleSettingsDraft.readLocal(activity)),
+                    pageName = pageName,
+                )
+            }
         return ModuleSettingsPage(
             activity = activity,
             overlay = overlay,
@@ -173,6 +187,14 @@ object ModuleSettingsFeature {
             },
             onImportReaderFonts = {
                 ReaderFontFeature.startFontImport(activity)
+            },
+            onImportReaderBackground = { nightSlot, onDone ->
+                ReaderBackgroundFeature.startImageImport(activity, targetNightSlot = nightSlot) { _, preset ->
+                    onDone(preset)
+                }
+            },
+            onDeleteReaderBackground = { id ->
+                ReaderBackgroundFeature.deleteCustomPreset(activity, id)
             },
             onChooseChapterBackupDirectory = {
                 ChapterBackupFeature.launchDirectoryPicker(activity)
@@ -227,6 +249,9 @@ object ModuleSettingsFeature {
             if (before.bookDetailBlur != after.bookDetailBlur) {
                 applySetting("status bar detail sync") { ImmersiveStatusBarFeature.applyRuntimeConfig(activity) }
             }
+        }
+        if (saved.readerBackground != old.readerBackground) {
+            applySetting("reader background") { ReaderBackgroundFeature.applyRuntimeConfig(activity) }
         }
     }
 

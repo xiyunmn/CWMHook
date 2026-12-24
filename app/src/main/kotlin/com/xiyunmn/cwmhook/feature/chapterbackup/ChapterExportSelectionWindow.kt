@@ -71,10 +71,14 @@ internal class ChapterExportSelectionWindow(
     private lateinit var listView: ListView
     private lateinit var selectAllText: TextView
     private lateinit var directoryText: TextView
-    private lateinit var formatText: TextView
-    private lateinit var summaryText: TextView
-    private lateinit var estimateText: TextView
+    private lateinit var epubTabText: TextView
+    private lateinit var txtTabText: TextView
+    private lateinit var fileNameInput: EditText
+    private lateinit var fileExtText: TextView
+    private lateinit var statusBanner: TextView
     private lateinit var exportButton: TextView
+    private var syncingFileName = false
+    private var onlyExportable = false
     private var exportFormat = restoreState?.exportFormat ?: ChapterBackupFormat.EPUB
     private var pendingThemeRefreshReason = ""
     private val activeDownloadType: String?
@@ -124,8 +128,7 @@ internal class ChapterExportSelectionWindow(
             content,
             FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
         )
-        content.addView(createHeader(), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)))
-        content.addView(separator(theme.divider), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1))
+        content.addView(createHeader(), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52)))
 
         listView = ListView(activity).apply {
             divider = null
@@ -133,7 +136,9 @@ internal class ChapterExportSelectionWindow(
             cacheColorHint = Color.TRANSPARENT
             selector = ColorDrawable(Color.TRANSPARENT)
             isVerticalScrollBarEnabled = false
-            setBackgroundColor(theme.rowBackground)
+            clipToPadding = false
+            setPadding(0, dp(4), 0, dp(10))
+            setBackgroundColor(theme.mainBackground)
             adapter = LoadingAdapter()
         }
         content.addView(listView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
@@ -175,6 +180,7 @@ internal class ChapterExportSelectionWindow(
             windowAnimations = com.xiyunmn.cwmhook.R.style.CwmChapterPageWindowAnimation
         }
         window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         window.decorView.setBackgroundColor(Color.TRANSPARENT)
         window.decorView.isClickable = true
         applySystemBars(window)
@@ -207,8 +213,7 @@ internal class ChapterExportSelectionWindow(
                     return
                 }
                 ModuleFileLogger.i(TAG, "Chapter export candidates loading")
-                summaryText.text = "已选择：0 章"
-                estimateText.text = "预计大小：0 KB"
+                showStatusBanner("正在读取章节目录…", isError = false)
                 exportButton.isEnabled = false
                 exportButton.alpha = 0.5f
             }
@@ -225,6 +230,8 @@ internal class ChapterExportSelectionWindow(
                 if (customBaseName.isNullOrBlank()) {
                     customBaseName = book.defaultExportBaseName()
                 }
+                syncFileNameInput()
+                hideStatusBanner()
                 this@ChapterExportSelectionWindow.candidates = candidates
                 candidateById = candidates.associateBy { it.chapterId }
                 initializeExpandedState(candidates)
@@ -278,6 +285,7 @@ internal class ChapterExportSelectionWindow(
         rows = buildRows(candidates)
         listView.adapter = RowAdapter()
         listView.visibility = View.VISIBLE
+        syncFileNameInput()
         updateFooter()
         ModuleViewTaskRegistry.post(listView) {
             if (rows.isNotEmpty()) {
@@ -290,7 +298,7 @@ internal class ChapterExportSelectionWindow(
     private fun createHeader(): RelativeLayout {
         return RelativeLayout(activity).apply {
             gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(theme.titleBackground)
+            setBackgroundColor(theme.mainBackground)
 
             val leftId = View.generateViewId()
             val back = ImageView(activity).apply {
@@ -306,7 +314,7 @@ internal class ChapterExportSelectionWindow(
             }
             addView(
                 back,
-                RelativeLayout.LayoutParams(dp(48), ViewGroup.LayoutParams.MATCH_PARENT).apply {
+                RelativeLayout.LayoutParams(dp(44), dp(44)).apply {
                     marginStart = dp(4)
                     addRule(RelativeLayout.ALIGN_PARENT_START)
                     addRule(RelativeLayout.CENTER_VERTICAL)
@@ -317,17 +325,25 @@ internal class ChapterExportSelectionWindow(
             selectAllText = TextView(activity).apply {
                 id = rightId
                 text = "全选"
-                textSize = 15f
+                textSize = 12.5f
+                typeface = Typeface.DEFAULT_BOLD
                 gravity = Gravity.CENTER
-                setTextColor(theme.titleRightText)
+                setTextColor(theme.accentText)
                 includeFontPadding = false
+                setPadding(dp(12), dp(6), dp(12), dp(6))
+                background = strokeRoundRect(
+                    fill = colorWithAlpha(theme.accentText, 0.11f),
+                    stroke = colorWithAlpha(theme.accentText, 0.30f),
+                    radius = dp(16).toFloat(),
+                    strokeDp = 1,
+                )
                 isClickable = true
                 setOnClickListener { selectAllAvailable() }
             }
             addView(
                 selectAllText,
-                RelativeLayout.LayoutParams(dp(72), ViewGroup.LayoutParams.MATCH_PARENT).apply {
-                    marginEnd = dp(4)
+                RelativeLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    marginEnd = dp(12)
                     addRule(RelativeLayout.ALIGN_PARENT_END)
                     addRule(RelativeLayout.CENTER_VERTICAL)
                 },
@@ -335,7 +351,7 @@ internal class ChapterExportSelectionWindow(
 
             addView(
                 TextView(activity).apply {
-                    text = "导出章节"
+                    text = "章节导出"
                     textSize = 17f
                     typeface = Typeface.DEFAULT_BOLD
                     gravity = Gravity.CENTER
@@ -344,8 +360,8 @@ internal class ChapterExportSelectionWindow(
                     maxLines = 1
                 },
                 RelativeLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT).apply {
-                    marginStart = dp(80)
-                    marginEnd = dp(80)
+                    marginStart = dp(84)
+                    marginEnd = dp(84)
                     addRule(RelativeLayout.CENTER_IN_PARENT)
                 },
             )
@@ -356,514 +372,237 @@ internal class ChapterExportSelectionWindow(
         return LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(theme.rowBackground)
+            elevation = dp(6).toFloat()
             addView(separator(theme.divider), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1))
-            addView(createDirectoryRow(), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)))
-            addView(separator(theme.divider), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1))
-            addView(createActionRow(), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(60)))
-            addView(separator(theme.divider), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1))
-            addView(createFormatRow(), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)))
-        }
-    }
 
-    private fun createFormatRow(): RelativeLayout {
-        return RelativeLayout(activity).apply {
-            setPadding(dp(16), 0, dp(16), 0)
-            setBackgroundColor(theme.rowBackground)
-            addView(
-                createRowLabel("导出格式："),
-                RelativeLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    addRule(RelativeLayout.ALIGN_PARENT_START)
-                    addRule(RelativeLayout.CENTER_VERTICAL)
-                },
-            )
-            formatText = TextView(activity).apply {
-                text = exportFormat.displayName
-                textSize = 16f
+            val inner = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(12), dp(8), dp(12), dp(10))
+            }
+
+            statusBanner = TextView(activity).apply {
+                textSize = 12f
                 typeface = Typeface.DEFAULT_BOLD
-                gravity = Gravity.CENTER
-                setTextColor(theme.titleRightText)
+                visibility = View.GONE
+                setPadding(dp(10), dp(6), dp(10), dp(6))
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
                 includeFontPadding = false
-                minWidth = dp(62)
-                setPadding(dp(10), 0, dp(10), 0)
+            }
+            inner.addView(
+                statusBanner,
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = dp(7)
+                },
+            )
+
+            // Row 1: 分段格式切换 (EPUB | TXT) + 紧凑目录胶囊
+            val row1 = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val formatSegment = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(3), dp(3), dp(3), dp(3))
+                background = strokeRoundRect(theme.mainBackground, theme.divider, dp(11).toFloat(), 1)
+            }
+            epubTabText = formatSegmentItem(ChapterBackupFormat.EPUB)
+            txtTabText = formatSegmentItem(ChapterBackupFormat.TXT)
+            formatSegment.addView(epubTabText, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(32)))
+            formatSegment.addView(txtTabText, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(32)).apply {
+                marginStart = dp(2)
+            })
+            row1.addView(formatSegment, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+
+            val dirPill = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(11), 0, dp(10), 0)
+                background = strokeRoundRect(theme.mainBackground, theme.divider, dp(11).toFloat(), 1)
                 isClickable = true
-                background = strokeRoundRect(Color.TRANSPARENT, theme.titleRightText, dp(14).toFloat(), 1)
-                setOnClickListener { showFormatDialog() }
+                setOnClickListener {
+                    ChapterBackupFeature.launchDirectoryPicker(activity)
+                    scheduleDirectoryRefresh()
+                }
             }
-            addView(
-                formatText,
-                RelativeLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    marginStart = dp(84)
-                    addRule(RelativeLayout.ALIGN_PARENT_START)
-                    addRule(RelativeLayout.CENTER_VERTICAL)
-                },
-            )
-            addView(
-                TextView(activity).apply {
-                    text = "导出命名"
-                    textSize = 14f
-                    gravity = Gravity.CENTER
-                    setTextColor(theme.buttonText)
-                    typeface = Typeface.DEFAULT_BOLD
-                    includeFontPadding = false
-                    isClickable = true
-                    background = exportButtonBackground(enabled = true)
-                    setOnClickListener { showNamingDialog() }
-                },
-                RelativeLayout.LayoutParams(dp(100), dp(30)).apply {
-                    marginEnd = dp(5)
-                    addRule(RelativeLayout.ALIGN_PARENT_END)
-                    addRule(RelativeLayout.CENTER_VERTICAL)
-                },
-            )
-        }
-    }
-
-    private fun showFormatDialog() {
-        if (formatOverlay != null || closing) {
-            return
-        }
-        val root = rootView as? FrameLayout ?: return
-        val overlay = FrameLayout(activity).apply {
-            alpha = 0f
-            setBackgroundColor(0x73000000)
-            isClickable = true
-            isFocusable = true
-            isFocusableInTouchMode = true
-            setOnClickListener { closeFormatOverlay() }
-        }
-        val panel = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            elevation = dp(10).toFloat()
-            background = roundRect(theme.rowBackground, dp(16).toFloat())
-            isClickable = true
-            setOnClickListener { }
-            addView(
-                LinearLayout(activity).apply {
-                    orientation = LinearLayout.VERTICAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    setPadding(dp(20), dp(10), dp(20), 0)
-                    addView(
-                        TextView(activity).apply {
-                            text = "选择导出格式"
-                            textSize = 18f
-                            typeface = Typeface.DEFAULT_BOLD
-                            gravity = Gravity.CENTER_VERTICAL
-                            setTextColor(theme.titleText)
-                            includeFontPadding = false
-                        },
-                        LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(30)),
-                    )
-                    addView(
-                        TextView(activity).apply {
-                            text = "可在导出前随时更改"
-                            textSize = 13f
-                            gravity = Gravity.CENTER_VERTICAL
-                            setTextColor(theme.secondaryText)
-                            includeFontPadding = false
-                        },
-                        LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(26)),
-                    )
-                },
-                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(70)),
-            )
-            addView(separator(theme.divider), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1))
-            addView(
-                LinearLayout(activity).also(::populateFormatChoices),
-                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
-            )
-        }
-        val panelWidth = (activity.resources.displayMetrics.widthPixels - dp(48)).coerceAtMost(dp(380))
-        overlay.addView(
-            panel,
-            FrameLayout.LayoutParams(panelWidth, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER),
-        )
-        root.addView(
-            overlay,
-            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
-        )
-        formatOverlay = overlay
-        overlay.requestFocus()
-        animateFormatOverlayStatusBar(visible = true)
-        overlay.animate().alpha(1f).setDuration(FORMAT_OVERLAY_ANIM_MS).start()
-    }
-
-    private fun populateFormatChoices(container: LinearLayout) {
-        container.removeAllViews()
-        container.orientation = LinearLayout.VERTICAL
-        ChapterBackupFormat.values().forEachIndexed { index, format ->
-            if (index > 0) {
-                container.addView(
-                    separator(theme.divider),
-                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1),
-                )
+            directoryText = TextView(activity).apply {
+                textSize = 12.5f
+                gravity = Gravity.CENTER_VERTICAL
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.MIDDLE
+                includeFontPadding = false
+                setTextColor(theme.secondaryText)
             }
-            container.addView(
-                createFormatChoiceRow(format).apply {
-                    isClickable = true
-                    setOnClickListener {
-                        if (exportFormat != format) {
-                            exportFormat = format
-                            updateFormatText()
-                            populateFormatChoices(container)
+            val changeDir = TextView(activity).apply {
+                text = "修改"
+                textSize = 12.5f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(theme.accentText)
+                includeFontPadding = false
+                setPadding(dp(8), dp(6), dp(2), dp(6))
+            }
+            dirPill.addView(directoryText, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
+            dirPill.addView(changeDir, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            row1.addView(
+                dirPill,
+                LinearLayout.LayoutParams(0, dp(38), 1f).apply { marginStart = dp(8) },
+            )
+            inner.addView(row1, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+
+            // Row 2: 内联文件名输入框 + 唯一高亮主按钮「导出 (N)」
+            val row2 = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val nameBox = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(12), 0, dp(10), 0)
+                background = strokeRoundRect(theme.mainBackground, theme.divider, dp(12).toFloat(), 1)
+            }
+            fileNameInput = EditText(activity).apply {
+                setSingleLine(true)
+                inputType = InputType.TYPE_CLASS_TEXT
+                filters = arrayOf(InputFilter.LengthFilter(96))
+                hint = "输入导出文件名"
+                textSize = 14f
+                setTextColor(theme.primaryText)
+                setHintTextColor(theme.tertiaryText)
+                background = null
+                includeFontPadding = false
+                addTextChangedListener(object : android.text.TextWatcher {
+                    override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                    override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+                    override fun afterTextChanged(s: android.text.Editable?) {
+                        if (!syncingFileName) {
+                            customBaseName = s?.toString()?.trim()?.takeIf { it.isNotEmpty() }
                         }
                     }
-                },
-                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(72)),
+                })
+            }
+            fileExtText = TextView(activity).apply {
+                text = ".${exportFormat.displayName.lowercase(Locale.US)}"
+                textSize = 12.5f
+                setTextColor(theme.tertiaryText)
+                includeFontPadding = false
+            }
+            nameBox.addView(fileNameInput, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
+            nameBox.addView(fileExtText, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                marginStart = dp(4)
+            })
+            row2.addView(nameBox, LinearLayout.LayoutParams(0, dp(42), 1f))
+
+            exportButton = TextView(activity).apply {
+                text = "导出"
+                textSize = 14.5f
+                typeface = Typeface.DEFAULT_BOLD
+                gravity = Gravity.CENTER
+                setTextColor(theme.buttonText)
+                includeFontPadding = false
+                setPadding(dp(18), 0, dp(18), 0)
+                minWidth = dp(96)
+                isEnabled = false
+                alpha = 0.5f
+                background = exportButtonBackground(enabled = false)
+                setOnClickListener {
+                    hideKeyboard()
+                    exportSelected()
+                }
+            }
+            row2.addView(
+                exportButton,
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(42)).apply { marginStart = dp(8) },
             )
+            inner.addView(
+                row2,
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = dp(8)
+                },
+            )
+
+            addView(inner, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            updateFormatText()
+            syncFileNameInput()
         }
     }
 
-    private fun createFormatChoiceRow(format: ChapterBackupFormat): View {
-        val selected = format == exportFormat
-        return LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(18), 0, dp(18), 0)
-            setBackgroundColor(if (selected) colorWithAlpha(theme.titleRightText, 0.10f) else Color.TRANSPARENT)
-            addView(
-                TextView(activity).apply {
-                    text = if (selected) "●" else "○"
-                    textSize = 22f
-                    gravity = Gravity.CENTER
-                    setTextColor(if (selected) theme.titleRightText else theme.tertiaryText)
-                    includeFontPadding = false
-                },
-                LinearLayout.LayoutParams(dp(42), ViewGroup.LayoutParams.MATCH_PARENT),
-            )
-            addView(
-                LinearLayout(activity).apply {
-                    orientation = LinearLayout.VERTICAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    addView(
-                        TextView(activity).apply {
-                            text = format.displayName
-                            textSize = 16f
-                            typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-                            setTextColor(if (selected) theme.titleRightText else theme.primaryText)
-                            includeFontPadding = false
-                        },
-                        LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(26)),
-                    )
-                    addView(
-                        TextView(activity).apply {
-                            text = when (format) {
-                                ChapterBackupFormat.EPUB -> "保留目录层级与作品信息，适合阅读器导入"
-                                ChapterBackupFormat.TXT -> "通用纯文本格式，便于查看和编辑"
-                            }
-                            textSize = 12f
-                            setTextColor(theme.secondaryText)
-                            includeFontPadding = false
-                            maxLines = 1
-                            ellipsize = TextUtils.TruncateAt.END
-                        },
-                        LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(24)),
-                    )
-                },
-                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f),
-            )
+    private fun formatSegmentItem(format: ChapterBackupFormat): TextView {
+        return TextView(activity).apply {
+            text = format.displayName
+            textSize = 11.5f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            includeFontPadding = false
+            setPadding(dp(10), 0, dp(10), 0)
+            isClickable = true
+            setOnClickListener {
+                if (exportFormat != format) {
+                    exportFormat = format
+                    updateFormatText()
+                }
+            }
+        }
+    }
+
+    private fun syncFileNameInput() {
+        if (!::fileNameInput.isInitialized) return
+        val target = customBaseName?.takeIf { it.isNotBlank() } ?: book?.defaultExportBaseName().orEmpty()
+        if (fileNameInput.text?.toString() == target) return
+        syncingFileName = true
+        try {
+            fileNameInput.setText(target)
+            fileNameInput.setSelection(target.length)
+        } finally {
+            syncingFileName = false
+        }
+    }
+
+    private fun hideKeyboard() {
+        if (::fileNameInput.isInitialized) {
+            fileNameInput.clearFocus()
+            (activity.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager)
+                ?.hideSoftInputFromWindow(fileNameInput.windowToken, 0)
+        }
+    }
+
+    private fun showStatusBanner(message: String, isError: Boolean) {
+        if (!::statusBanner.isInitialized) return
+        val tint = if (isError) 0xFFD94B43.toInt() else theme.accentText
+        statusBanner.text = message
+        statusBanner.setTextColor(tint)
+        statusBanner.background = roundRect(colorWithAlpha(tint, 0.12f), dp(9).toFloat())
+        statusBanner.visibility = View.VISIBLE
+    }
+
+    private fun hideStatusBanner() {
+        if (::statusBanner.isInitialized) {
+            statusBanner.visibility = View.GONE
         }
     }
 
     private fun closeFormatOverlay(): Boolean {
         val overlay = formatOverlay ?: return false
         formatOverlay = null
-        animateFormatOverlayStatusBar(visible = false)
-        overlay.animate().cancel()
-        overlay.animate()
-            .alpha(0f)
-            .setDuration(FORMAT_OVERLAY_ANIM_MS)
-            .withEndAction {
-                (overlay.parent as? ViewGroup)?.removeView(overlay)
-            }
-            .start()
+        (overlay.parent as? ViewGroup)?.removeView(overlay)
         return true
     }
 
-    private fun animateFormatOverlayStatusBar(visible: Boolean) {
-        val window = dialog?.window ?: return
-        val normalColor = theme.titleBackground
-        val overlayColor = darkenColor(normalColor, FORMAT_OVERLAY_DIM_FRACTION)
-        val targetColor = if (visible) overlayColor else normalColor
-        formatSystemBarAnimator?.cancel()
-        formatSystemBarAnimator = ValueAnimator.ofArgb(window.statusBarColor, targetColor).apply {
-            duration = FORMAT_OVERLAY_ANIM_MS
-            addUpdateListener { animator ->
-                val color = animator.animatedValue as Int
-                window.statusBarColor = color
-                applyStatusBarIconAppearance(window, color)
-            }
-            start()
-        }
-    }
-
     private fun updateFormatText() {
-        if (::formatText.isInitialized) {
-            formatText.text = exportFormat.displayName
-        }
-    }
-
-    private fun createDirectoryRow(): RelativeLayout {
-        return RelativeLayout(activity).apply {
-            setPadding(dp(16), 0, dp(16), 0)
-            setBackgroundColor(theme.rowBackground)
-            isClickable = true
-            setOnClickListener {
-                ChapterBackupFeature.launchDirectoryPicker(activity)
-                scheduleDirectoryRefresh()
-            }
-
-            addView(
-                createRowLabel("导出路径："),
-                RelativeLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    addRule(RelativeLayout.ALIGN_PARENT_START)
-                    addRule(RelativeLayout.CENTER_VERTICAL)
-                },
-            )
-            directoryText = TextView(activity).apply {
-                textSize = 12f
-                gravity = Gravity.CENTER_VERTICAL or Gravity.END
-                maxLines = 2
-                ellipsize = TextUtils.TruncateAt.END
-                includeFontPadding = false
-                setSingleLine(false)
-            }
-            addView(
-                directoryText,
-                RelativeLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT).apply {
-                    marginStart = dp(92)
-                    marginEnd = dp(18)
-                    addRule(RelativeLayout.ALIGN_PARENT_START)
-                    addRule(RelativeLayout.ALIGN_PARENT_END)
-                },
-            )
-            addView(
-                createChevron(),
-                RelativeLayout.LayoutParams(dp(18), ViewGroup.LayoutParams.MATCH_PARENT).apply {
-                    addRule(RelativeLayout.ALIGN_PARENT_END)
-                    addRule(RelativeLayout.CENTER_VERTICAL)
-                },
-            )
-        }
-    }
-
-    private fun createActionRow(): RelativeLayout {
-        return RelativeLayout(activity).apply {
-            setPadding(dp(16), 0, dp(16), 0)
-            setBackgroundColor(theme.rowBackground)
-
-            val buttonId = View.generateViewId()
-            exportButton = TextView(activity).apply {
-                id = buttonId
-                text = "开始导出"
-                textSize = 14f
-                gravity = Gravity.CENTER
-                setTextColor(theme.buttonText)
-                typeface = Typeface.DEFAULT_BOLD
-                includeFontPadding = false
-                isEnabled = false
-                alpha = 0.5f
-                background = exportButtonBackground(enabled = false)
-                setOnClickListener { exportSelected() }
-            }
-            addView(
-                exportButton,
-                RelativeLayout.LayoutParams(dp(100), dp(30)).apply {
-                    marginEnd = dp(5)
-                    addRule(RelativeLayout.ALIGN_PARENT_END)
-                    addRule(RelativeLayout.CENTER_VERTICAL)
-                },
-            )
-
-            val statBox = LinearLayout(activity).apply {
-                orientation = LinearLayout.VERTICAL
-                gravity = Gravity.CENTER_VERTICAL
-            }
-            summaryText = TextView(activity).apply {
-                text = "已选择：0 章"
-                textSize = 15f
-                setTextColor(theme.primaryText)
-                includeFontPadding = false
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
-            }
-            estimateText = TextView(activity).apply {
-                text = "预计大小：0 KB"
-                textSize = 13f
-                setTextColor(theme.secondaryText)
-                includeFontPadding = false
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
-            }
-            statBox.addView(summaryText, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(24)))
-            statBox.addView(estimateText, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(22)))
-            addView(
-                statBox,
-                RelativeLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT).apply {
-                    marginEnd = dp(12)
-                    addRule(RelativeLayout.ALIGN_PARENT_START)
-                    addRule(RelativeLayout.START_OF, buttonId)
-                    addRule(RelativeLayout.CENTER_VERTICAL)
-                },
-            )
-        }
-    }
-
-    private fun createRowLabel(text: String): TextView {
-        return TextView(activity).apply {
-            this.text = text
-            textSize = 16f
-            gravity = Gravity.CENTER_VERTICAL
-            setTextColor(theme.primaryText)
-            includeFontPadding = false
-        }
-    }
-
-    private fun createChevron(): TextView {
-        return TextView(activity).apply {
-            text = "›"
-            textSize = 24f
-            gravity = Gravity.CENTER
-            setTextColor(theme.tertiaryText)
-            includeFontPadding = false
-        }
-    }
-
-    private fun showNamingDialog() {
-        val currentBook = book ?: run {
-            Toast.makeText(activity, "目录尚未读取完成", Toast.LENGTH_SHORT).show()
-            return
-        }
-        val defaultName = currentBook.defaultExportBaseName()
-        val editText = EditText(activity).apply {
-            setSingleLine(true)
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
-            filters = arrayOf(InputFilter.LengthFilter(96))
-            setText(customBaseName?.takeIf { it.isNotBlank() } ?: defaultName)
-            setSelectAllOnFocus(true)
-            highlightColor = NAMING_SELECTION_COLOR
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                textCursorDrawable = cursorDrawable()
-            }
-            setTextColor(theme.primaryText)
-            setHintTextColor(theme.secondaryText)
-            hint = ""
-            textSize = 16f
-            background = null
-            includeFontPadding = false
-            setPadding(dp(14), 0, dp(42), 0)
-        }
-        val namingDialog = Dialog(activity).apply {
-            requestWindowFeature(Window.FEATURE_NO_TITLE)
-            setCanceledOnTouchOutside(true)
-        }
-        val panel = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            background = roundRect(theme.rowBackground, dp(16).toFloat())
-            addView(
-                TextView(activity).apply {
-                    text = "导出命名"
-                    textSize = 18f
-                    typeface = Typeface.DEFAULT_BOLD
-                    gravity = Gravity.CENTER
-                    setTextColor(theme.titleText)
-                    includeFontPadding = false
-                },
-                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(58)),
-            )
-            addView(
-                FrameLayout(activity).apply {
-                    setPadding(dp(20), 0, dp(20), dp(18))
-                    addView(
-                        FrameLayout(activity).apply {
-                            background = strokeRoundRect(Color.TRANSPARENT, theme.divider, dp(14).toFloat(), 1)
-                            addView(
-                                editText,
-                                FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48), Gravity.CENTER_VERTICAL),
-                            )
-                            addView(
-                                TextView(activity).apply {
-                                    text = "×"
-                                    textSize = 18f
-                                    gravity = Gravity.CENTER
-                                    setTextColor(Color.WHITE)
-                                    includeFontPadding = false
-                                    background = roundRect(theme.tertiaryText, dp(12).toFloat())
-                                    isClickable = true
-                                    setOnClickListener { editText.text?.clear() }
-                                },
-                                FrameLayout.LayoutParams(dp(24), dp(24), Gravity.END or Gravity.CENTER_VERTICAL).apply {
-                                    marginEnd = dp(12)
-                                },
-                            )
-                        },
-                        FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)),
-                    )
-                },
-                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
-            )
-            addView(separator(theme.divider), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1))
-            addView(
-                LinearLayout(activity).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    addView(
-                        TextView(activity).apply {
-                            text = "取消"
-                            textSize = 17f
-                            gravity = Gravity.CENTER
-                            setTextColor(theme.accentText)
-                            includeFontPadding = false
-                            isClickable = true
-                            setOnClickListener { namingDialog.dismiss() }
-                        },
-                        LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f),
-                    )
-                    addView(separator(theme.divider), LinearLayout.LayoutParams(1, ViewGroup.LayoutParams.MATCH_PARENT))
-                    addView(
-                        TextView(activity).apply {
-                            text = "确定"
-                            textSize = 17f
-                            gravity = Gravity.CENTER
-                            setTextColor(theme.accentText)
-                            typeface = Typeface.DEFAULT_BOLD
-                            includeFontPadding = false
-                            isClickable = true
-                            setOnClickListener {
-                                customBaseName = editText.text?.toString()?.trim()?.ifBlank { defaultName } ?: defaultName
-                                Toast.makeText(activity, "导出文件名已更新", Toast.LENGTH_SHORT).show()
-                                namingDialog.dismiss()
-                            }
-                        },
-                        LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f),
-                    )
-                },
-                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56)),
-            )
-        }
-        namingDialog.setContentView(
-            FrameLayout(activity).apply {
-                addView(
-                    panel,
-                    FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
-                )
-            },
-        )
-        namingDialog.setOnShowListener {
-            namingDialog.window?.apply {
-                setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-                setDimAmount(0.55f)
-                addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
-                setLayout((activity.resources.displayMetrics.widthPixels * 0.84f).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT)
-                applySystemBars(this)
-            }
-            editText.requestFocus()
-            editText.selectAll()
-            ModuleViewTaskRegistry.post(editText, 120L) {
-                (activity.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager)
-                    ?.showSoftInput(editText, InputMethodManager.SHOW_IMPLICIT)
+        if (!::epubTabText.isInitialized || !::txtTabText.isInitialized) return
+        fun style(view: TextView, selected: Boolean) {
+            view.setTextColor(if (selected) theme.accentText else theme.secondaryText)
+            view.background = if (selected) {
+                roundRect(colorWithAlpha(theme.accentText, 0.14f), dp(8).toFloat())
+            } else {
+                null
             }
         }
-        namingDialog.show()
-        namingDialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
+        style(epubTabText, exportFormat == ChapterBackupFormat.EPUB)
+        style(txtTabText, exportFormat == ChapterBackupFormat.TXT)
+        if (::fileExtText.isInitialized) {
+            fileExtText.text = ".${exportFormat.displayName.lowercase(Locale.US)}"
+        }
     }
 
     private fun exportSelected() {
@@ -883,17 +622,16 @@ internal class ChapterExportSelectionWindow(
                     ModuleFileLogger.i(TAG, "Selected chapter export started: format=${exportFormat.displayName}, selected=${selected.size}")
                     exportButton.isEnabled = false
                     exportButton.alpha = 0.5f
-                    summaryText.text = "准备导出..."
+                    showStatusBanner("正在准备导出 ${selected.size} 章…", isError = false)
                 }
 
                 override fun onDownloadStarted(chapterCount: Int) {
-                    summaryText.text = "正在下载：$chapterCount 章"
-                    estimateText.text = "下载完成后自动导出"
+                    showStatusBanner("正在下载 $chapterCount 章，完成后自动导出…", isError = false)
                 }
 
                 override fun onDownloadProgress(progress: Int) {
                     if (progress >= 0) {
-                        summaryText.text = "正在下载：$progress%"
+                        showStatusBanner("正在下载章节：$progress%", isError = false)
                     }
                 }
 
@@ -901,13 +639,15 @@ internal class ChapterExportSelectionWindow(
                     ModuleFileLogger.i(TAG, "Selected chapter export success: chapters=${result.chapterCount}, output=${result.outputLabel}")
                     Toast.makeText(activity, "已导出 ${result.chapterCount} 章", Toast.LENGTH_LONG).show()
                     updateFooter()
-                    estimateText.text = "已导出：${result.chapterCount} 章"
+                    showStatusBanner("已导出 ${result.chapterCount} 章 · ${result.outputLabel}", isError = false)
                 }
 
                 override fun onFailure(message: String) {
                     ModuleFileLogger.w(TAG, "Selected chapter export failed: $message")
-                    Toast.makeText(activity, message.ifBlank { "导出失败" }, Toast.LENGTH_LONG).show()
+                    val text = message.ifBlank { "导出失败" }
+                    Toast.makeText(activity, text, Toast.LENGTH_LONG).show()
                     updateFooter()
+                    showStatusBanner(text, isError = true)
                 }
             },
         )
@@ -999,25 +739,11 @@ internal class ChapterExportSelectionWindow(
     private fun updateFooter() {
         val available = availableChapters()
         val selectedCount = selectedIds.size
-        val selectedBytes = candidates
-            .asSequence()
-            .filter { it.chapterId in selectedIds }
-            .sumOf { it.estimatedBytes.coerceAtLeast(0L) }
-        val downloadCount = candidates.count { it.chapterId in selectedIds && it.needsDownload() }
-        summaryText.text = if (downloadCount > 0) {
-            "已选择：$selectedCount 章，待下载：$downloadCount 章"
-        } else {
-            "已选择：$selectedCount 章"
-        }
-        estimateText.text = if (downloadCount > 0) {
-            "已缓存约 ${formatBytes(selectedBytes, selectedCount - downloadCount)}"
-        } else {
-            "预计大小：${formatBytes(selectedBytes, selectedCount)}"
-        }
         val allSelected = available.isNotEmpty() && available.all { it.chapterId in selectedIds }
         selectAllText.text = if (allSelected) "取消全选" else "全选"
         selectAllText.isEnabled = available.isNotEmpty()
         selectAllText.alpha = if (available.isNotEmpty()) 1f else 0.45f
+        exportButton.text = if (selectedCount > 0) "导出 ($selectedCount)" else "导出"
         exportButton.isEnabled = selectedCount > 0
         exportButton.alpha = if (selectedCount > 0) 1f else 0.5f
         exportButton.background = exportButtonBackground(selectedCount > 0)
@@ -1242,23 +968,16 @@ internal class ChapterExportSelectionWindow(
             return listOf(Row.Empty)
         }
         val built = ArrayList<Row>()
-        candidates.groupBy { it.displayDivisionTitle() }.forEach { (divisionTitle, chapters) ->
-            built += Row.Division(divisionTitle, chapters.size)
+        built += Row.Summary
+        // 参考 QDHelper 采用「分卷卡片 → 章节」两层直达，取消 10 章一分导致的难点击与深层折叠
+        candidates.groupBy { it.displayDivisionTitle() }.forEach { (divisionTitle, allChapters) ->
+            val visibleChapters = if (onlyExportable) allChapters.filter { it.isExportable() } else allChapters
+            if (onlyExportable && visibleChapters.isEmpty()) return@forEach
+            built += Row.Division(divisionTitle, allChapters.size)
             if (divisionTitle !in expandedDivisions) {
                 return@forEach
             }
-            chapters.chunked(CHUNK_SIZE).forEachIndexed { index, chunk ->
-                val id = groupId(divisionTitle, index)
-                built += Row.Group(
-                    id = id,
-                    title = chunkTitle(chunk),
-                    count = chunk.size,
-                    chapterIds = chunk.map { it.chapterId },
-                )
-                if (id in expandedGroups) {
-                    chunk.forEach { built += Row.Chapter(it) }
-                }
-            }
+            visibleChapters.forEach { built += Row.Chapter(it) }
         }
         return built
     }
@@ -1268,11 +987,7 @@ internal class ChapterExportSelectionWindow(
         expandedGroups.clear()
         val divisions = candidates.groupBy { it.displayDivisionTitle() }
         if (divisions.size == 1) {
-            val (divisionTitle, chapters) = divisions.entries.first()
-            expandedDivisions += divisionTitle
-            chapters.chunked(CHUNK_SIZE).forEachIndexed { index, _ ->
-                expandedGroups += groupId(divisionTitle, index)
-            }
+            expandedDivisions += divisions.keys.first()
         }
     }
 
@@ -1304,170 +1019,313 @@ internal class ChapterExportSelectionWindow(
         override fun getCount(): Int = rows.size
         override fun getItem(position: Int): Any = rows[position]
         override fun getItemId(position: Int): Long = position.toLong()
-        override fun isEnabled(position: Int): Boolean = rows[position] !is Row.Division && rows[position] !is Row.Empty
+        override fun isEnabled(position: Int): Boolean =
+            rows[position] !is Row.Division && rows[position] !is Row.Empty && rows[position] !is Row.Summary
 
         override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
+            val next = rows.getOrNull(position + 1)
+            val endsCard = next == null || next is Row.Division || next is Row.Summary
             return when (val row = rows[position]) {
-                is Row.Division -> divisionView(row)
-                is Row.Group -> groupView(row)
-                is Row.Chapter -> chapterView(row.candidate)
+                Row.Summary -> summaryCardView()
+                is Row.Division -> divisionView(row, hasChildrenBelow = !endsCard)
+                is Row.Group -> groupView(row, isCardBottom = endsCard)
+                is Row.Chapter -> chapterView(row.candidate, isCardBottom = endsCard)
                 Row.Empty -> emptyView()
             }
         }
     }
 
-    private fun divisionView(row: Row.Division): View {
-        val selectable = candidates.filter { it.displayDivisionTitle() == row.title && it.isExportable() }
-        val selectedCount = selectable.count { it.chapterId in selectedIds }
-        val allSelected = selectable.isNotEmpty() && selectedCount == selectable.size
-        val partial = selectedCount > 0 && !allSelected
-        val expanded = row.title in expandedDivisions
-        return LinearLayout(activity).apply {
+    private fun summaryCardView(): View {
+        val available = availableChapters()
+        val cachedCount = candidates.count { it.cached }
+        val downloadCount = candidates.count { it.needsDownload() }
+        val lockedCount = candidates.size - available.size
+        val selectedCount = selectedIds.size
+        val selectedBytes = candidates.asSequence()
+            .filter { it.chapterId in selectedIds }
+            .sumOf { it.estimatedBytes.coerceAtLeast(0L) }
+
+        val card = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(theme.rowBackground)
-            addView(separator(theme.mainBackground), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(10)))
-            addView(separator(theme.divider), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1))
-            addView(
-                RelativeLayout(activity).apply {
-                    setBackgroundColor(theme.rowBackground)
-                    val selectZoneId = View.generateViewId()
-                    addView(
-                        LinearLayout(activity).apply {
-                            id = selectZoneId
-                            orientation = LinearLayout.HORIZONTAL
-                            gravity = Gravity.CENTER_VERTICAL or Gravity.END
-                            isClickable = true
-                            setOnClickListener { toggleDivision(row) }
-                            addView(
-                                TextView(activity).apply {
-                                    text = if (selectable.isEmpty()) "不可导出" else "${selectedCount}/${selectable.size}章"
-                                    textSize = 12f
-                                    typeface = Typeface.DEFAULT_BOLD
-                                    gravity = Gravity.CENTER_VERTICAL or Gravity.END
-                                    setTextColor(theme.accentText)
-                                    includeFontPadding = false
-                                },
-                                LinearLayout.LayoutParams(dp(58), ViewGroup.LayoutParams.MATCH_PARENT).apply {
-                                    marginEnd = dp(5)
-                                },
-                            )
-                            addView(checkView(allSelected, selectable.isNotEmpty(), partial), LinearLayout.LayoutParams(dp(32), ViewGroup.LayoutParams.MATCH_PARENT))
-                        },
-                        RelativeLayout.LayoutParams(dp(100), ViewGroup.LayoutParams.MATCH_PARENT).apply {
-                            marginEnd = dp(10)
-                            addRule(RelativeLayout.ALIGN_PARENT_END)
-                        },
-                    )
-                    addView(
-                        LinearLayout(activity).apply {
-                            orientation = LinearLayout.HORIZONTAL
-                            gravity = Gravity.CENTER_VERTICAL
-                            isClickable = true
-                            setOnClickListener { toggleDivisionExpanded(row) }
-                            addView(arrowView(expanded), LinearLayout.LayoutParams(dp(22), ViewGroup.LayoutParams.MATCH_PARENT).apply {
-                                marginStart = dp(16)
-                            })
-                            addView(
-                                TextView(activity).apply {
-                                    text = row.title
-                                    textSize = 15f
-                                    setTextColor(theme.sectionText)
-                                    maxLines = 1
-                                    ellipsize = TextUtils.TruncateAt.END
-                                    includeFontPadding = false
-                                    gravity = Gravity.CENTER_VERTICAL
-                                },
-                                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
-                                    marginStart = dp(12)
-                                    marginEnd = dp(10)
-                                },
-                            )
-                        },
-                        RelativeLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT).apply {
-                            addRule(RelativeLayout.ALIGN_PARENT_START)
-                            addRule(RelativeLayout.START_OF, selectZoneId)
-                        },
-                    )
-                },
-                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)),
-            )
-            addView(separator(theme.divider), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1))
-            layoutParams = AbsListView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(60))
-        }
-    }
-
-    private fun groupView(row: Row.Group): View {
-        val selectable = row.chapterIds.mapNotNull(candidateById::get).filter { it.isExportable() }
-        val selectedCount = selectable.count { it.chapterId in selectedIds }
-        val allSelected = selectable.isNotEmpty() && selectedCount == selectable.size
-        val partiallySelected = selectedCount > 0 && !allSelected
-        val expanded = row.id in expandedGroups
-        return LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(40), 0, dp(14), 0)
-            setBackgroundColor(theme.rowBackground)
-
+            setPadding(dp(14), dp(11), dp(14), dp(11))
+            background = strokeRoundRect(theme.rowBackground, theme.divider, dp(16).toFloat(), 1)
             addView(
                 LinearLayout(activity).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
-                    isClickable = true
-                    setOnClickListener { toggleGroupExpanded(row) }
-                    addView(arrowView(expanded), LinearLayout.LayoutParams(dp(22), ViewGroup.LayoutParams.MATCH_PARENT))
                     addView(
                         TextView(activity).apply {
-                            text = groupTitleText(row)
-                            textSize = 15f
-                            setTextColor(theme.primaryText)
-                            maxLines = 1
-                            ellipsize = TextUtils.TruncateAt.MIDDLE
+                            text = "可导出 ${available.size} 章"
+                            textSize = 14f
+                            typeface = Typeface.DEFAULT_BOLD
+                            setTextColor(theme.accentText)
                             includeFontPadding = false
-                            gravity = Gravity.CENTER_VERTICAL
                         },
-                        LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
-                            marginStart = dp(8)
-                            marginEnd = dp(10)
+                        LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+                    )
+                    addView(
+                        TextView(activity).apply {
+                            text = "已选 $selectedCount 章 · ${formatBytes(selectedBytes, selectedCount)}"
+                            textSize = 12f
+                            setTextColor(theme.secondaryText)
+                            includeFontPadding = false
                         },
+                        LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT),
                     )
                 },
-                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
-                    marginEnd = dp(10)
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
+            )
+            val chips = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                addView(summaryChip("已缓存 $cachedCount"))
+                addView(summaryChip("待下载 $downloadCount"))
+                if (lockedCount > 0) {
+                    addView(summaryChip("未解锁 $lockedCount"))
+                    addView(View(activity), LinearLayout.LayoutParams(0, 1, 1f))
+                    addView(
+                        TextView(activity).apply {
+                            text = if (onlyExportable) "仅看可导出 ✓" else "仅看可导出"
+                            textSize = 11.5f
+                            typeface = Typeface.DEFAULT_BOLD
+                            setTextColor(if (onlyExportable) theme.accentText else theme.secondaryText)
+                            includeFontPadding = false
+                            setPadding(dp(10), dp(4), dp(10), dp(4))
+                            background = strokeRoundRect(
+                                fill = if (onlyExportable) colorWithAlpha(theme.accentText, 0.14f) else theme.mainBackground,
+                                stroke = if (onlyExportable) colorWithAlpha(theme.accentText, 0.38f) else theme.divider,
+                                radius = dp(12).toFloat(),
+                                strokeDp = 1,
+                            )
+                            isClickable = true
+                            setOnClickListener {
+                                onlyExportable = !onlyExportable
+                                rebuildVisibleRows()
+                            }
+                        },
+                        LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT),
+                    )
+                }
+            }
+            addView(
+                chips,
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = dp(7)
                 },
             )
+        }
+        return FrameLayout(activity).apply {
+            setPadding(dp(12), dp(2), dp(12), dp(6))
+            addView(card, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            layoutParams = AbsListView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
+    }
+
+    private fun summaryChip(label: String): TextView = TextView(activity).apply {
+        text = label
+        textSize = 11f
+        setTextColor(theme.secondaryText)
+        includeFontPadding = false
+        setPadding(dp(9), dp(3), dp(9), dp(3))
+        background = roundRect(theme.mainBackground, dp(10).toFloat())
+        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            marginEnd = dp(6)
+        }
+    }
+
+    private fun cardBandBackground(topRound: Boolean, bottomRound: Boolean): GradientDrawable {
+        val r = dp(16).toFloat()
+        val tl = if (topRound) r else 0f
+        val tr = if (topRound) r else 0f
+        val br = if (bottomRound) r else 0f
+        val bl = if (bottomRound) r else 0f
+        return GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            setColor(theme.rowBackground)
+            cornerRadii = floatArrayOf(tl, tl, tr, tr, br, br, bl, bl)
+            if (topRound && bottomRound) {
+                setStroke(dp(1).coerceAtLeast(1), theme.divider)
+            }
+        }
+    }
+
+    private fun divisionView(row: Row.Division, hasChildrenBelow: Boolean): View {
+        val selectable = candidates.filter { it.displayDivisionTitle() == row.title && it.isExportable() }
+        val selectedCount = selectable.count { it.chapterId in selectedIds }
+        val allSelected = selectable.isNotEmpty() && selectedCount == selectable.size
+        val expanded = row.title in expandedDivisions
+
+        val card = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            background = cardBandBackground(topRound = true, bottomRound = !hasChildrenBelow)
             addView(
                 LinearLayout(activity).apply {
                     orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL or Gravity.END
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(14), dp(14), dp(14), dp(14))
                     isClickable = true
-                    setOnClickListener { toggleGroup(row) }
+                    setOnClickListener { toggleDivisionExpanded(row) }
                     addView(
                         TextView(activity).apply {
-                            text = if (selectable.isEmpty()) "不可导出" else "${selectedCount}/${selectable.size}章"
-                            textSize = 12f
-                            typeface = Typeface.DEFAULT_BOLD
-                            gravity = Gravity.CENTER_VERTICAL or Gravity.END
-                            setTextColor(if (selectedCount > 0) theme.accentText else theme.secondaryText)
+                            text = if (expanded) "▾" else "▸"
+                            textSize = 16f
+                            gravity = Gravity.CENTER
+                            setTextColor(theme.secondaryText)
                             includeFontPadding = false
                         },
-                        LinearLayout.LayoutParams(dp(58), ViewGroup.LayoutParams.MATCH_PARENT).apply {
-                            marginEnd = dp(5)
-                        },
+                        LinearLayout.LayoutParams(dp(22), ViewGroup.LayoutParams.WRAP_CONTENT),
                     )
-                    addView(checkView(allSelected, selectable.isNotEmpty(), partiallySelected), LinearLayout.LayoutParams(dp(32), ViewGroup.LayoutParams.MATCH_PARENT))
+                    addView(
+                        LinearLayout(activity).apply {
+                            orientation = LinearLayout.VERTICAL
+                            setPadding(dp(8), 0, dp(10), 0)
+                            addView(
+                                TextView(activity).apply {
+                                    text = row.title
+                                    textSize = 15.5f
+                                    typeface = Typeface.DEFAULT_BOLD
+                                    setTextColor(theme.primaryText)
+                                    maxLines = 2
+                                    ellipsize = TextUtils.TruncateAt.END
+                                    includeFontPadding = false
+                                },
+                                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
+                            )
+                            addView(
+                                TextView(activity).apply {
+                                    text = "${row.count} 章 · 可导出 ${selectable.size} · 已选 $selectedCount"
+                                    textSize = 12.5f
+                                    setTextColor(theme.secondaryText)
+                                    includeFontPadding = false
+                                    setPadding(0, dp(4), 0, 0)
+                                },
+                                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
+                            )
+                        },
+                        LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+                    )
+                    val pillColor = if (selectable.isEmpty()) theme.tertiaryText else theme.accentText
+                    addView(
+                        TextView(activity).apply {
+                            text = when {
+                                selectable.isEmpty() -> "不可选"
+                                allSelected -> "已全选 ✓"
+                                selectedCount > 0 -> "$selectedCount/${selectable.size}"
+                                else -> "选择本卷"
+                            }
+                            textSize = 12.5f
+                            typeface = Typeface.DEFAULT_BOLD
+                            setTextColor(pillColor)
+                            includeFontPadding = false
+                            setPadding(dp(12), dp(7), dp(12), dp(7))
+                            background = strokeRoundRect(
+                                fill = if (selectable.isEmpty()) theme.mainBackground else colorWithAlpha(pillColor, 0.11f),
+                                stroke = if (selectable.isEmpty()) theme.divider else colorWithAlpha(pillColor, 0.30f),
+                                radius = dp(16).toFloat(),
+                                strokeDp = 1,
+                            )
+                            isClickable = true
+                            setOnClickListener { toggleDivision(row) }
+                        },
+                        LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT),
+                    )
                 },
-                LinearLayout.LayoutParams(dp(95), ViewGroup.LayoutParams.MATCH_PARENT),
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
             )
-            layoutParams = AbsListView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(49))
+            if (hasChildrenBelow) {
+                addView(separator(theme.divider), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1).apply {
+                    marginStart = dp(12)
+                    marginEnd = dp(12)
+                })
+            }
+        }
+        return FrameLayout(activity).apply {
+            setPadding(dp(12), dp(4), dp(12), if (hasChildrenBelow) 0 else dp(4))
+            addView(card, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            layoutParams = AbsListView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
+    }
+
+    private fun groupView(row: Row.Group, isCardBottom: Boolean): View {
+        val selectable = row.chapterIds.mapNotNull(candidateById::get).filter { it.isExportable() }
+        val selectedCount = selectable.count { it.chapterId in selectedIds }
+        val expanded = row.id in expandedGroups
+        val card = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            background = cardBandBackground(topRound = false, bottomRound = isCardBottom)
+            addView(
+                LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(18), dp(8), dp(14), dp(8))
+                    setBackgroundColor(colorWithAlpha(theme.mainBackground, 0.55f))
+                    addView(
+                        LinearLayout(activity).apply {
+                            orientation = LinearLayout.HORIZONTAL
+                            gravity = Gravity.CENTER_VERTICAL
+                            isClickable = true
+                            setOnClickListener { toggleGroupExpanded(row) }
+                            addView(
+                                TextView(activity).apply {
+                                    text = if (expanded) "▾" else "▸"
+                                    textSize = 12.5f
+                                    setTextColor(theme.secondaryText)
+                                    includeFontPadding = false
+                                },
+                                LinearLayout.LayoutParams(dp(16), ViewGroup.LayoutParams.WRAP_CONTENT),
+                            )
+                            addView(
+                                TextView(activity).apply {
+                                    text = groupTitleText(row)
+                                    textSize = 12.5f
+                                    setTextColor(theme.secondaryText)
+                                    maxLines = 1
+                                    ellipsize = TextUtils.TruncateAt.MIDDLE
+                                    includeFontPadding = false
+                                },
+                                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                                    marginEnd = dp(8)
+                                },
+                            )
+                        },
+                        LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+                    )
+                    addView(
+                        TextView(activity).apply {
+                            text = if (selectable.isEmpty()) "不可选" else "$selectedCount/${selectable.size}"
+                            textSize = 11.5f
+                            typeface = Typeface.DEFAULT_BOLD
+                            setTextColor(if (selectedCount > 0) theme.accentText else theme.secondaryText)
+                            includeFontPadding = false
+                            setPadding(dp(8), dp(3), dp(4), dp(3))
+                            isClickable = true
+                            setOnClickListener { toggleGroup(row) }
+                        },
+                        LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT),
+                    )
+                },
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
+            )
+            if (!isCardBottom) {
+                addView(separator(theme.divider), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1).apply {
+                    marginStart = dp(14)
+                    marginEnd = dp(14)
+                })
+            }
+        }
+        return FrameLayout(activity).apply {
+            setPadding(dp(12), 0, dp(12), if (isCardBottom) dp(4) else 0)
+            addView(card, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            layoutParams = AbsListView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         }
     }
 
     private fun groupTitleText(row: Row.Group): CharSequence {
-        val suffix = "(共${row.count}章)"
+        val suffix = "（共 ${row.count} 章）"
         val text = row.title + suffix
         return SpannableString(text).apply {
             setSpan(
-                ForegroundColorSpan(theme.secondaryText),
+                ForegroundColorSpan(theme.tertiaryText),
                 row.title.length,
                 text.length,
                 Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
@@ -1475,56 +1333,81 @@ internal class ChapterExportSelectionWindow(
         }
     }
 
-    private fun chapterView(candidate: ChapterBackupCandidate): View {
+    private fun chapterView(candidate: ChapterBackupCandidate, isCardBottom: Boolean): View {
         val enabled = candidate.isExportable()
         val selected = candidate.chapterId in selectedIds
-        return LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(64), 0, dp(14), 0)
-            setBackgroundColor(theme.catalogBackground)
-            isClickable = true
-            setOnClickListener { toggle(candidate) }
-
+        val card = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            background = cardBandBackground(topRound = false, bottomRound = isCardBottom)
             addView(
-                TextView(activity).apply {
-                    text = candidate.title
-                    textSize = 13f
+                LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
-                    setTextColor(if (enabled) theme.primaryText else theme.tertiaryText)
-                    maxLines = 1
-                    ellipsize = TextUtils.TruncateAt.END
-                    includeFontPadding = false
-                },
-                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
-                    marginEnd = dp(10)
-                },
-            )
-            addView(
-                TextView(activity).apply {
-                    text = when {
-                        candidate.cached -> "已缓存"
-                        candidate.needsDownload() -> "待下载"
-                        else -> "不可导出"
-                    }
-                    textSize = 13f
-                    gravity = Gravity.CENTER_VERTICAL or Gravity.END
-                    typeface = Typeface.DEFAULT_BOLD
-                    setTextColor(
-                        when {
-                            !enabled -> theme.tertiaryText
-                            selected -> theme.accentText
-                            else -> theme.secondaryText
+                    setPadding(dp(14), dp(12), dp(14), dp(12))
+                    minimumHeight = dp(50)
+                    isClickable = true
+                    alpha = if (enabled) 1f else 0.52f
+                    setOnClickListener { toggle(candidate) }
+
+                    // 左侧圆形勾选框（对齐 QDHelper）
+                    addView(
+                        TextView(activity).apply {
+                            text = if (selected && enabled) "✓" else ""
+                            textSize = 12.5f
+                            typeface = Typeface.DEFAULT_BOLD
+                            gravity = Gravity.CENTER
+                            setTextColor(theme.buttonText)
+                            includeFontPadding = false
+                            background = when {
+                                !enabled -> strokeRoundRect(Color.TRANSPARENT, theme.divider, dp(11).toFloat(), 1)
+                                selected -> roundRect(theme.accentText, dp(11).toFloat())
+                                else -> strokeRoundRect(Color.TRANSPARENT, theme.tertiaryText, dp(11).toFloat(), 1)
+                            }
                         },
+                        LinearLayout.LayoutParams(dp(22), dp(22)).apply { marginEnd = dp(12) },
                     )
-                    includeFontPadding = false
+                    addView(
+                        TextView(activity).apply {
+                            text = candidate.title
+                            textSize = 14.5f
+                            setTextColor(if (enabled) theme.primaryText else theme.tertiaryText)
+                            maxLines = 2
+                            ellipsize = TextUtils.TruncateAt.END
+                            includeFontPadding = false
+                        },
+                        LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(10) },
+                    )
+                    val (badgeText, badgeFill, badgeFg) = when {
+                        candidate.cached -> Triple("已缓存", colorWithAlpha(theme.accentText, 0.12f), theme.accentText)
+                        candidate.needsDownload() -> Triple("待下载", theme.mainBackground, theme.secondaryText)
+                        else -> Triple("不可导出", theme.mainBackground, theme.tertiaryText)
+                    }
+                    addView(
+                        TextView(activity).apply {
+                            text = badgeText
+                            textSize = 11.5f
+                            typeface = Typeface.DEFAULT_BOLD
+                            setTextColor(badgeFg)
+                            includeFontPadding = false
+                            setPadding(dp(8), dp(4), dp(8), dp(4))
+                            background = roundRect(badgeFill, dp(7).toFloat())
+                        },
+                        LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT),
+                    )
                 },
-                LinearLayout.LayoutParams(dp(58), ViewGroup.LayoutParams.MATCH_PARENT).apply {
-                    marginEnd = dp(5)
-                },
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
             )
-            addView(checkView(selected, enabled), LinearLayout.LayoutParams(dp(32), ViewGroup.LayoutParams.MATCH_PARENT))
-            layoutParams = AbsListView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(49))
+            if (!isCardBottom) {
+                addView(separator(theme.divider), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1).apply {
+                    marginStart = dp(43)
+                    marginEnd = dp(14)
+                })
+            }
+        }
+        return FrameLayout(activity).apply {
+            setPadding(dp(12), 0, dp(12), if (isCardBottom) dp(4) else 0)
+            addView(card, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            layoutParams = AbsListView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         }
     }
 
@@ -1672,6 +1555,7 @@ internal class ChapterExportSelectionWindow(
     }
 
     private sealed class Row {
+        data object Summary : Row()
         data class Division(val title: String, val count: Int) : Row()
         data class Group(val id: String, val title: String, val count: Int, val chapterIds: List<String>) : Row()
         data class Chapter(val candidate: ChapterBackupCandidate) : Row()
