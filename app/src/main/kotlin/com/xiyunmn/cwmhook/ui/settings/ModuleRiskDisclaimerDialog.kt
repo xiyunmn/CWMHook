@@ -15,7 +15,7 @@ import android.widget.TextView
 import android.widget.Toast
 import com.xiyunmn.cwmhook.ui.common.PanelTheme
 import com.xiyunmn.cwmhook.ui.common.dp
-import com.xiyunmn.cwmhook.ui.common.edgeGlowBackground
+import com.xiyunmn.cwmhook.ui.common.settingsPressBackground
 import kotlin.math.min
 
 internal class ModuleRiskDisclaimerDialog(
@@ -119,7 +119,7 @@ internal class ModuleRiskDisclaimerDialog(
             textSize = 15f
             gravity = Gravity.CENTER
             setTextColor(color)
-            background = edgeGlowBackground(activity, theme.rowBackground, theme.accent)
+            background = settingsPressBackground(activity, theme.rowBackground, theme.accent)
             isClickable = true
             setOnClickListener { onClick() }
         }

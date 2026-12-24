@@ -12,22 +12,39 @@ import java.util.IdentityHashMap
 internal class GlassContentInsets(private val binding: GlassBarBinding) : AutoCloseable {
     private class Target(view: View) : AutoCloseable {
         private val ownership = GlassViewOwnership()
-        val padding = ownership.bottomPadding(view)
-        val clipping = (view as? ViewGroup)?.let { group ->
+        private val padding = ownership.bottomPadding(view)
+        private val clipping = (view as? ViewGroup)?.let { group ->
             ownership.own({ group.clipToPadding }, { group.clipToPadding = it })
         }
+
+        fun apply(extra: Int) {
+            if (extra == 0) {
+                clipping?.close()
+                padding.close()
+                return
+            }
+            padding.update { it + extra }
+            clipping?.set(false)
+        }
+
         override fun close() = ownership.close()
     }
 
     private class Branch(val view: ViewGroup) {
         private val visibility = view.visibility
-        private val children = (0 until view.childCount).map(view::getChildAt)
+        private val children = Array(view.childCount) { view.getChildAt(it) }
+        private val childVisibility = IntArray(children.size) { children[it].visibility }
         fun changed(): Boolean = view.visibility != visibility || view.childCount != children.size ||
-            children.indices.any { view.getChildAt(it) !== children[it] }
+            children.indices.any { view.getChildAt(it) !== children[it] || children[it].visibility != childVisibility[it] }
     }
 
     private val targets = IdentityHashMap<View, Target>()
     private val branches = mutableListOf<Branch>()
+    private val readerDrawer = if (binding.kind == GlassBarKind.CATALOG) {
+        generateSequence<View>(binding.parent) { it.parent as? View }.firstOrNull {
+            (it.parent as? View)?.hasType(CiweiMaoViewClasses.DRAWER_LAYOUT) == true
+        }
+    } else null
     private val location = IntArray(2)
     private var discovery: ArrayDeque<View>? = null
     private var found = linkedSetOf<View>()
@@ -36,17 +53,30 @@ internal class GlassContentInsets(private val binding: GlassBarBinding) : AutoCl
     private var barTop = 0
     private var viewportBottom = 0
     private var visible = false
-    private val continueDiscovery = Runnable { discoverChunk() }
+    private val continueDiscovery = Runnable {
+        discoverChunk()
+        if (!closed && discovery == null) applyInsets()
+    }
 
     fun update(barTop: Int, viewportBottom: Int, visible: Boolean) {
         if (closed) return
         this.barTop = barTop
         this.viewportBottom = viewportBottom
-        this.visible = visible
+        // DrawerLayout slides an INVISIBLE catalog back into view without necessarily laying it
+        // out again. Prepare the list tail while closed, unless the bar itself has been hidden.
+        val parked = readerDrawer?.visibility == View.INVISIBLE && binding.bar.visibility == View.VISIBLE
+        this.visible = (visible || parked) && binding.bar.height > 0
+        // Detail and both catalogs have a known scroll view, including while a drawer is hidden.
+        val explicit = binding.nativeScroll
+        if (explicit != null) {
+            if (explicit.isWithin(binding.source)) targets.getOrPut(explicit) { Target(explicit) }
+            applyInsets()
+            return
+        }
         if (discovery == null && (!discovered || branches.any { it.changed() })) {
             found = linkedSetOf()
             branches.clear()
-            discovery = ArrayDeque<View>().apply { add(binding.nativeScroll ?: binding.source) }
+            discovery = ArrayDeque<View>().apply { add(binding.source) }
             discoverChunk()
         }
         applyInsets()
@@ -59,19 +89,30 @@ internal class GlassContentInsets(private val binding: GlassBarBinding) : AutoCl
         while (queue.isNotEmpty() && visited++ < 96) {
             val view = queue.removeFirst()
             if (!view.isWithin(binding.source)) continue
-            val group = view as? ViewGroup
+            val group = view as? ViewGroup ?: continue
             if (view.visibility == View.GONE) {
-                group?.let { branches += Branch(it) }
+                branches += Branch(group)
                 continue
             }
-            if (view === binding.nativeScroll || isVerticalScroll(view)) {
+            if (view is ScrollView || view is AbsListView || view.hasType(CiweiMaoViewClasses.NESTED_SCROLL_VIEW)) {
                 found += view
                 continue
             }
-            if (view is HorizontalScrollView || view.hasType(CiweiMaoViewClasses.RECYCLER_VIEW)) continue
-            if (group != null) {
-                branches += Branch(group)
-                for (index in 0 until group.childCount) queue.add(group.getChildAt(index))
+            if (view is HorizontalScrollView) continue
+            if (view.hasType(CiweiMaoViewClasses.RECYCLER_VIEW)) {
+                // A newly attached page can receive its LayoutManager after the first layout.
+                // Watch that empty container until its children arrive, never traverse adapter cells.
+                val manager = runCatching { view.javaClass.getMethod("getLayoutManager").invoke(view) }.getOrNull()
+                if (manager == null) branches += Branch(group)
+                else if (runCatching { manager.javaClass.getMethod("canScrollVertically").invoke(manager) }.getOrNull() == true) {
+                    found += view
+                }
+                continue
+            }
+            branches += Branch(group)
+            for (index in 0 until group.childCount) {
+                val child = group.getChildAt(index)
+                if (child is ViewGroup) queue.add(child)
             }
         }
         if (queue.isNotEmpty()) {
@@ -82,29 +123,21 @@ internal class GlassContentInsets(private val binding: GlassBarBinding) : AutoCl
         found.forEach { view -> if (view !in targets) targets[view] = Target(view) }
         discovery = null
         discovered = true
-        applyInsets()
     }
 
     private fun applyInsets() {
-        targets.entries.toList().forEach { (view, target) ->
+        val iterator = targets.entries.iterator()
+        while (iterator.hasNext()) {
+            val (view, target) = iterator.next()
             if (!view.isWithin(binding.source)) {
-                targets.remove(view)?.close()
+                target.close()
+                iterator.remove()
             } else {
                 view.getLocationOnScreen(location)
-                val extra = GlassGeometry.occlusion(location[1] + view.height, viewportBottom, barTop, visible)
-                target.padding.update { it + extra }
-                target.clipping?.set(false)
+                val shown = visible && view.visibility != View.GONE && view.height > 0
+                target.apply(GlassGeometry.occlusion(location[1] + view.height, viewportBottom, barTop, shown))
             }
         }
-    }
-
-    private fun isVerticalScroll(view: View): Boolean {
-        if (view is ScrollView || view is AbsListView || view.hasType(CiweiMaoViewClasses.NESTED_SCROLL_VIEW)) return true
-        if (!view.hasType(CiweiMaoViewClasses.RECYCLER_VIEW)) return false
-        return runCatching {
-            val manager = view.javaClass.getMethod("getLayoutManager").invoke(view) ?: return@runCatching false
-            manager.javaClass.getMethod("canScrollVertically").invoke(manager) == true
-        }.getOrDefault(false)
     }
 
     private fun View.hasType(name: String): Boolean {
@@ -126,5 +159,4 @@ internal class GlassContentInsets(private val binding: GlassBarBinding) : AutoCl
         branches.clear()
         found.clear()
     }
-
 }

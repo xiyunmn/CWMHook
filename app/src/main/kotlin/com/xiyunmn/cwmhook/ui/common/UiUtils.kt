@@ -2,8 +2,10 @@ package com.xiyunmn.cwmhook.ui.common
 
 import android.content.Context
 import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
 import android.graphics.drawable.StateListDrawable
 import android.view.View
 
@@ -30,22 +32,21 @@ fun blendColor(foreground: Int, background: Int, amount: Float): Int {
     )
 }
 
-fun edgeGlowBackground(context: Context, normalColor: Int, accentColor: Int): Drawable {
-    val normal = GradientDrawable().apply {
-        setColor(normalColor)
+fun settingsPressBackground(context: Context, normalColor: Int, accentColor: Int): Drawable {
+    val radius = dp(context, 11).toFloat()
+    val tint = StateListDrawable().apply {
+        setEnterFadeDuration(65)
+        setExitFadeDuration(110)
+        addState(intArrayOf(android.R.attr.state_pressed), roundRect(blendColor(accentColor, normalColor, 0.10f), radius))
+        addState(intArrayOf(android.R.attr.state_focused), roundRect(blendColor(accentColor, normalColor, 0.16f), radius))
+        addState(intArrayOf(android.R.attr.state_selected), roundRect(blendColor(accentColor, normalColor, 0.08f), radius))
+        addState(intArrayOf(), ColorDrawable(Color.TRANSPARENT))
     }
-    val active = GradientDrawable().apply {
-        setColor(normalColor)
-        setStroke(
-            dp(context, 1).coerceAtLeast(1),
-            blendColor(accentColor, normalColor, 0.32f),
-        )
-    }
-    return StateListDrawable().apply {
-        addState(intArrayOf(android.R.attr.state_pressed), active)
-        addState(intArrayOf(android.R.attr.state_focused), active)
-        addState(intArrayOf(android.R.attr.state_selected), active)
-        addState(intArrayOf(), normal)
+    return LayerDrawable(arrayOf(ColorDrawable(normalColor), tint)).apply {
+        val horizontal = dp(context, 5)
+        val vertical = dp(context, 3)
+        setLayerInset(1, horizontal, vertical, horizontal, vertical)
+        setPadding(0, 0, 0, 0)
     }
 }
 

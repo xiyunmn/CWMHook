@@ -14,11 +14,13 @@ internal data class ShelfBook(
     val tags: Set<String>,
     val totalWordCount: Long = 0L,
     val lastReadChapter: String? = null,
+    val latestChapter: String? = null,
+    val updateLabel: String? = null,
 )
 
 /** 目录页也会直接传入 BookInfo。可选字段缺失不影响原有的章节导出。 */
 internal class ShelfBookMapper(private val type: Class<*>) {
-    private fun getter(name: String) = runCatching { type.getMethod(name) }.getOrNull()
+    private fun getter(name: String, owner: Class<*>? = type) = runCatching { owner?.getMethod(name) }.getOrNull()
     private fun Method?.string(info: Any): String? {
         val method = this ?: return null
         return runCatching { method.invoke(info) as? String }.getOrNull()
@@ -34,6 +36,17 @@ internal class ShelfBookMapper(private val type: Class<*>) {
     private val tag = getter("getTag")
     private val wordCount = getter("getTotal_word_count")
     private var tagName: Method? = null
+
+    // 371 BookShelfListAdapter1 uses the latest chapter's uptime, independently of reading progress.
+    private val lastChapter by lazy { getter("getLast_chapter_info") }
+    private val chapterTitle by lazy { getter("getChapter_title", lastChapter?.returnType) }
+    private val chapterUptime by lazy { getter("getUptime", lastChapter?.returnType) }
+    private val friendlyTime by lazy {
+        runCatching {
+            Class.forName("com.kuangxiangciweimao.novel.utils.TimeUtils", false, type.classLoader)
+                .getMethod("friendlyTime2", String::class.java)
+        }.getOrNull()
+    }
 
     fun requireSearchFields() {
         check(id != null && name != null && author != null) { "Missing BookInfo ID, title or author" }
@@ -52,6 +65,7 @@ internal class ShelfBookMapper(private val type: Class<*>) {
             emptySet()
         }
         val words = runCatching { (wordCount?.invoke(info) as? Number)?.toLong() ?: 0L }.getOrDefault(0L)
+        val latest = if (includeTags) runCatching { lastChapter?.invoke(info) }.getOrNull() else null
         return ShelfBook(
             bookId = bookId,
             title = name.string(info) ?: bookId,
@@ -62,7 +76,14 @@ internal class ShelfBookMapper(private val type: Class<*>) {
             tags = resolvedTags,
             totalWordCount = words,
             lastReadChapter = lastReadChapter?.trim()?.takeIf { it.isNotEmpty() },
+            latestChapter = latest?.let { chapterTitle.string(it)?.trim()?.takeIf(String::isNotEmpty) },
+            updateLabel = latest?.let { updateLabel(chapterUptime.string(it)) },
         )
+    }
+
+    private fun updateLabel(uptime: String?): String? {
+        val time = uptime?.trim()?.takeIf { it.isNotEmpty() && !it.startsWith("0000-00-00") } ?: return null
+        return runCatching { friendlyTime?.invoke(null, time) as? String }.getOrNull()?.trim()?.takeIf(String::isNotEmpty)
     }
 
     private fun readTags(info: Any): Set<String> {
@@ -92,6 +113,8 @@ internal class ShelfBooks(loader: ClassLoader) {
     private val lastReadTitle = runCatching { rowType.getMethod("getLast_read_chapter_title") }.getOrNull()
     private val mapper = ShelfBookMapper(info.returnType)
     private val byShelf by lazy { daoType.getMethod("queryByAll", String::class.java) }
+
+    fun dao(): Any = checkNotNull(factory.invoke(null)) { "Shelf book DAO unavailable" }
 
     fun requireSearchSupport() {
         check(List::class.java.isAssignableFrom(byShelf.returnType)) { "Unexpected queryByAll result type" }
@@ -131,8 +154,7 @@ internal class ShelfBooks(loader: ClassLoader) {
 
     // 371 的 queryByAll_all / queryByReadtime_all 会先 deleteSame，不能用于只读查询。
     fun inGroup(shelfId: String, fallbackTagsByBookId: Map<String, Set<String>> = emptyMap()): List<ShelfBook> {
-        val dao = checkNotNull(factory.invoke(null)) { "Shelf book DAO unavailable" }
-        val rows = byShelf.invoke(dao, shelfId) as? List<*> ?: error("queryByAll returned no list")
+        val rows = byShelf.invoke(dao(), shelfId) as? List<*> ?: error("queryByAll returned no list")
         val books = rows.mapNotNull { book(it, includeTags = true, fallbackTagsByBookId = fallbackTagsByBookId) }
         check(rows.isEmpty() || books.isNotEmpty()) { "No readable BookInfo in group" }
         return books

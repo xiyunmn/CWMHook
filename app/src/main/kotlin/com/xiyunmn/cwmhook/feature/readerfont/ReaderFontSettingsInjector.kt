@@ -192,7 +192,7 @@ internal class ReaderFontSettingsInjector(
         }
     }
 
-    fun startFontPicker(activity: Activity) {
+    fun startFontPicker(activity: Activity, onImported: (() -> Unit)? = null) {
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = "*/*"
@@ -212,7 +212,10 @@ internal class ReaderFontSettingsInjector(
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         ModuleFilePicker.launch(activity, ModuleFilePicker.Request.FONT, intent) { context, data ->
-            importer.importFonts(context, data, ::onFontImported)
+            importer.importFonts(context, data) { owner, first ->
+                onFontImported(owner, first)
+                onImported?.invoke()
+            }
         }
     }
 

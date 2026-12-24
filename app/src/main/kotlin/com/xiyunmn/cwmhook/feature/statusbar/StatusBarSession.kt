@@ -6,6 +6,7 @@ import android.view.View
 import android.view.ViewTreeObserver
 import android.widget.RadioGroup
 import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
+import com.xiyunmn.cwmhook.feature.bookdetail.BookDetailEnhanceFeature
 import com.xiyunmn.cwmhook.host.CiweiMaoClasses
 import com.xiyunmn.cwmhook.host.CiweiMaoIds
 
@@ -36,6 +37,7 @@ internal class StatusBarSession(
     private var readerTitle: View? = null
     private var readerTitleBackground: View? = null
     private val readerBackground = if (reader) StatusBarReaderBackground(activity, decor) else null
+    val hasReaderBackdrop: Boolean get() = renderer.readerBackdrop != null
     private var readerDrawer: StatusBarReaderDrawer? = null
     private var detailScrollOverride: Int? = null
     private var detailTitleView: View? = null
@@ -54,7 +56,10 @@ internal class StatusBarSession(
     private val layout = ViewTreeObserver.OnGlobalLayoutListener { layoutChanged = true }
     private val draw = ViewTreeObserver.OnPreDrawListener {
         runCatching { if (active && !closed && enabled()) {
-            if (reader && readerDrawer != null) return@runCatching
+            if (reader) {
+                renderer.refreshReaderIcons()
+                if (readerDrawer != null) return@runCatching
+            }
             if (!reader && tabGroup?.checkedRadioButtonId?.let { it != selectedTab } == true) {
                 refresh(calibrate = false)
                 return@runCatching
@@ -204,8 +209,7 @@ internal class StatusBarSession(
             detailImageVisible = true
             detailImageLightIcons = image.lightIcons
         } else {
-            val blurOn = com.xiyunmn.cwmhook.config.library.LibraryToolsConfigStore.readLocal(activity).bookDetailBlur
-            if (blurOn) return
+            if (BookDetailEnhanceFeature.topBarBackdropFor(activity) != null) return
             val color = detailTitleView?.let(StatusBarSceneResolver::solidColor)
             if (color != null && android.graphics.Color.alpha(color) == 255) {
                 renderer.render(StatusBarSurface.Solid(color))
@@ -215,6 +219,12 @@ internal class StatusBarSession(
         }
     }
 
+    fun setReaderBackground(backdrop: StatusBarReaderBackdrop?) {
+        if (closed || !reader || renderer.readerBackdrop === backdrop) return
+        renderer.setReaderBackground(backdrop)
+        readerDrawer?.let { renderer.render(StatusBarSurface.LiveReaderDrawer(it)) }
+    }
+
     fun showReader(title: View) {
         if (closed || !enabled()) return
         readerTitle = title
@@ -222,8 +232,12 @@ internal class StatusBarSession(
         if (title.visibility != View.VISIBLE) { hideReader(); return }
         val colorView = StatusBarSceneResolver.find(title, "title") ?: title
         readerTitleBackground = colorView
-        val color = StatusBarSceneResolver.solidColor(colorView) ?: return
-        renderer.render(StatusBarSurface.Solid(color, reader = true))
+        val color = StatusBarSceneResolver.solidColor(colorView)
+        if (color != null && (!hasReaderBackdrop || android.graphics.Color.alpha(color) > 0)) {
+            renderer.render(StatusBarSurface.Solid(color, reader = true, readerTitle = title))
+        } else if (hasReaderBackdrop) {
+            renderer.hideReader()
+        } else return
         fingerprint = fingerprint(title)
     }
 
@@ -233,7 +247,7 @@ internal class StatusBarSession(
         readerTitleBackground = null
         frames.close()
         if (readerDrawer != null) { renderer.readerDrawerChanged(); return }
-        renderer.hideReader(readerBackground?.color())
+        renderer.hideReader(renderer.readerBackdrop?.color ?: readerBackground?.color())
     }
 
     fun readerDrawerChanged(view: View, progress: Float, opening: Boolean = false, settled: Boolean = false) {
@@ -248,7 +262,7 @@ internal class StatusBarSession(
         if (readerDrawer?.view !== view) {
             if (progress <= 0f && !opening) return
             if (StatusBarSceneResolver.resourceName(view) != CiweiMaoIds.READER_CATALOG) return
-            val source = StatusBarReaderDrawer(view, decor, { readerBackground?.color() })
+            val source = StatusBarReaderDrawer(view, decor, { renderer.readerBackdrop?.color ?: readerBackground?.color() })
             readerDrawer = source
             renderer.render(StatusBarSurface.LiveReaderDrawer(source))
         } else {
@@ -268,7 +282,8 @@ internal class StatusBarSession(
     fun statusBounds(): Rect {
         val position = IntArray(2)
         decor.getLocationOnScreen(position)
-        return Rect(position[0], position[1], position[0] + decor.width, position[1] + StatusBarWindowController.statusBarHeight(decor))
+        val height = renderer.readerBackdrop?.gap?.takeIf { it > 0 } ?: StatusBarWindowController.statusBarHeight(decor)
+        return Rect(position[0], position[1], position[0] + decor.width, position[1] + height)
     }
 
     fun invalidatePending() { generation++; frames.close() }

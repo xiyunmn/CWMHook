@@ -40,7 +40,7 @@ internal object BookDetailHeroBlur {
         if (targetWidth <= 0 || targetHeight <= 0) return null
 
         val totalHeight = targetHeight + statusBarInset.coerceAtLeast(0)
-        // 降采样到宽 160px 左右做模糊，耗时 ~1ms 且视觉极度柔和无色带
+        // 在降采样后的位图上做模糊，限制临时像素数组的大小。
         val sampleWidth = min(targetWidth, 160).coerceAtLeast(48)
         val sampleHeight = ((sampleWidth.toFloat() * totalHeight) / targetWidth).roundToInt().coerceIn(48, 220)
 
@@ -66,9 +66,9 @@ internal object BookDetailHeroBlur {
 
         // 三遍分离式盒式模糊 ≈ 半径 ~30dp 的高质量高斯模糊
         val radius = (sampleWidth / 14).coerceIn(6, 14)
-        boxBlur3Passes(work, radius)
+        val pixels = boxBlur3Passes(work, radius)
 
-        val atmosphere = extractAtmosphereColor(work)
+        val atmosphere = extractAtmosphereColor(pixels)
         val gradient = LinearGradient(
             0f,
             0f,
@@ -88,11 +88,7 @@ internal object BookDetailHeroBlur {
         return EnhancedHeroDrawable(resources, work, atmosphere, statusBarInset.coerceAtLeast(0))
     }
 
-    private fun extractAtmosphereColor(bitmap: Bitmap): Int {
-        val w = bitmap.width
-        val h = bitmap.height
-        val pixels = IntArray(w * h)
-        bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+    private fun extractAtmosphereColor(pixels: IntArray): Int {
         var rSum = 0L
         var gSum = 0L
         var bSum = 0L
@@ -117,10 +113,9 @@ internal object BookDetailHeroBlur {
         return Color.HSVToColor(hsv)
     }
 
-    private fun boxBlur3Passes(bitmap: Bitmap, radius: Int) {
+    private fun boxBlur3Passes(bitmap: Bitmap, radius: Int): IntArray {
         val w = bitmap.width
         val h = bitmap.height
-        if (w <= 2 || h <= 2 || radius <= 0) return
         val src = IntArray(w * h)
         val tmp = IntArray(w * h)
         bitmap.getPixels(src, 0, w, 0, 0, w, h)
@@ -129,6 +124,7 @@ internal object BookDetailHeroBlur {
             boxBlurVertical(tmp, src, w, h, radius)
         }
         bitmap.setPixels(src, 0, w, 0, 0, w, h)
+        return src
     }
 
     private fun boxBlurHorizontal(src: IntArray, dst: IntArray, w: Int, h: Int, r: Int) {

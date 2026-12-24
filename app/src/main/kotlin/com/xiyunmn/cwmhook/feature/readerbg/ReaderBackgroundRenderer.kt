@@ -2,25 +2,36 @@ package com.xiyunmn.cwmhook.feature.readerbg
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.BitmapShader
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.Matrix
+import android.graphics.ColorFilter
+import android.graphics.PixelFormat
 import android.graphics.Paint
+import android.graphics.Point
 import android.graphics.Rect
-import android.graphics.Shader
+import android.graphics.RectF
+import android.graphics.drawable.Drawable
+import android.util.LruCache
+import android.os.Handler
+import android.os.Looper
+import android.view.View
+import android.widget.ImageView
 import com.xiyunmn.cwmhook.config.readerbg.ReaderBgPreset
-import com.xiyunmn.cwmhook.config.readerbg.ReaderBgScaleMode
 import com.xiyunmn.cwmhook.config.readerbg.ReaderBgType
 import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
+import com.xiyunmn.cwmhook.core.runtime.ModuleLifetime
 import java.io.File
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
  * 屏幕级单槽位背景位图缓存：
- * 支持等比填满 / 纸纹平铺 + 可选柔焦模糊（blurRadius 0..18）+ 遮罩透明度，
- * 同时服务翻页模式与连续滚动模式，退役立即回收。
+ * 支持等比裁剪 + 可选柔焦模糊（blurRadius 0..18）+ 遮罩透明度，
+ * 已发布的位图可能仍被页面和显示列表引用，替换时只释放缓存的强引用。
  */
 internal object ReaderBackgroundRenderer {
     private const val TAG = "CWMHook.ReaderBg"
@@ -29,23 +40,29 @@ internal object ReaderBackgroundRenderer {
         val path: String,
         val width: Int,
         val height: Int,
-        val scaleMode: ReaderBgScaleMode,
         val overlayColor: Int,
         val overlayAlpha: Int,
         val blurRadius: Int,
+        val zoom: Int,
+        val offsetX: Int,
+        val offsetY: Int,
+        val rotationDegrees: Int,
+        val mirrored: Boolean,
     )
+
+    private fun ReaderBgPreset.key(width: Int, height: Int): CacheKey? {
+        if (type != ReaderBgType.IMAGE || width <= 0 || height <= 0) return null
+        val path = imagePath?.takeIf { it.isNotBlank() } ?: return null
+        return CacheKey(path, width, height, overlayColor, overlayAlpha,
+            blurRadius.coerceIn(0, 18), zoom.coerceIn(100, 300), offsetX, offsetY, rotationDegrees, mirrored)
+    }
 
     private val lock = Any()
     private var cachedKey: CacheKey? = null
     private var cachedBitmap: Bitmap? = null
 
     fun resolveBitmap(preset: ReaderBgPreset, width: Int, height: Int): Bitmap? {
-        if (preset.type != ReaderBgType.IMAGE || width <= 0 || height <= 0) return null
-        val path = preset.imagePath?.takeIf { it.isNotBlank() } ?: return null
-        val key = CacheKey(
-            path, width, height, preset.scaleMode,
-            preset.overlayColor, preset.overlayAlpha, preset.blurRadius.coerceIn(0, 18),
-        )
+        val key = preset.key(width, height) ?: return null
         synchronized(lock) {
             val existing = cachedBitmap
             if (cachedKey == key && existing != null && !existing.isRecycled) {
@@ -54,7 +71,6 @@ internal object ReaderBackgroundRenderer {
         }
         val built = renderFresh(key) ?: return null
         synchronized(lock) {
-            cachedBitmap?.takeIf { !it.isRecycled && it !== built }?.recycle()
             cachedKey = key
             cachedBitmap = built
         }
@@ -72,124 +88,276 @@ internal object ReaderBackgroundRenderer {
         )
     }
 
-    fun decodeThumbnail(path: String?, maxSidePx: Int, blurRadius: Int = 0): Bitmap? {
-        if (path.isNullOrBlank()) return null
-        val file = File(path)
-        if (!file.isFile) return null
+    private val main = Handler(Looper.getMainLooper())
+    private val previews = ThreadPoolExecutor(
+        0, 1, 5, TimeUnit.SECONDS, LinkedBlockingQueue(),
+    ) { task -> Thread(task, "CWMHook-BackgroundPreview") }
+
+    // 只缓存小尺寸图。原图路径由导入器唯一生成，日夜、角度和裁剪参数各自参与成图缓存。
+    private class BitmapCache<K : Any>(mib: Int) : LruCache<K, Bitmap>(mib * 1024 * 1024) {
+        override fun sizeOf(key: K, value: Bitmap) = value.allocationByteCount
+    }
+    private val sources = BitmapCache<String>(8)
+    private val previewFrames = BitmapCache<CacheKey>(6)
+
+    private fun rememberSource(path: String, decoded: Bitmap): Bitmap {
+        sources.get(path)?.let { return it }
+        val ratio = min(1f, 896f / max(decoded.width, decoded.height))
+        val small = Bitmap.createScaledBitmap(
+            decoded, (decoded.width * ratio).roundToInt().coerceAtLeast(1),
+            (decoded.height * ratio).roundToInt().coerceAtLeast(1), true,
+        )
+        sources.put(path, small)
+        return small
+    }
+
+    fun warmPreview(path: String): Bitmap? {
+        sources.get(path)?.let { return it }
         return runCatching {
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(path, bounds)
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-            var sample = 1
-            while (max(bounds.outWidth, bounds.outHeight) / (sample * 2) >= maxSidePx) sample *= 2
-            val bmp = BitmapFactory.decodeFile(path, BitmapFactory.Options().apply {
-                inSampleSize = sample
-                inPreferredConfig = Bitmap.Config.ARGB_8888
-            }) ?: return null
-            if (blurRadius > 0) {
-                val mutable = bmp.copy(Bitmap.Config.ARGB_8888, true)
-                bmp.recycle()
-                boxBlur2Passes(mutable, (blurRadius / 2).coerceIn(1, 8))
-                mutable
-            } else bmp
+            val decoded = decode(path, 896) ?: return null
+            val source = rememberSource(path, decoded)
+            if (source !== decoded) decoded.recycle()
+            source
         }.getOrNull()
+    }
+
+    fun reusePreview(path: String, savedPath: String) {
+        sources.get(path)?.let { sources.put(savedPath, it) }
+    }
+
+    private fun previewTask(work: () -> Bitmap?, deliver: (Bitmap?) -> Unit) {
+        if (!ModuleLifetime.beginTask()) return
+        try {
+            previews.execute {
+                var posted = false
+                try {
+                    val image = runCatching(work).onFailure {
+                        ModuleFileLogger.w(TAG, "Cannot render background preview", it)
+                    }.getOrNull()
+                    posted = main.post {
+                        try {
+                            deliver(image)
+                        } finally {
+                            ModuleLifetime.finishTask()
+                        }
+                    }
+                } finally {
+                    if (!posted) ModuleLifetime.finishTask()
+                }
+            }
+        } catch (failure: RuntimeException) {
+            ModuleLifetime.finishTask()
+            ModuleFileLogger.w(TAG, "Cannot start background preview", failure)
+        }
+    }
+
+    fun loadSource(path: String, deliver: (Bitmap?) -> Unit) {
+        val source = sources.get(path)
+        if (source != null) deliver(source) else previewTask({ warmPreview(path) }, deliver)
+    }
+
+    fun bindPreview(view: ImageView, preset: ReaderBgPreset, windowSize: Point? = null) {
+        val binding = view.tag as? PreviewBinding ?: PreviewBinding(view).also {
+            view.tag = it
+            view.addOnLayoutChangeListener(it)
+            view.addOnAttachStateChangeListener(it)
+        }
+        binding.windowSize = windowSize
+        binding.bind(preset)
+    }
+
+    /** 手势、色调、缩放直接绘制缓存图。柔焦在后台完成，交付前保留上一帧。 */
+    private class PreviewDrawable(private val source: Bitmap, private val key: CacheKey) : Drawable() {
+        private val transform = ReaderImageTransform()
+        private val frame = RectF()
+
+        override fun getIntrinsicWidth() = key.width
+        override fun getIntrinsicHeight() = key.height
+
+        override fun draw(canvas: Canvas) {
+            if (bounds.isEmpty) return
+            frame.set(bounds)
+            val save = canvas.save()
+            canvas.clipRect(bounds)
+            transform.draw(canvas, source, frame, key.zoom, key.offsetX, key.offsetY,
+                key.rotationDegrees, key.mirrored)
+            drawOverlay(canvas, key)
+            canvas.restoreToCount(save)
+        }
+
+        override fun setAlpha(alpha: Int) = Unit
+        override fun setColorFilter(filter: ColorFilter?) = Unit
+        @Deprecated("Deprecated in Android") override fun getOpacity() = PixelFormat.TRANSLUCENT
+    }
+
+    private class PreviewBinding(private val view: ImageView) : View.OnLayoutChangeListener,
+        View.OnAttachStateChangeListener, Runnable {
+        var windowSize: Point? = null
+        private lateinit var preset: ReaderBgPreset
+        private var request: CacheKey? = null
+        private var displayed: CacheKey? = null
+        private var running = false
+
+        fun bind(value: ReaderBgPreset) {
+            preset = value
+            if (view.width == 0 || view.height == 0) return
+            val width = windowSize?.x ?: view.width
+            val height = windowSize?.y ?: view.height
+            val limit = if (windowSize == null && value.blurRadius > 0) 160f else 640f
+            val ratio = min(1f, limit / max(width, height))
+            val key = value.key((width * ratio).roundToInt(), (height * ratio).roundToInt())
+            request = key
+            view.removeCallbacks(this)
+            if (key == displayed) return
+            if (key == null) {
+                displayed = null
+                view.setImageDrawable(null)
+                return
+            }
+            previewFrames.get(key)?.let {
+                view.setImageBitmap(it)
+                displayed = key
+                return
+            }
+            // 当前阅读图包含最终柔焦和遮罩，切入编辑样张时可直接取用。
+            if (windowSize != null && key.blurRadius > 0) {
+                val frame = synchronized(lock) {
+                    val active = cachedKey
+                    if (active != null && active.copy(width = key.width, height = key.height) == key) cachedBitmap else null
+                }
+                if (frame != null) {
+                    view.setImageBitmap(frame)
+                    displayed = key
+                    return
+                }
+            }
+            val source = sources.get(key.path)
+            if (source != null && key.blurRadius > 0 && displayed == null) {
+                // 首帧也要带柔焦，直接展示原图再换成模糊图会造成一次明显的锐度跳变。
+                val scale = min(1f, 160f / max(key.width, key.height))
+                val first = key.copy(
+                    width = (key.width * scale).roundToInt().coerceAtLeast(1),
+                    height = (key.height * scale).roundToInt().coerceAtLeast(1),
+                )
+                val frame = previewFrames.get(first) ?: render(first, source).also { previewFrames.put(first, it) }
+                view.setImageBitmap(frame)
+                displayed = first
+                if (first == key) return
+            }
+            if (source != null && key.blurRadius == 0) {
+                if (windowSize == null) {
+                    // 小卡片只持有自身大小的图，避免列表把每张原始预览都留在内存中。
+                    val thumbnail = render(key, source)
+                    previewFrames.put(key, thumbnail)
+                    view.setImageBitmap(thumbnail)
+                } else view.setImageDrawable(PreviewDrawable(source, key))
+                displayed = key
+                return
+            }
+            if (view.isAttachedToWindow && !running) view.postOnAnimation(this)
+        }
+
+        override fun onLayoutChange(
+            v: View, left: Int, top: Int, right: Int, bottom: Int,
+            oldLeft: Int, oldTop: Int, oldRight: Int, oldBottom: Int,
+        ) = bind(preset)
+
+        override fun onViewAttachedToWindow(v: View) = bind(preset)
+        override fun onViewDetachedFromWindow(v: View) { view.removeCallbacks(this) }
+
+        override fun run() {
+            val key = request ?: return
+            if (running || !view.isAttachedToWindow || key == displayed) return
+            running = true
+            val direct = windowSize != null && key.blurRadius == 0
+            previewTask({
+                val raw = warmPreview(key.path) ?: return@previewTask null
+                if (direct) raw else previewFrames.get(key) ?: render(key, raw).also { previewFrames.put(key, it) }
+            }) { bitmap ->
+                running = false
+                if (!view.isAttachedToWindow) return@previewTask
+                if (key != request) {
+                    bind(preset)
+                } else if (bitmap != null) {
+                    if (direct) view.setImageDrawable(PreviewDrawable(bitmap, key))
+                    else view.setImageBitmap(bitmap)
+                    displayed = key
+                }
+            }
+        }
     }
 
     fun clear() {
         synchronized(lock) {
-            cachedBitmap?.takeIf { !it.isRecycled }?.recycle()
             cachedBitmap = null
             cachedKey = null
         }
     }
 
-    private fun renderFresh(key: CacheKey): Bitmap? {
-        val file = File(key.path)
-        if (!file.isFile) return null
-        return runCatching {
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(key.path, bounds)
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-            var sample = 1
-            val maxTarget = max(key.width, key.height)
-            while (max(bounds.outWidth, bounds.outHeight) / (sample * 2) >= maxTarget) sample *= 2
-            val decoded = BitmapFactory.decodeFile(key.path, BitmapFactory.Options().apply {
-                inSampleSize = sample
-                inPreferredConfig = Bitmap.Config.ARGB_8888
-            }) ?: return null
-
-            val out = Bitmap.createBitmap(key.width, key.height, Bitmap.Config.ARGB_8888)
-            val canvas = Canvas(out)
-            val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-            try {
-                if (key.blurRadius > 0) {
-                    // 降采样到 220px 宽做两遍分离盒式模糊再平滑放大，耗时 < 2ms 且无色带
-                    val sw = 220.coerceAtMost(key.width).coerceAtLeast(64)
-                    val sh = ((sw.toFloat() * key.height) / key.width).roundToInt().coerceIn(64, 420)
-                    val small = Bitmap.createBitmap(sw, sh, Bitmap.Config.ARGB_8888)
-                    val sc = Canvas(small)
-                    drawScaled(sc, decoded, sw, sh, key.scaleMode, paint)
-                    boxBlur2Passes(small, (key.blurRadius * sw / 220f).roundToInt().coerceIn(1, 14))
-                    canvas.drawBitmap(small, null, Rect(0, 0, key.width, key.height), paint)
-                    small.recycle()
-                } else {
-                    drawScaled(canvas, decoded, key.width, key.height, key.scaleMode, paint)
-                }
-            } finally {
-                decoded.recycle()
-            }
-
-            if (key.overlayAlpha > 0) {
-                canvas.drawColor(
-                    Color.argb(
-                        key.overlayAlpha.coerceIn(0, 240),
-                        Color.red(key.overlayColor),
-                        Color.green(key.overlayColor),
-                        Color.blue(key.overlayColor),
-                    ),
-                )
-            }
-            out
-        }.onFailure {
-            ModuleFileLogger.w(TAG, "Cannot render background bitmap ${key.path}", it)
-        }.getOrNull()
+    fun release() {
+        clear()
+        sources.evictAll()
+        previewFrames.evictAll()
     }
 
-    private fun drawScaled(
-        canvas: Canvas,
-        decoded: Bitmap,
-        dstW: Int,
-        dstH: Int,
-        scaleMode: ReaderBgScaleMode,
-        paint: Paint,
-    ) {
-        when (scaleMode) {
-            ReaderBgScaleMode.CROP -> {
-                val srcW = decoded.width.toFloat()
-                val srcH = decoded.height.toFloat()
-                val targetRatio = dstW.toFloat() / dstH.toFloat()
-                val srcRatio = srcW / srcH
-                val srcRect = if (srcRatio > targetRatio) {
-                    val cropW = (srcH * targetRatio).roundToInt().coerceIn(1, decoded.width)
-                    val left = ((decoded.width - cropW) / 2).coerceAtLeast(0)
-                    Rect(left, 0, left + cropW, decoded.height)
-                } else {
-                    val cropH = (srcW / targetRatio).roundToInt().coerceIn(1, decoded.height)
-                    val top = ((decoded.height - cropH) / 2).coerceAtLeast(0)
-                    Rect(0, top, decoded.width, top + cropH)
-                }
-                canvas.drawBitmap(decoded, srcRect, Rect(0, 0, dstW, dstH), paint)
+    private fun decode(path: String, maxTarget: Int): Bitmap? {
+        if (!File(path).isFile) return null
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(path, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        var sample = 1
+        while (max(bounds.outWidth, bounds.outHeight) / (sample * 2) >= maxTarget) sample *= 2
+        return BitmapFactory.decodeFile(path, BitmapFactory.Options().apply {
+            inSampleSize = sample
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        })
+    }
+
+    private fun renderFresh(key: CacheKey): Bitmap? = runCatching {
+        if (key.blurRadius > 0) sources.get(key.path)?.let { return render(key, it) }
+        val target = if (key.blurRadius > 0) 896 else max(key.width, key.height)
+        val decoded = decode(key.path, target) ?: return null
+        val source = rememberSource(key.path, decoded)
+        try {
+            render(key, decoded)
+        } finally {
+            if (source !== decoded) decoded.recycle()
+        }
+    }.onFailure {
+        ModuleFileLogger.w(TAG, "Cannot render reader background", it)
+    }.getOrNull()
+
+    private fun render(key: CacheKey, decoded: Bitmap): Bitmap {
+        val out = Bitmap.createBitmap(key.width, key.height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        val transform = ReaderImageTransform()
+        fun draw(target: Canvas) {
+            val frame = RectF(0f, 0f, target.width.toFloat(), target.height.toFloat())
+            transform.draw(target, decoded, frame, key.zoom, key.offsetX, key.offsetY,
+                key.rotationDegrees, key.mirrored)
+        }
+        if (key.blurRadius > 0) {
+            val scale = min(1f, 480f / max(key.width, key.height))
+            val sw = (key.width * scale).roundToInt().coerceAtLeast(1)
+            val sh = (key.height * scale).roundToInt().coerceAtLeast(1)
+            val small = Bitmap.createBitmap(sw, sh, Bitmap.Config.ARGB_8888)
+            try {
+                draw(Canvas(small))
+                boxBlur2Passes(small, (key.blurRadius * max(sw, sh) / 480f).roundToInt().coerceAtLeast(1))
+                canvas.drawBitmap(small, null, Rect(0, 0, key.width, key.height), Paint(Paint.FILTER_BITMAP_FLAG))
+            } finally {
+                small.recycle()
             }
-            ReaderBgScaleMode.TILE -> {
-                val shader = BitmapShader(decoded, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
-                val m = Matrix()
-                val scale = (dstW.toFloat() / (decoded.width * 2f)).coerceIn(0.35f, 1.5f)
-                m.setScale(scale, scale)
-                shader.setLocalMatrix(m)
-                paint.shader = shader
-                canvas.drawRect(0f, 0f, dstW.toFloat(), dstH.toFloat(), paint)
-                paint.shader = null
-            }
+        } else {
+            draw(canvas)
+        }
+        drawOverlay(canvas, key)
+        return out
+    }
+
+    private fun drawOverlay(canvas: Canvas, key: CacheKey) {
+        if (key.overlayAlpha > 0) {
+            canvas.drawColor((key.overlayColor and 0xFFFFFF) or (key.overlayAlpha.coerceIn(0, 225) shl 24))
         }
     }
 

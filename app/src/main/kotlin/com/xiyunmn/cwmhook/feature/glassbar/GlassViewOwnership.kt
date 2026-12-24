@@ -12,6 +12,25 @@ internal class GlassViewOwnership : AutoCloseable {
 
     fun background(view: View) = own({ view.background }, { view.background = it })
     fun alpha(view: View) = own({ view.alpha }, { view.alpha = it })
+    fun height(view: View) = own(
+        { view.layoutParams.height },
+        { value -> view.layoutParams = view.layoutParams.apply { height = value } },
+    )
+
+    fun width(view: View) = own(
+        { view.layoutParams.width },
+        { value -> view.layoutParams = view.layoutParams.apply { width = value } },
+    )
+
+    fun topMargin(view: View) = own(
+        { (view.layoutParams as ViewGroup.MarginLayoutParams).topMargin },
+        { value ->
+            val params = view.layoutParams as ViewGroup.MarginLayoutParams
+            params.topMargin = value
+            view.layoutParams = params
+        },
+    )
+
     fun bottomMargin(view: View): OwnedProperty<Int> = own(
         { (view.layoutParams as ViewGroup.MarginLayoutParams).bottomMargin },
         { value ->
@@ -47,11 +66,16 @@ internal class GlassViewOwnership : AutoCloseable {
         return side(true) to side(false)
     }
 
-    fun bottomPadding(view: View) = own(
-        { view.paddingBottom },
+    fun topPadding(view: View) = verticalPadding(view, top = true)
+    fun bottomPadding(view: View) = verticalPadding(view, top = false)
+
+    private fun verticalPadding(view: View, top: Boolean) = own(
+        { if (top) view.paddingTop else view.paddingBottom },
         { value ->
-            if (view.isPaddingRelative) view.setPaddingRelative(view.paddingStart, view.paddingTop, view.paddingEnd, value)
-            else view.setPadding(view.paddingLeft, view.paddingTop, view.paddingRight, value)
+            val paddingTop = if (top) value else view.paddingTop
+            val paddingBottom = if (top) view.paddingBottom else value
+            if (view.isPaddingRelative) view.setPaddingRelative(view.paddingStart, paddingTop, view.paddingEnd, paddingBottom)
+            else view.setPadding(view.paddingLeft, paddingTop, view.paddingRight, paddingBottom)
         },
     )
 

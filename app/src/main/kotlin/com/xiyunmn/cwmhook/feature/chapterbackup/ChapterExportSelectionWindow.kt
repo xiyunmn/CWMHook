@@ -23,9 +23,9 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.Window
-import android.view.WindowInsetsController
-import android.view.WindowManager
+import android.view.WindowInsets
 import android.view.animation.DecelerateInterpolator
+import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.AbsListView
 import android.widget.BaseAdapter
@@ -41,8 +41,9 @@ import com.xiyunmn.cwmhook.config.chapterbackup.ChapterBackupConfigStore
 import com.xiyunmn.cwmhook.core.hostui.HostSkinPalette
 import com.xiyunmn.cwmhook.core.hostui.HostSkinResolver
 import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
-import com.xiyunmn.cwmhook.core.runtime.ModuleViewTaskRegistry
+import com.xiyunmn.cwmhook.core.runtime.ModuleSystemBarFrame
 import com.xiyunmn.cwmhook.core.runtime.ModuleSystemBarWindows
+import com.xiyunmn.cwmhook.core.runtime.ModuleViewTaskRegistry
 import com.xiyunmn.cwmhook.host.CiweiMaoClasses
 import java.util.Locale
 
@@ -112,14 +113,15 @@ internal class ChapterExportSelectionWindow(
         }
     }
 
-    private fun createRoot(): View {
-        val root = FrameLayout(activity).apply {
-            setBackgroundColor(Color.TRANSPARENT)
+    private fun createRoot(): ModuleSystemBarFrame {
+        val root = ModuleSystemBarFrame(activity).apply {
             isClickable = true
-            isFocusable = true
+            isFocusableInTouchMode = true
         }
         val content = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
+            // Keep the filename and export action above the IME even on short landscape windows.
+            gravity = Gravity.BOTTOM
             setBackgroundColor(theme.mainBackground)
             isClickable = true
             isFocusable = true
@@ -146,7 +148,7 @@ internal class ChapterExportSelectionWindow(
         return root
     }
 
-    private fun createDialog(root: View): Dialog {
+    private fun createDialog(root: ModuleSystemBarFrame): Dialog {
         return Dialog(activity, android.R.style.Theme_Material_Light_NoActionBar).apply {
             ModuleSystemBarWindows.mark(window)
             requestWindowFeature(Window.FEATURE_NO_TITLE)
@@ -155,35 +157,35 @@ internal class ChapterExportSelectionWindow(
             setCanceledOnTouchOutside(false)
             setOnKeyListener { _, keyCode, event ->
                 if (keyCode == KeyEvent.KEYCODE_BACK) {
-                    if (event.action == KeyEvent.ACTION_UP) {
-                        if (!closeFormatOverlay()) {
-                            this@ChapterExportSelectionWindow.dismiss()
-                        }
-                    }
+                    if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) handleBack()
                     true
                 } else {
                     false
                 }
             }
             setOnDismissListener { handleDialogDismissed() }
-            window?.apply { configureWindow(this) }
+            window?.let { configureWindow(it, root) }
             show()
-            window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         }
     }
 
-    private fun configureWindow(window: Window) {
+    private fun handleBack() {
+        if (fileNameInput.hasFocus()) {
+            hideKeyboard()
+        } else if (!closeFormatOverlay()) {
+            dismiss()
+        }
+    }
+
+    private fun configureWindow(window: Window, root: ModuleSystemBarFrame) {
         window.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-        window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
         window.attributes = window.attributes.apply {
             packageName = MODULE_PACKAGE
             windowAnimations = com.xiyunmn.cwmhook.R.style.CwmChapterPageWindowAnimation
         }
-        window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         window.decorView.setBackgroundColor(Color.TRANSPARENT)
         window.decorView.isClickable = true
-        applySystemBars(window)
+        root.configure(window, titleColor = theme.mainBackground, footerColor = theme.rowBackground)
     }
 
     private fun handleDialogDismissed() {
@@ -310,7 +312,7 @@ internal class ChapterExportSelectionWindow(
                 }
                 contentDescription = "返回"
                 isClickable = true
-                setOnClickListener { dismiss() }
+                setOnClickListener { handleBack() }
             }
             addView(
                 back,
@@ -377,8 +379,16 @@ internal class ChapterExportSelectionWindow(
 
             val inner = LinearLayout(activity).apply {
                 orientation = LinearLayout.VERTICAL
+                gravity = Gravity.BOTTOM
                 setPadding(dp(12), dp(8), dp(12), dp(10))
             }
+            val options = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+            inner.addView(
+                options,
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = dp(8)
+                },
+            )
 
             statusBanner = TextView(activity).apply {
                 textSize = 12f
@@ -389,7 +399,7 @@ internal class ChapterExportSelectionWindow(
                 ellipsize = TextUtils.TruncateAt.END
                 includeFontPadding = false
             }
-            inner.addView(
+            options.addView(
                 statusBanner,
                 LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                     bottomMargin = dp(7)
@@ -448,22 +458,24 @@ internal class ChapterExportSelectionWindow(
                 dirPill,
                 LinearLayout.LayoutParams(0, dp(38), 1f).apply { marginStart = dp(8) },
             )
-            inner.addView(row1, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            options.addView(row1, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
             // Row 2: 内联文件名输入框 + 唯一高亮主按钮「导出 (N)」
             val row2 = LinearLayout(activity).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
             }
+            val nameBackground = strokeRoundRect(theme.mainBackground, theme.divider, dp(12).toFloat(), 1)
             val nameBox = LinearLayout(activity).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 setPadding(dp(12), 0, dp(10), 0)
-                background = strokeRoundRect(theme.mainBackground, theme.divider, dp(12).toFloat(), 1)
+                background = nameBackground
             }
             fileNameInput = EditText(activity).apply {
                 setSingleLine(true)
                 inputType = InputType.TYPE_CLASS_TEXT
+                imeOptions = EditorInfo.IME_ACTION_DONE or EditorInfo.IME_FLAG_NO_EXTRACT_UI
                 filters = arrayOf(InputFilter.LengthFilter(96))
                 hint = "输入导出文件名"
                 textSize = 14f
@@ -471,6 +483,20 @@ internal class ChapterExportSelectionWindow(
                 setHintTextColor(theme.tertiaryText)
                 background = null
                 includeFontPadding = false
+                isCursorVisible = false
+                highlightColor = colorWithAlpha(theme.accentText, 0.25f)
+                if (Build.VERSION.SDK_INT >= 29) textCursorDrawable = cursorDrawable()
+                setOnFocusChangeListener { _, focused ->
+                    isCursorVisible = focused
+                    val stroke = if (focused) theme.accentText else theme.divider
+                    nameBackground.setStroke(dp(1), stroke)
+                }
+                setOnEditorActionListener { _, action, event ->
+                    val enter = event?.keyCode == KeyEvent.KEYCODE_ENTER || event?.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER
+                    if (action != EditorInfo.IME_ACTION_DONE && !enter) return@setOnEditorActionListener false
+                    if (event == null || (event.action == KeyEvent.ACTION_UP && !event.isCanceled)) hideKeyboard()
+                    true
+                }
                 addTextChangedListener(object : android.text.TextWatcher {
                     override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
                     override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
@@ -514,12 +540,22 @@ internal class ChapterExportSelectionWindow(
                 exportButton,
                 LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(42)).apply { marginStart = dp(8) },
             )
-            inner.addView(
-                row2,
-                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    topMargin = dp(8)
-                },
-            )
+            inner.addView(row2, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+
+            // 只在键盘从可见变为隐藏时结束编辑，避免首次分发 Insets 抢走刚点入的焦点。
+            setOnApplyWindowInsetsListener { _, insets ->
+                val imeVisible = if (Build.VERSION.SDK_INT >= 30) {
+                    insets.isVisible(WindowInsets.Type.ime())
+                } else {
+                    @Suppress("DEPRECATION")
+                    insets.systemWindowInsetBottom > insets.stableInsetBottom
+                }
+                if (!imeVisible && options.visibility == View.GONE && fileNameInput.hasFocus()) {
+                    rootView?.requestFocus()
+                }
+                options.visibility = if (imeVisible) View.GONE else View.VISIBLE
+                insets
+            }
 
             addView(inner, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             updateFormatText()
@@ -552,18 +588,16 @@ internal class ChapterExportSelectionWindow(
         syncingFileName = true
         try {
             fileNameInput.setText(target)
-            fileNameInput.setSelection(target.length)
+            fileNameInput.setSelection(fileNameInput.length())
         } finally {
             syncingFileName = false
         }
     }
 
     private fun hideKeyboard() {
-        if (::fileNameInput.isInitialized) {
-            fileNameInput.clearFocus()
-            (activity.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager)
-                ?.hideSoftInputFromWindow(fileNameInput.windowToken, 0)
-        }
+        if (!fileNameInput.hasFocus()) return
+        activity.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(fileNameInput.windowToken, 0)
+        rootView?.requestFocus()
     }
 
     private fun showStatusBanner(message: String, isError: Boolean) {
@@ -912,12 +946,10 @@ internal class ChapterExportSelectionWindow(
         formatSystemBarAnimator = null
         val first = if (::listView.isInitialized) listView.firstVisiblePosition else 0
         theme = HostPageTheme.from(activity)
-        currentDialog.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-        currentDialog.window?.decorView?.setBackgroundColor(Color.TRANSPARENT)
         val root = createRoot()
         rootView = root
         currentDialog.setContentView(root)
-        currentDialog.window?.apply { configureWindow(this) }
+        currentDialog.window?.let { configureWindow(it, root) }
         if (book != null || candidates.isNotEmpty()) {
             rows = buildRows(candidates)
             listView.adapter = RowAdapter()
@@ -930,37 +962,6 @@ internal class ChapterExportSelectionWindow(
             listView.adapter = LoadingAdapter()
         }
         ModuleFileLogger.i(TAG, "Chapter export selector theme refreshed: reason=$reason skin=${theme.skinKey}")
-    }
-
-    @Suppress("DEPRECATION")
-    private fun applySystemBars(window: Window) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-            window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
-            window.clearFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS)
-            window.statusBarColor = theme.titleBackground
-            window.navigationBarColor = theme.rowBackground
-        }
-        applyStatusBarIconAppearance(window, theme.titleBackground)
-    }
-
-    private fun applyStatusBarIconAppearance(window: Window, statusBarColor: Int) {
-        val lightStatusBar = isLightColor(statusBarColor)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            val decor = window.decorView
-            val lightStatusFlag = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
-            decor.systemUiVisibility = if (lightStatusBar) {
-                decor.systemUiVisibility or lightStatusFlag
-            } else {
-                decor.systemUiVisibility and lightStatusFlag.inv()
-            }
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val appearance = if (lightStatusBar) WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS else 0
-            window.insetsController?.setSystemBarsAppearance(
-                appearance,
-                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS,
-            )
-        }
     }
 
     private fun buildRows(candidates: List<ChapterBackupCandidate>): List<Row> {
@@ -1526,7 +1527,7 @@ internal class ChapterExportSelectionWindow(
     }
 
     private fun cursorDrawable(): GradientDrawable {
-        return roundRect(NAMING_CURSOR_COLOR, dp(1).toFloat()).apply {
+        return roundRect(theme.accentText, dp(1).toFloat()).apply {
             setSize(dp(2), dp(28))
         }
     }
@@ -1607,7 +1608,6 @@ internal class ChapterExportSelectionWindow(
         val mainBackground: Int,
         val rowBackground: Int,
         val catalogBackground: Int,
-        val titleBackground: Int,
         val titleText: Int,
         val titleRightText: Int,
         val primaryText: Int,
@@ -1631,7 +1631,6 @@ internal class ChapterExportSelectionWindow(
                     mainBackground = host.mainBackground,
                     rowBackground = host.rowBackground,
                     catalogBackground = host.catalogBackground,
-                    titleBackground = host.titleBackground,
                     titleText = host.titleText,
                     titleRightText = host.titleRightText,
                     primaryText = host.primaryText,
@@ -1664,8 +1663,6 @@ internal class ChapterExportSelectionWindow(
         private const val FORMAT_OVERLAY_DIM_FRACTION = 0.45f
         private const val EXPAND_COLLAPSE_ANIM_MS = 120L
         private const val RESTORE_TTL_MS = 60_000L
-        private const val NAMING_SELECTION_COLOR = 0x6633B5E5
-        private const val NAMING_CURSOR_COLOR = 0xFF33B5E5.toInt()
         private val activeWindows = LinkedHashSet<ChapterExportSelectionWindow>()
         private var pendingRestore: RestoreState? = null
 
@@ -1785,11 +1782,4 @@ internal class ChapterExportSelectionWindow(
             return this == CiweiMaoClasses.CATALOG_ACTIVITY || this == CiweiMaoClasses.CATALOG_ACTIVITY_LANDSCAPE
         }
     }
-}
-
-private fun isLightColor(color: Int): Boolean {
-    val red = Color.red(color) / 255.0
-    val green = Color.green(color) / 255.0
-    val blue = Color.blue(color) / 255.0
-    return 0.299 * red + 0.587 * green + 0.114 * blue > 0.62
 }

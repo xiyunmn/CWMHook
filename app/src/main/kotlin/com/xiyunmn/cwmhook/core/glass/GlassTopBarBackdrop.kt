@@ -26,18 +26,23 @@ import kotlin.math.roundToInt
 class GlassTopBarBackdrop(
     context: android.content.Context,
     private val scrollView: View,
-    private val onFailure: (Throwable) -> Unit,
+    onFailure: (Throwable) -> Unit,
 ) : View(context), AutoCloseable {
+
+    private companion object {
+        const val MIN_PROGRESS = 0.005f
+    }
 
     var onBackdropUpdated: (() -> Unit)? = null
 
     private val density = resources.displayMetrics.density
-    private val renderer = if (Build.VERSION.SDK_INT >= 31) FrostedNodeRenderer(onFailure) else null
+    private val renderer = if (Build.VERSION.SDK_INT >= 31) FrostedNodeRenderer(density, onFailure) else null
     private val washPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val dividerPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private var observer: ViewTreeObserver? = null
     private var statusBarHeight = 0
     private var heroFillColor = Color.TRANSPARENT
+    private var heroSource: Drawable? = null
     private var heroDrawable: Drawable? = null
     private var progress = 0f
     private var surfaceColor = Color.WHITE
@@ -48,12 +53,12 @@ class GlassTopBarBackdrop(
     private var capturing = false
 
     private val preDraw = ViewTreeObserver.OnPreDrawListener {
-        if (!closed && progress > 0.005f && isShown && windowVisibility == VISIBLE &&
-            scrollView.isShown && isHardwareAccelerated && !capturing
+        if (!closed && !capturing && renderer != null && progress > MIN_PROGRESS &&
+            windowVisibility == VISIBLE && isShown && scrollView.isShown
         ) {
             capturing = true
             try {
-                val ready = renderer?.prepare(
+                val ready = renderer.prepare(
                     scrollView = scrollView,
                     width = width,
                     titleHeight = height,
@@ -61,11 +66,12 @@ class GlassTopBarBackdrop(
                     heroFillColor = heroFillColor,
                     heroDrawable = heroDrawable,
                     progress = progress,
-                    density = density,
-                ) == true
-                hasBackdrop = ready
-                invalidate()
-                onBackdropUpdated?.invoke()
+                )
+                // 两个切片都引用同一个 RenderNode。宿主帧会提交节点变化，只有绘制路径切换才需重画切片。
+                if (hasBackdrop != ready) {
+                    if (ready) hasBackdrop = true else releaseBackdrop()
+                    invalidateSlices()
+                }
             } finally {
                 capturing = false
             }
@@ -84,12 +90,14 @@ class GlassTopBarBackdrop(
 
     fun setStatusBarExtension(heightPx: Int, heroAtmosphereColor: Int, heroBackdrop: Drawable?) {
         val clamped = heightPx.coerceAtLeast(0)
-        if (statusBarHeight == clamped && heroFillColor == heroAtmosphereColor && heroDrawable === heroBackdrop) return
+        if (statusBarHeight == clamped && heroFillColor == heroAtmosphereColor && heroSource === heroBackdrop) return
         statusBarHeight = clamped
         heroFillColor = heroAtmosphereColor
-        heroDrawable = heroBackdrop
-        invalidate()
-        onBackdropUpdated?.invoke()
+        heroSource = heroBackdrop
+        // 共享位图，独立管理录制所需的 bounds，避免改写宿主背景并触发 invalidateSelf。
+        heroDrawable = heroBackdrop?.constantState?.newDrawable(resources) ?: heroBackdrop
+        renderer?.invalidateSource()
+        if (progress > MIN_PROGRESS) invalidateSlices()
     }
 
     fun setPalette(surfaceColor: Int, dividerColor: Int, night: Boolean) {
@@ -97,22 +105,26 @@ class GlassTopBarBackdrop(
         this.surfaceColor = surfaceColor
         this.dividerColor = dividerColor
         this.night = night
-        invalidate()
-        onBackdropUpdated?.invoke()
+        renderer?.invalidateSource()
+        if (progress > MIN_PROGRESS) invalidateSlices()
     }
 
     fun setProgress(value: Float) {
         val clamped = value.coerceIn(0f, 1f)
-        if (progress == clamped) return
+        if (progress == clamped || (progress <= MIN_PROGRESS && clamped <= MIN_PROGRESS)) return
         progress = clamped
-        if (clamped <= 0.005f) hasBackdrop = false
+        if (clamped <= MIN_PROGRESS) releaseBackdrop()
+        invalidateSlices()
+    }
+
+    private fun invalidateSlices() {
         invalidate()
-        onBackdropUpdated?.invoke()
+        if (statusBarHeight > 0) onBackdropUpdated?.invoke()
     }
 
     /** 供状态栏叠加层调用，直接绘制统一模糊 RenderNode 的上半段 [0..targetHeight] + 完全一致的半透底色。 */
     fun drawStatusBarSlice(canvas: Canvas, targetWidth: Int, targetHeight: Int) {
-        if (closed || targetWidth <= 0 || targetHeight <= 0 || progress <= 0.005f) return
+        if (closed || targetWidth <= 0 || targetHeight <= 0 || progress <= MIN_PROGRESS) return
         val useLiveBlur = renderer != null && hasBackdrop && canvas.isHardwareAccelerated
         if (useLiveBlur) {
             val save = canvas.save()
@@ -141,21 +153,36 @@ class GlassTopBarBackdrop(
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        if (closed) return
+        if (closed || renderer == null || !isHardwareAccelerated) return
         val vto = viewTreeObserver
         observer = vto
         vto.addOnPreDrawListener(preDraw)
     }
 
     override fun onDetachedFromWindow() {
-        observer?.takeIf { it.isAlive }?.removeOnPreDrawListener(preDraw)
-        if (viewTreeObserver.isAlive) viewTreeObserver.removeOnPreDrawListener(preDraw)
-        observer = null
+        removeObserver()
+        releaseBackdrop()
         super.onDetachedFromWindow()
     }
 
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        if (visibility != VISIBLE) releaseBackdrop()
+    }
+
+    private fun removeObserver() {
+        observer?.takeIf { it.isAlive }?.removeOnPreDrawListener(preDraw)
+        observer = null
+    }
+
+    private fun releaseBackdrop() {
+        if (!hasBackdrop) return
+        hasBackdrop = false
+        renderer?.release()
+    }
+
     override fun onDraw(canvas: Canvas) {
-        if (closed || width <= 0 || height <= 0 || progress <= 0.005f) return
+        if (closed || width <= 0 || height <= 0 || progress <= MIN_PROGRESS) return
         val useLiveBlur = renderer != null && hasBackdrop && canvas.isHardwareAccelerated
         if (useLiveBlur) {
             val save = canvas.save()
@@ -185,20 +212,28 @@ class GlassTopBarBackdrop(
         if (closed) return
         closed = true
         onBackdropUpdated = null
+        heroSource = null
         heroDrawable = null
-        observer?.takeIf { it.isAlive }?.removeOnPreDrawListener(preDraw)
-        if (viewTreeObserver.isAlive) viewTreeObserver.removeOnPreDrawListener(preDraw)
-        observer = null
-        renderer?.close()
+        removeObserver()
+        releaseBackdrop()
     }
 
     @TargetApi(31)
-    private class FrostedNodeRenderer(private val onFailure: (Throwable) -> Unit) {
+    private class FrostedNodeRenderer(private val density: Float, private val onFailure: (Throwable) -> Unit) {
         private val pageNode = RenderNode("CWMHook.TopBarGlass.Page")
         private val frostedNode = RenderNode("CWMHook.TopBarGlass.Frosted")
+        private val maxRadius = 22f * density
+        private val pad = (maxRadius * 1.5f).roundToInt().coerceAtLeast(14)
         private var capture: GlassSourceCapture? = null
+        private var recordedChild: View? = null
+        private var startY = 0
+        private var lastScrollY = -1
         private var lastRadius = -1f
         private var broken = false
+
+        fun invalidateSource() {
+            recordedChild = null
+        }
 
         fun prepare(
             scrollView: View,
@@ -208,72 +243,82 @@ class GlassTopBarBackdrop(
             heroFillColor: Int,
             heroDrawable: Drawable?,
             progress: Float,
-            density: Float,
         ): Boolean {
             if (broken || width <= 0 || titleHeight <= 0 || scrollView.width <= 0 || scrollView.height <= 0) return false
-            val totalHeight = titleHeight + statusBarHeight.coerceAtLeast(0)
+            // ObserveScrollView.computeScroll 会同步调用宿主 onScroll，不能将其作为采样源。
+            val child = (scrollView as? ViewGroup)?.getChildAt(0) ?: return false
+            if (child.width <= 0 || child.height <= 0) return false
+            val totalHeight = titleHeight + statusBarHeight
             return runCatching {
-                val radius = (22f * density * progress).coerceAtLeast(0.5f)
-                val pad = (radius * 1.5f).roundToInt().coerceAtLeast(14)
-                val capW = width + pad * 2
-                val capH = totalHeight + pad * 2
                 val scrollY = scrollView.scrollY.coerceAtLeast(0)
-                val contentChild = (scrollView as? ViewGroup)?.takeIf { it.childCount > 0 }?.getChildAt(0)
-
-                pageNode.setPosition(0, 0, capW, capH)
-                val pageCanvas = pageNode.beginRecording(capW, capH)
-                try {
-                    val contentTopInPage = pad + statusBarHeight - scrollY
-                    // 仅对 contentChild 顶边以上（scrollY < statusBarHeight + pad）的负坐标带用头图补齐，避免与正文重复叠加
-                    if (contentTopInPage > 0) {
-                        val saveTop = pageCanvas.save()
-                        pageCanvas.clipRect(0, 0, capW, contentTopInPage)
-                        if (Color.alpha(heroFillColor) > 0) {
-                            pageCanvas.drawColor(heroFillColor)
-                        }
-                        if (heroDrawable != null) {
-                            val heroH = (250f * density).roundToInt() + statusBarHeight
-                            pageCanvas.translate(pad.toFloat(), (pad - scrollY).toFloat())
-                            heroDrawable.setBounds(0, 0, width, heroH)
-                            heroDrawable.draw(pageCanvas)
-                        }
-                        pageCanvas.restoreToCount(saveTop)
-                    }
-
-                    val helper = capture ?: GlassSourceCapture(scrollView.context).also { capture = it }
-                    if (contentChild != null) {
-                        // 直接录制未裁剪的 ScrollView 子内容：
-                        // contentY = scrollY - statusBarHeight 落在 pageY = pad（状态栏顶）
-                        // contentY = scrollY 落在 pageY = pad + statusBarHeight（顶栏顶）
-                        pageCanvas.translate(pad.toFloat(), contentTopInPage.toFloat())
-                        helper.record(pageCanvas, contentChild)
-                    } else {
-                        pageCanvas.translate(pad.toFloat(), (pad + statusBarHeight).toFloat())
-                        helper.record(pageCanvas, scrollView)
-                    }
-                } finally {
-                    pageNode.endRecording()
+                val resized = frostedNode.setPosition(0, 0, width, totalHeight)
+                // 多录制一栏高的内容引用，移动采样窗口时保留上下完整模糊边距。
+                val record = resized || recordedChild !== child || child.isDirty || !pageNode.hasDisplayList() ||
+                    scrollY < startY || scrollY - startY > totalHeight
+                if (record) {
+                    startY = (scrollY - totalHeight / 2).coerceAtLeast(0)
+                    recordPage(child, width, totalHeight, statusBarHeight, heroFillColor, heroDrawable)
+                    recordedChild = child
+                }
+                if (record || lastScrollY != scrollY) {
+                    pageNode.setTranslationY((startY - scrollY).toFloat())
+                    lastScrollY = scrollY
                 }
 
+                val radius = (maxRadius * progress).coerceAtLeast(0.5f)
                 if (kotlin.math.abs(lastRadius - radius) > 0.35f) {
                     frostedNode.setRenderEffect(RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP))
                     lastRadius = radius
                 }
-                frostedNode.setPosition(0, 0, width, totalHeight)
-                // 必须保持不透明覆盖下方清晰原图，仅通过模糊半径与顶层 wash 渐变，杜绝「清晰+模糊」二次叠加重影
-                frostedNode.alpha = 1f
-                val blurCanvas = frostedNode.beginRecording(width, totalHeight)
-                try {
-                    blurCanvas.translate(-pad.toFloat(), -pad.toFloat())
-                    blurCanvas.drawRenderNode(pageNode)
-                } finally {
-                    frostedNode.endRecording()
+                // 保持整层不透明，只渐变模糊半径与 wash，避免清晰原图重影。
+                if (resized || !frostedNode.hasDisplayList()) {
+                    val canvas = frostedNode.beginRecording(width, totalHeight)
+                    try {
+                        canvas.drawRenderNode(pageNode)
+                    } finally {
+                        frostedNode.endRecording()
+                    }
                 }
                 true
             }.getOrElse {
                 broken = true
+                release()
                 onFailure(it)
                 false
+            }
+        }
+
+        private fun recordPage(
+            child: View,
+            width: Int,
+            totalHeight: Int,
+            statusBarHeight: Int,
+            heroFillColor: Int,
+            heroDrawable: Drawable?,
+        ) {
+            val capW = width + pad * 2
+            val capH = totalHeight * 2 + pad * 2
+            pageNode.setPosition(-pad, -pad, capW - pad, capH - pad)
+            val canvas = pageNode.beginRecording(capW, capH)
+            try {
+                val contentTop = pad + statusBarHeight - startY
+                // 头图只补齐正文上方的空带，正文在最终切片中的原点为 statusBarHeight - scrollY。
+                if (contentTop > 0) {
+                    val save = canvas.save()
+                    canvas.clipRect(0, 0, capW, contentTop)
+                    if (Color.alpha(heroFillColor) > 0) canvas.drawColor(heroFillColor)
+                    if (heroDrawable != null) {
+                        canvas.translate(pad.toFloat(), (pad - startY).toFloat())
+                        heroDrawable.setBounds(0, 0, width, (250f * density).roundToInt() + statusBarHeight)
+                        heroDrawable.draw(canvas)
+                    }
+                    canvas.restoreToCount(save)
+                }
+                canvas.translate(pad.toFloat(), contentTop.toFloat())
+                val helper = capture ?: GlassSourceCapture(child.context).also { capture = it }
+                helper.record(canvas, child)
+            } finally {
+                pageNode.endRecording()
             }
         }
 
@@ -283,13 +328,15 @@ class GlassTopBarBackdrop(
             }
         }
 
-        fun close() {
+        fun release() {
             runCatching {
                 frostedNode.setRenderEffect(null)
                 frostedNode.discardDisplayList()
                 pageNode.discardDisplayList()
             }
             capture = null
+            recordedChild = null
+            lastRadius = -1f
         }
     }
 }

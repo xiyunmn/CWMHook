@@ -3,7 +3,6 @@ package com.xiyunmn.cwmhook.ui.common
 import android.content.Context
 import android.graphics.Color
 import com.xiyunmn.cwmhook.core.hostui.HostSkinPalette
-import com.xiyunmn.cwmhook.ui.icons.IconType
 
 data class PanelTheme(
     val dim: Int,
@@ -23,51 +22,6 @@ data class PanelTheme(
     val tabIcon: Int,
     val buttonText: Int,
 ) {
-    fun iconAccent(icon: IconType): Int {
-        return when (icon) {
-            IconType.TAB,
-            IconType.UI,
-            IconType.AD,
-            IconType.DOWNLOAD,
-            IconType.STATUS_BAR,
-            IconType.BOTTOM_TAB,
-            IconType.CHAPTER_EXPORT,
-            IconType.FONT,
-            IconType.FONT_IMPORT,
-            IconType.FONT_MANAGE,
-            IconType.AUTO_SIGN_IN,
-            IconType.STARTUP_TAB,
-            IconType.NETWORK,
-            IconType.TIMER,
-            IconType.PLAY,
-            IconType.PLAY_PAUSE,
-            IconType.CHECK,
-            IconType.FOLDER_OPEN,
-            IconType.RESET,
-            IconType.DELETE,
-            IconType.POWER,
-            IconType.USER,
-            IconType.EYE_OFF,
-            IconType.HELP,
-            IconType.GLASS_BAR,
-            IconType.BLUR,
-            IconType.REFRACT,
-            IconType.SPARKLE,
-            IconType.SHADOW,
-            IconType.TILT,
-            IconType.SPRING,
-            IconType.HEADER_BLUR,
-            IconType.SEARCH,
-            IconType.TAG,
-            IconType.IMAGE,
-            IconType.PALETTE,
-            IconType.DIAGNOSTICS,
-            IconType.LOG_FILE,
-            IconType.INFO -> accent
-            else -> subIcon
-        }
-    }
-
     companion object {
         fun from(context: Context): PanelTheme {
             val host = HostSkinPalette.from(context)

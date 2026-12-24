@@ -10,7 +10,6 @@ import com.xiyunmn.cwmhook.config.chapterbackup.ChapterBackupConfigStore
 import com.xiyunmn.cwmhook.config.debug.DebugConfigStore
 import com.xiyunmn.cwmhook.config.glassbar.GlassBarsConfigStore
 import com.xiyunmn.cwmhook.config.library.LibraryToolsConfigStore
-import com.xiyunmn.cwmhook.config.readerbg.ReaderBackgroundConfigStore
 import com.xiyunmn.cwmhook.config.readerfont.ReaderFontConfigStore
 import com.xiyunmn.cwmhook.config.rewardad.RewardAdSkipConfigStore
 import com.xiyunmn.cwmhook.config.startupopt.StartupOptimizeConfigStore
@@ -19,6 +18,7 @@ import com.xiyunmn.cwmhook.config.statusbar.StatusBarConfigStore
 import com.xiyunmn.cwmhook.core.XposedCompat
 import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
 import com.xiyunmn.cwmhook.core.runtime.ModuleLifetime
+import com.xiyunmn.cwmhook.feature.readerbg.ReaderBackgroundImporter
 import com.xiyunmn.cwmhook.ui.settings.ModuleSettingsDraft
 import com.xiyunmn.cwmhook.ui.settings.SettingsAction
 import com.xiyunmn.cwmhook.ui.settings.SettingsSaveResult
@@ -99,7 +99,6 @@ internal object ModuleSettingsSaver {
         val draft = when (action) {
             SettingsAction.Apply, SettingsAction.Restart -> edits
             SettingsAction.ImportFonts -> old.copy(readerFont = edits.readerFont)
-            SettingsAction.ImportBackgroundImage -> old.copy(readerBackground = edits.readerBackground)
             SettingsAction.ExportChapters -> old.copy(chapterBackup = edits.chapterBackup)
             SettingsAction.ClearDirectory -> old.copy(
                 chapterBackup = old.chapterBackup.copy(exportTreeUri = null),
@@ -183,10 +182,13 @@ internal object ModuleSettingsSaver {
         ) {
             saved.libraryTools = draft.libraryTools
         }
-        saved.readerBackground = changed(
-            "阅读背景", old.readerBackground, old.readerBackground.version,
-            ReaderBackgroundConfigStore::readLocal, ReaderBackgroundConfigStore::writeLocal,
-        ) { draft.readerBackground.copy(version = it) }
+        if (draft.readerBackground.copy(version = old.readerBackground.version) != old.readerBackground) {
+            commit("阅读背景") {
+                val applied = ReaderBackgroundImporter.saveDraft(context, old.readerBackground, draft.readerBackground)
+                if (applied != null) saved.readerBackground = applied
+                applied != null
+            }
+        }
         return SettingsSaveResult(saved, failures)
     }
 }

@@ -25,6 +25,8 @@ internal class StatusBarBookDetailHeroController : AutoCloseable {
     private var body: ExpandedHeroDrawable? = null
     private var header: ExpandedHeroDrawable? = null
     private var blurMode = false
+    private var titleColor = Color.TRANSPARENT
+    private var darkTitleIcons = false
     private var totalHeight = 0
     private var width = 0
 
@@ -63,25 +65,29 @@ internal class StatusBarBookDetailHeroController : AutoCloseable {
             )
             target.background = body
         }
+        // 重新绑定和换肤都会经过 capture，滚动期间只复用已解析的颜色。
+        if (isBlurMode) {
+            val palette = HostSkinPalette.from(activity)
+            titleColor = palette.titleBackground
+            darkTitleIcons = !palette.night && Color.luminance(titleColor) > 0.55f
+        }
         return frame(activity, decor, scrollY)
     }
 
     fun frame(activity: Activity, decor: View, scrollY: Int): StatusBarSurface.Image? {
         val drawable = header ?: return null
-        val isBlurMode = blurMode && LibraryToolsConfigStore.readLocal(activity).bookDetailBlur
-        if (isBlurMode) {
+        if (blurMode) {
             val progress = BookDetailScrollProgress.compute(activity, scrollY)
-            val palette = HostSkinPalette.from(activity)
             val fallbackAlpha = (progress * 255f).roundToInt().coerceIn(0, 255)
             val fallbackWash = Color.argb(
                 fallbackAlpha,
-                Color.red(palette.titleBackground),
-                Color.green(palette.titleBackground),
-                Color.blue(palette.titleBackground),
+                Color.red(titleColor),
+                Color.green(titleColor),
+                Color.blue(titleColor),
             )
             drawable.offset = scrollY.coerceAtLeast(0)
             drawable.setTopWash(fallbackWash)
-            val lightIcons = progress >= 0.45f && !palette.night && Color.luminance(palette.titleBackground) > 0.55
+            val lightIcons = progress >= 0.45f && darkTitleIcons
             return StatusBarSurface.Image(drawable, lightIcons = lightIcons)
         }
         if (scrollY >= (48f * decor.resources.displayMetrics.density).roundToInt()) return null

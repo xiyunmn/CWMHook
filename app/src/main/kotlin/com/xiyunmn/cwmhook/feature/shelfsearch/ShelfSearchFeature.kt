@@ -8,6 +8,7 @@ import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
 import com.xiyunmn.cwmhook.core.runtime.HookDiagnostics
 import com.xiyunmn.cwmhook.host.CiweiMaoClasses
 import com.xiyunmn.cwmhook.host.bookshelf.ShelfHost
+import com.xiyunmn.cwmhook.host.bookshelf.ShelfMenuHost
 import com.xiyunmn.cwmhook.host.bookshelf.ShelfTitle
 import io.github.libxposed.api.XposedModule
 import java.lang.ref.WeakReference
@@ -17,6 +18,8 @@ import java.util.concurrent.Executors
 internal object ShelfSearchFeature {
     internal const val TAG = "CWMHook.ShelfSearch"
     private var activeHost: ShelfHost? = null
+    private var menu: ShelfSearchMenu? = null
+    private var menuReady = false
     private val entries = WeakHashMap<Any, WeakReference<ShelfSearchEntry>>()
     private val worker = Executors.newSingleThreadExecutor { Thread(it, "CWMHook-ShelfSearch") }
     @Volatile private var window: ShelfSearchWindow? = null
@@ -27,7 +30,7 @@ internal object ShelfSearchFeature {
 
     fun retryDeferredHooks(module: XposedModule, classLoader: ClassLoader, reason: String) {
         val fragment = XposedCompat.findClassOrNull(CiweiMaoClasses.BOOK_SHELF_FRAGMENT, classLoader) ?: return
-        val target = "书架标题栏与本地分组读取"
+        val target = "书架筛选栏与本地分组读取"
         val host = runCatching { ShelfHost(fragment, classLoader) }.getOrElse {
             HookDiagnostics.unavailable(target, "${it.javaClass.simpleName}: ${it.message}")
             ModuleFileLogger.w(TAG, "Shelf binding deferred ($reason)", it)
@@ -35,6 +38,18 @@ internal object ShelfSearchFeature {
         }
         HookDiagnostics.resolved(target)
         activeHost = host
+        if (!menuReady) {
+            val label = "书架搜索原生书籍菜单"
+            runCatching {
+                val actions = menu ?: ShelfSearchMenu(host, ShelfMenuHost(fragment, host.books)).also { menu = it }
+                actions.install(module)
+                menuReady = true
+                HookDiagnostics.resolved(label)
+            }.onFailure {
+                HookDiagnostics.unavailable(label, it.javaClass.simpleName)
+                ModuleFileLogger.w(TAG, "Shelf menu unavailable", it)
+            }
+        }
         XposedCompat.hookAfter(module, host.create, "$TAG.entry") { chain ->
             chain.thisObject?.let { attach(it) }
         }
@@ -63,7 +78,7 @@ internal object ShelfSearchFeature {
         runCatching {
             val title = host.title(fragment)
             val previous = entries[fragment]?.get()
-            if (previous?.title?.bar === title.bar) return
+            if (previous?.title?.filterRow === title.filterRow) return
             previous?.release()
             val entry = ShelfSearchEntry(title) { open(host, it) }
             entries[fragment] = WeakReference(entry)
@@ -78,7 +93,7 @@ internal object ShelfSearchFeature {
         ) return
         window?.close()
         runCatching {
-            val search = ShelfSearchWindow(host, title, worker) { closed ->
+            val search = ShelfSearchWindow(host, title, worker, menu.takeIf { menuReady }) { closed ->
                 if (window === closed) window = null
             }
             window = search
@@ -105,6 +120,8 @@ internal object ShelfSearchFeature {
         window?.close()
         entries.values.mapNotNull { it.get() }.forEach { it.release() }
         entries.clear()
+        menu = null
+        menuReady = false
         activeHost = null
         worker.shutdown()
     }

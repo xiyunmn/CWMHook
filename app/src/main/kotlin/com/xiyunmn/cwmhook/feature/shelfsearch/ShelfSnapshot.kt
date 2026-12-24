@@ -4,16 +4,17 @@ import com.xiyunmn.cwmhook.host.bookshelf.ShelfBook
 import com.xiyunmn.cwmhook.host.bookshelf.ShelfGroup
 import com.xiyunmn.cwmhook.host.bookshelf.ShelfHost
 
-internal class ShelfMatch(val book: ShelfBook) {
-    val groups = linkedSetOf<ShelfGroup>()
-    val tags = linkedSetOf<String>()
-
+internal data class ShelfMatch(
+    val book: ShelfBook,
+    val groups: MutableSet<ShelfGroup> = linkedSetOf(),
+    val tags: MutableSet<String> = linkedSetOf(),
+) {
     fun matches(keyword: String, selected: Set<ShelfGroup>, required: Set<String>): Boolean =
         (selected.isEmpty() || groups.any { it in selected }) && tags.containsAll(required) &&
             (keyword.isEmpty() || book.title.contains(keyword, true) || book.author?.contains(keyword, true) == true)
 }
 
-internal class ShelfSnapshot(val groups: List<ShelfGroup>, val matches: List<ShelfMatch>) {
+internal data class ShelfSnapshot(val groups: List<ShelfGroup>, val matches: List<ShelfMatch>) {
     val tags = matches.flatMap { it.tags }.distinct().sorted()
     val withoutTags = matches.count { it.tags.isEmpty() }
 

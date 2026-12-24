@@ -6,6 +6,12 @@ and reversible view-property ownership are by xiyunmn.
 The CWMHook integration targets the host's native main tabs, book-detail actions
 and chapter-catalog actions. Original controls and click listeners are retained.
 
+Kyant0 / AndroidLiquidGlass
+https://github.com/Kyant0/AndroidLiquidGlass
+License: Apache-2.0; see apache-2.0.txt.
+The lens, shader and highlight designs inform the bounded SDF refraction,
+seven-sample dispersion and directional highlights.
+
 ForbidAd4TieBa
 https://github.com/aikavvak12una/ForbidAd4TieBa
 Reference commit: 90037020861e8d559e07a581c41fde640ebb8e02

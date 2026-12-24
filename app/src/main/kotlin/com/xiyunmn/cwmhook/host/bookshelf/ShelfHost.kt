@@ -5,7 +5,9 @@ import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.view.LayoutInflater
+import android.view.View
 import android.view.ViewGroup
+import android.widget.LinearLayout
 import android.widget.RelativeLayout
 import android.widget.TextView
 import com.xiyunmn.cwmhook.host.CiweiMaoClasses
@@ -14,11 +16,17 @@ import java.lang.reflect.Method
 internal data class ShelfGroup(val id: String, val name: String)
 
 internal data class ShelfTitle(
+    val fragment: Any,
     val activity: Activity,
     val bar: RelativeLayout,
-    val globalSearch: RelativeLayout,
-    val groupMenu: RelativeLayout,
     val groupName: TextView,
+    val contentParent: RelativeLayout,
+    val filterRow: RelativeLayout,
+    val listView: View,
+    val unread: TextView,
+    val unreadChapters: TextView,
+    val moreFilters: TextView,
+    val appliedFilters: LinearLayout,
 )
 
 internal class ShelfHost(private val fragment: Class<*>, private val loader: ClassLoader) {
@@ -34,16 +42,44 @@ internal class ShelfHost(private val fragment: Class<*>, private val loader: Cla
     val pause = fragment.getDeclaredMethod("onPause")
     private fun field(name: String) = fragment.getDeclaredField(name).apply { isAccessible = true }
     private val activity = field("act")
-    private val search = field("searchLay")
-    private val groupMenu = field("shelfNameLay")
+    private val root = field("v")
+    private val titleBar = field("titleLay")
     private val groupName = field("shelfNameTv")
+    private val filterRoot = field("filterRoot")
+    private val list = field("listView")
+    private val unread = field("filtertv1")
+    private val unreadChapters = field("filtertv2")
+    private val moreFilters = field("filtertv3")
+    private val appliedFilters = field("filterLay1")
 
     fun title(instance: Any): ShelfTitle {
-        val global = search.get(instance) as RelativeLayout
-        val menu = groupMenu.get(instance) as RelativeLayout
-        val bar = global.parent as RelativeLayout
-        check(menu.parent === bar && global.id > 0) { "Unexpected bookshelf title layout" }
-        return ShelfTitle(activity.get(instance) as Activity, bar, global, menu, groupName.get(instance) as TextView)
+        // 371 assigns v before returning from onCreateView and reuses it on later attachments.
+        // Fragment.getView() can still be null when the first after-hook runs.
+        val title = ShelfTitle(
+            fragment = instance,
+            activity = activity.get(instance) as Activity,
+            bar = titleBar.get(instance) as RelativeLayout,
+            groupName = groupName.get(instance) as TextView,
+            contentParent = root.get(instance) as RelativeLayout,
+            filterRow = filterRoot.get(instance) as RelativeLayout,
+            listView = list.get(instance) as View,
+            unread = unread.get(instance) as TextView,
+            unreadChapters = unreadChapters.get(instance) as TextView,
+            moreFilters = moreFilters.get(instance) as TextView,
+            appliedFilters = appliedFilters.get(instance) as LinearLayout,
+        )
+        with(title) {
+            check(bar.parent === contentParent && (groupName.parent as? View)?.parent === bar &&
+                filterRow.parent === contentParent && listView.parent === contentParent && filterRow.id > 0 &&
+                (listView.layoutParams as? RelativeLayout.LayoutParams)?.getRule(RelativeLayout.BELOW) == filterRow.id
+            ) { "Unexpected bookshelf content layout" }
+            check(unread.parent === filterRow && unreadChapters.parent === filterRow &&
+                moreFilters.parent === filterRow && appliedFilters.parent === filterRow &&
+                unread.id > 0 && moreFilters.id > 0 && appliedFilters.id > 0 &&
+                (unreadChapters.layoutParams as? RelativeLayout.LayoutParams)?.getRule(RelativeLayout.RIGHT_OF) == unread.id
+            ) { "Unexpected bookshelf filter row" }
+        }
+        return title
     }
 
     private val userType = Class.forName(CiweiMaoClasses.LOGINED_USER, false, loader)
@@ -102,6 +138,7 @@ internal class ShelfHost(private val fragment: Class<*>, private val loader: Cla
             "分组移除" to { dao.getDeclaredMethod("deleteShelfBook", string) },
             "单本移动" to { dao.getDeclaredMethod("move", string, string) },
             "批量移动" to { dao.getDeclaredMethod("move", List::class.java, string) },
+            "书架置顶变更" to { dao.getDeclaredMethod("setTop", string, Int::class.javaPrimitiveType, Context::class.java) },
             "清空书架" to { dao.getDeclaredMethod("clearAll") },
         )
     }

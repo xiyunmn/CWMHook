@@ -39,8 +39,8 @@ internal class ReaderFontHookInstaller(
         install(module, classLoader)
     }
 
-    fun startFontImport(activity: Activity) {
-        settingsInjector.startFontPicker(activity)
+    fun startFontImport(activity: Activity, onImported: () -> Unit) {
+        settingsInjector.startFontPicker(activity, onImported)
     }
 
     private fun hookFontProvider(module: XposedModule, classLoader: ClassLoader) {

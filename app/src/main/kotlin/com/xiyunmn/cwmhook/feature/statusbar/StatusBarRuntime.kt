@@ -5,18 +5,23 @@ import android.app.Dialog
 import android.content.Context
 import android.graphics.Color
 import android.graphics.drawable.Drawable
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import android.view.Window
+import android.view.WindowInsets
+import android.view.WindowManager.LayoutParams
 import android.widget.PopupWindow
 import com.xiyunmn.cwmhook.config.statusbar.StatusBarConfigStore
 import com.xiyunmn.cwmhook.core.runtime.ModuleSystemBarWindows
 import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
+import com.xiyunmn.cwmhook.host.CiweiMaoClasses
 import com.xiyunmn.cwmhook.host.CiweiMaoPackages
 import com.xiyunmn.cwmhook.host.CiweiMaoIds
+import com.xiyunmn.cwmhook.host.statusbar.StatusBarHost
 import java.lang.ref.WeakReference
 import java.util.IdentityHashMap
 import java.util.WeakHashMap
@@ -122,6 +127,19 @@ internal class StatusBarRuntime(
         sessions[activity]?.detailScrolled(scrollY)
     }
 
+    fun readerBackgroundChanged(activity: Activity, backdrop: StatusBarReaderBackdrop?) {
+        if (retired || !StatusBarSceneResolver.reader(activity)) return
+        if (backdrop == null && enabled != true) {
+            releaseSession(activity)
+            return
+        }
+        val session = session(activity, customReader = backdrop != null) ?: return
+        session.setReaderBackground(backdrop)
+        session.setActive(activity.hasWindowFocus() || overlays.values.any { it.owner === activity && !it.selfManaged })
+        syncReader(activity)
+        overlays.values.toList().filter { it.owner === activity }.forEach { it.update() }
+    }
+
     fun readerVisibility(title: View) {
         val activity = StatusBarSceneResolver.activity(title.context) ?: return
         if (!accepts(activity) || !StatusBarSceneResolver.reader(activity)) return
@@ -143,8 +161,8 @@ internal class StatusBarRuntime(
                 session(activity)?.readerDrawerChanged(drawer, 0f, settled = true)
             }
         }
-        val title = StatusBarSceneResolver.find(activity.window.decorView, "titleBar") ?: return
-        readerVisibility(title)
+        val title = StatusBarSceneResolver.find(activity.window.decorView, "titleBar")
+        if (title != null) readerVisibility(title) else sessions[activity]?.takeIf { it.hasReaderBackdrop }?.hideReader()
     }
 
     fun readerDrawerOpening(activity: Activity) {
@@ -190,10 +208,9 @@ internal class StatusBarRuntime(
         if (retired) return
         enabled = enabledProvider(context)
         if (enabled != true) {
-            sessions.values.toList().forEach(StatusBarSession::close)
-            sessions.clear()
+            // A custom reader still owns its page extension with global optimization off.
+            sessions.values.toList().filterNot { it.hasReaderBackdrop }.forEach { releaseSession(it.activity) }
             leaving.keys.toList().forEach(::closeLeaving)
-            overlays.values.forEach { it.resetToken() }
             return
         }
         known.mapNotNull { it.get() }.forEach { activity ->
@@ -226,14 +243,20 @@ internal class StatusBarRuntime(
         session.close()
     }
 
-    private fun isEnabled(context: Context): Boolean {
-        if (enabled == null) enabled = enabledProvider(context)
-        return !retired && enabled == true
+    private fun releaseSession(activity: Activity) {
+        overlays.values.filter { it.owner === activity }.forEach { it.resetToken() }
+        sessions.remove(activity)?.close()
     }
 
-    private fun session(activity: Activity): StatusBarSession? {
-        if (!accepts(activity) || activity.isFinishing || activity.isDestroyed || !isEnabled(activity) || StatusBarSceneResolver.floating(activity)) return null
-        return sessions.getOrPut(activity) { StatusBarSession(activity, enabled = { !retired && enabled == true }) }
+    private fun isEnabled(activity: Activity): Boolean {
+        if (enabled == null) enabled = enabledProvider(activity)
+        return !retired && (enabled == true || sessions[activity]?.hasReaderBackdrop == true)
+    }
+
+    private fun session(activity: Activity, customReader: Boolean = false): StatusBarSession? {
+        if (!accepts(activity) || activity.isFinishing || activity.isDestroyed || retired) return null
+        if ((!isEnabled(activity) && !customReader) || StatusBarSceneResolver.floating(activity)) return null
+        return sessions.getOrPut(activity) { StatusBarSession(activity, enabled = { isEnabled(activity) }) }
     }
 
     private fun remember(activity: Activity) {
@@ -294,6 +317,7 @@ internal class StatusBarRuntime(
         val selfManaged: Boolean get() = window?.let(ModuleSystemBarWindows::contains) == true
         private var token: StatusBarOverlayStack.Token? = null
         private var tokenSession: StatusBarSession? = null
+        private var shelfLayout: AutoCloseable? = null
         private var released = false
         private val probe = StatusBarMaskProbe(content, background)
         private var watched: ViewTreeObserver? = null
@@ -345,6 +369,12 @@ internal class StatusBarRuntime(
                 // Reserve/replace the episode without painting an unrendered popup. The stack
                 // preserves any displayed contribution of the replaced episode until drawing.
                 token = session.overlays.open(source)
+                if (Build.VERSION.SDK_INT >= 30 && source is PopupWindow &&
+                    owner.javaClass.name == CiweiMaoClasses.MAIN_FRAME_ACTIVITY && !owner.isInMultiWindowMode &&
+                    StatusBarHost.isShelfBookMenu(content, StatusBarSceneResolver::resourceName)
+                ) {
+                    shelfLayout = extendShelfMenu(owner, source)
+                }
             }
             // showAtLocation only schedules a window traversal. A rapid show/dismiss may never
             // draw at all; applying a root-color guess here creates a visible status-bar pulse.
@@ -363,6 +393,8 @@ internal class StatusBarRuntime(
             }
         }
         fun resetToken() {
+            shelfLayout?.close()
+            shelfLayout = null
             val oldSession = tokenSession
             token?.let { oldSession?.overlays?.close(it) }
             token = null
@@ -382,6 +414,38 @@ internal class StatusBarRuntime(
                 val managed = overlays.values.any { it.owner === owner && it.selfManaged }
                 oldSession?.setActive(!managed && (owner.hasWindowFocus() || overlays.values.any { it.owner === owner }))
             }
+        }
+    }
+}
+
+/** 让书籍菜单的根遮罩和状态栏区域随同一扇窗口提交、撤销，底部操作仍避开导航区。 */
+@android.annotation.TargetApi(30)
+@Suppress("DEPRECATION")
+internal fun extendShelfMenu(owner: Activity, popup: PopupWindow): AutoCloseable? {
+    val root = popup.contentView.rootView
+    val original = root.layoutParams as? LayoutParams ?: return null
+    if (root === owner.window.decorView || original.width != LayoutParams.MATCH_PARENT ||
+        original.height != LayoutParams.MATCH_PARENT
+    ) return null
+    val extended = LayoutParams().apply {
+        copyFrom(original)
+        flags = flags or LayoutParams.FLAG_LAYOUT_IN_SCREEN
+        layoutInDisplayCutoutMode = LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+        fitInsetsTypes = (fitInsetsTypes and WindowInsets.Type.statusBars().inv()) or
+            WindowInsets.Type.navigationBars() or WindowInsets.Type.displayCutout()
+        fitInsetsSides = fitInsetsSides and WindowInsets.Side.TOP.inv()
+    }
+    // showAtLocation 已添加窗口，但尚未开始首次布局。若系统仍裁掉顶部，原有几何探测会补齐。
+    try {
+        owner.windowManager.updateViewLayout(root, extended)
+    } catch (failure: RuntimeException) {
+        ModuleFileLogger.w("CWMHook.StatusBar", "Cannot extend bookshelf popup", failure)
+        return null
+    }
+    return AutoCloseable {
+        if (popup.isShowing && popup.contentView.rootView === root && root.layoutParams === extended) {
+            runCatching { owner.windowManager.updateViewLayout(root, original) }
+                .onFailure { ModuleFileLogger.w("CWMHook.StatusBar", "Cannot restore bookshelf popup", it) }
         }
     }
 }

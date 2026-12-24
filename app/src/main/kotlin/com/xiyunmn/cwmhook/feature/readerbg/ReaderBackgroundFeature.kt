@@ -5,21 +5,20 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.Paint
+import android.graphics.Point
 import android.graphics.Rect
 import android.graphics.Typeface
-import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.GradientDrawable
-import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
-import android.view.WindowInsetsController
+import android.view.ViewTreeObserver
 import android.widget.LinearLayout
 import android.widget.TextView
-import com.xiyunmn.cwmhook.config.readerbg.ReaderBackgroundConfig
 import com.xiyunmn.cwmhook.config.readerbg.ReaderBackgroundConfigStore
 import com.xiyunmn.cwmhook.config.readerbg.ReaderBgPreset
 import com.xiyunmn.cwmhook.config.readerbg.ReaderBgType
@@ -31,24 +30,29 @@ import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
 import com.xiyunmn.cwmhook.core.runtime.HookDiagnostics
 import com.xiyunmn.cwmhook.core.runtime.ModuleFilePicker
 import com.xiyunmn.cwmhook.feature.statusbar.ImmersiveStatusBarFeature
+import com.xiyunmn.cwmhook.feature.statusbar.StatusBarReaderBackdrop
+import com.xiyunmn.cwmhook.feature.statusbar.StatusBarSceneResolver
+import com.xiyunmn.cwmhook.feature.statusbar.StatusBarWindowController
 import com.xiyunmn.cwmhook.host.CiweiMaoClasses
+import com.xiyunmn.cwmhook.host.CiweiMaoIds
 import com.xiyunmn.cwmhook.host.CiweiMaoPackages
 import io.github.libxposed.api.XposedModule
 import java.lang.reflect.Field
 import java.lang.reflect.Method
+import java.util.IdentityHashMap
 import java.util.WeakHashMap
 import kotlin.math.roundToInt
 
 /**
  * 自定义阅读背景（2.9.371 全模式 + 日夜双独立槽位）：
- * - PageUtil.config / setColorStyle：覆写正文色、辅助色、分隔线与代表底色，并同步阅读页状态栏深浅图标；
- * - PageScrollView.setBg：连续滚动模式应用屏幕级缓存图片背景（含柔焦与遮罩）；
- * - PageView.drawView / drawInit：翻页模式预绘背景图并临时透明化清底色；
+ * - PageUtil.config / setColorStyle：覆写正文色、辅助色、分隔线与代表底色；
+ * - ReaderActivity4.initReadView：按可见阅读控件的实际窗口坐标共享正文与状态栏背景；
+ * - PageScrollView.setBg：连续滚动模式仅显示正文区域；
+ * - PageView.drawView：翻页模式预绘背景图并临时透明化清底色；
  * - ReaderTextSettingLayout.dgInit：在阅读设置栏背景行末尾注入「自定义」入口，呼出速选抽屉并可直达全屏管理页。
  */
 object ReaderBackgroundFeature {
     private const val TAG = "CWMHook.ReaderBg"
-    private const val PAGE_UTIL_CLASS = "${CiweiMaoPackages.NOVEL}.activity.bookshelf.reader.page.PageUtil"
     private const val PAGE_VIEW_CLASS = "${CiweiMaoPackages.NOVEL}.activity.bookshelf.reader.page2.views.PageView"
     private const val PAGE_SCROLL_CLASS = "${CiweiMaoPackages.NOVEL}.activity.bookshelf.reader.page2.views.PageScrollView"
     private const val PAGE_CLASS = "${CiweiMaoPackages.NOVEL}.activity.bookshelf.reader.page.Page"
@@ -56,10 +60,10 @@ object ReaderBackgroundFeature {
 
     /** 由 app/ModuleSettingsFeature 注册，供阅读页速选抽屉直达全屏管理页而不违反 feature -> ui 架构隔离。 */
     @Volatile
-    var onOpenFullManager: ((Activity) -> Unit)? = null
+    var onOpenFullManager: ((Activity, Boolean) -> Unit)? = null
 
-    private val pageViews = WeakHashMap<View, Boolean>()
-    private val scrollViews = WeakHashMap<View, View.OnLayoutChangeListener?>()
+    private val main = Handler(Looper.getMainLooper())
+    private val readers = IdentityHashMap<Activity, ReaderBinding>()
     private val settingButtons = WeakHashMap<View, Boolean>()
     private val openSheets = WeakHashMap<Activity, ReaderBackgroundQuickSheet>()
 
@@ -71,6 +75,12 @@ object ReaderBackgroundFeature {
     @Volatile private var textColorLightField: Field? = null
     @Volatile private var lineColorField: Field? = null
     @Volatile private var smallBadgeColorField: Field? = null
+    private var pageDraw: Method? = null
+    private var currentPage: Method? = null
+    private var currentBitmap: Field? = null
+    private var nextBitmap: Field? = null
+    private var scrollSetBg: Method? = null
+    private var scrollList: Field? = null
 
     fun install(module: XposedModule, classLoader: ClassLoader) {
         ModuleFilePicker.install(module)
@@ -78,10 +88,11 @@ object ReaderBackgroundFeature {
         val destroy = Activity::class.java.getDeclaredMethod("onDestroy")
         XposedCompat.hookAfter(module, destroy, "$TAG.destroy") { chain ->
             val activity = chain.thisObject as? Activity ?: return@hookAfter
+            readers.remove(activity)?.stopObserving()
             openSheets.remove(activity)?.dismiss()
         }
 
-        val pageUtil = XposedCompat.findClassOrNull(PAGE_UTIL_CLASS, classLoader)
+        val pageUtil = XposedCompat.findClassOrNull(CiweiMaoClasses.READER_PAGE_UTIL, classLoader)
         if (pageUtil != null) {
             pageUtilGetIns = runCatching { pageUtil.getDeclaredMethod("getIns") }.getOrNull()
             pageUtilGetStyle = runCatching { pageUtil.getDeclaredMethod("getColorStyle", Context::class.java) }.getOrNull()
@@ -119,11 +130,14 @@ object ReaderBackgroundFeature {
 
         val scrollClass = XposedCompat.findClassOrNull(PAGE_SCROLL_CLASS, classLoader)
         if (scrollClass != null) {
+            scrollList = field(scrollClass, "lv")
             runCatching { scrollClass.getDeclaredMethod("setBg") }.getOrNull()?.let { setBg ->
+                scrollSetBg = setBg
                 HookDiagnostics.resolved("阅读背景·滚动模式")
                 XposedCompat.hookAfter(module, setBg, "$TAG.PageScrollView.setBg") { chain ->
                     val view = chain.thisObject as? View ?: return@hookAfter
-                    applyToScrollView(view)
+                    val activity = findActivity(view.context) ?: return@hookAfter
+                    readers[activity]?.applyScrollImage(view)
                 }
             }
         }
@@ -131,23 +145,30 @@ object ReaderBackgroundFeature {
         val pvClass = XposedCompat.findClassOrNull(PAGE_VIEW_CLASS, classLoader)
         val pClass = XposedCompat.findClassOrNull(PAGE_CLASS, classLoader)
         if (pvClass != null) {
+            currentBitmap = field(pvClass, "mCurPageBitmap")
+            nextBitmap = field(pvClass, "mNextPageBitmap")
             if (pClass != null) {
                 runCatching { pvClass.getDeclaredMethod("drawView", Bitmap::class.java, pClass) }.getOrNull()?.let { m ->
+                    pageDraw = m
                     HookDiagnostics.resolved("阅读背景·翻页模式")
                     XposedCompat.interceptProtective(module, m, "$TAG.PageView.drawView") { chain ->
-                        interceptPageBitmapDraw(chain.thisObject as? View, chain.args.getOrNull(0) as? Bitmap) {
+                        interceptPageBitmapDraw(chain.thisObject as? View, chain.getArg(0) as? Bitmap, chain.getArg(1)) {
                             chain.proceed()
                         }
                     }
                 }
             }
-            runCatching { pvClass.getDeclaredMethod("drawInit", Bitmap::class.java) }.getOrNull()?.let { m ->
-                XposedCompat.interceptProtective(module, m, "$TAG.PageView.drawInit") { chain ->
-                    interceptPageBitmapDraw(chain.thisObject as? View, chain.args.getOrNull(0) as? Bitmap) {
-                        chain.proceed()
-                    }
+        }
+
+        val readerClass = XposedCompat.findClassOrNull(CiweiMaoClasses.READER_ACTIVITY, classLoader)
+        if (readerClass != null) {
+            currentPage = runCatching { readerClass.getDeclaredMethod("getCurPage").apply { isAccessible = true } }.getOrNull()
+            val init = runCatching { readerClass.getDeclaredMethod("initReadView") }.getOrNull()
+            if (init != null && XposedCompat.hookAfter(module, init, "$TAG.ReaderActivity4.initReadView") { chain ->
+                    (chain.thisObject as? Activity)?.let(::bindReader)
                 }
-            }
+            ) HookDiagnostics.resolved("阅读背景·窗口")
+            else HookDiagnostics.unavailable("阅读背景·窗口", "ReaderActivity4.initReadView 缺失或安装失败")
         }
 
         val settingClass = XposedCompat.findClassOrNull(CiweiMaoClasses.READER_TEXT_SETTING_LAYOUT, classLoader)
@@ -156,7 +177,8 @@ object ReaderBackgroundFeature {
                 HookDiagnostics.resolved("阅读背景·阅读设置入口")
                 XposedCompat.hookAfter(module, dgInit, "$TAG.ReaderTextSetting.dgInit") { chain ->
                     val layout = chain.thisObject as? ViewGroup ?: return@hookAfter
-                    injectReaderSettingEntry(layout)
+                    val activity = findActivity(layout.context) ?: return@hookAfter
+                    injectReaderSettingEntry(activity, layout)
                 }
             }
         }
@@ -166,232 +188,273 @@ object ReaderBackgroundFeature {
         install(module, classLoader)
     }
 
-    fun startImageImport(
-        activity: Activity,
-        targetNightSlot: Boolean = false,
-        onImported: ((Activity, ReaderBgPreset) -> Unit)? = null,
-    ) {
-        ReaderBackgroundImporter.launch(activity, targetNightSlot) { owner, preset ->
-            applyRuntimeConfig(owner)
-            onImported?.invoke(owner, preset)
-        }
-    }
-
-    fun deleteCustomPreset(context: Context, presetId: String): Boolean {
-        val current = ReaderBackgroundConfigStore.readLocal(context)
-        val removed = current.customItems.firstOrNull { it.id == presetId } ?: return false
-        val remaining = current.customItems.filterNot { it.id == presetId }
-        val nextDay = if (current.dayActiveId == presetId) {
-            remaining.firstOrNull { !it.nightPreset }?.id ?: ReaderBackgroundConfig.BUILT_IN_DAY_PRESETS.first().id
-        } else current.dayActiveId
-        val nextNight = if (current.nightActiveId == presetId) {
-            remaining.firstOrNull { it.nightPreset }?.id ?: ReaderBackgroundConfig.BUILT_IN_NIGHT_PRESETS.first().id
-        } else current.nightActiveId
-        val next = current.copy(
-            dayActiveId = nextDay,
-            nightActiveId = nextNight,
-            customItems = remaining,
-            version = if (current.version == Int.MAX_VALUE) 1 else current.version + 1,
-        )
-        if (!ReaderBackgroundConfigStore.writeLocal(context, next)) return false
-        ReaderBackgroundImporter.deleteImageFileIfManaged(context, removed.imagePath)
-        ReaderBackgroundRenderer.clear()
-        applyRuntimeConfig(context)
-        return true
-    }
-
     fun applyRuntimeConfig(context: Context) {
-        ReaderBackgroundRenderer.clear()
-        val act = findActivity(context)
-        runCatching {
-            val ins = pageUtilGetIns?.invoke(null)
-            if (ins != null && act != null) {
-                val style = runCatching { (pageUtilGetStyle?.invoke(ins, act) as? Int) ?: 0 }.getOrDefault(0)
-                pageUtilSetStyle?.invoke(ins, act, style)
-            } else if (ins != null) {
-                applyColorsToPageUtil(context, ins)
-            }
-        }.onFailure { ModuleFileLogger.w(TAG, "Cannot refresh PageUtil colors", it) }
-
-        scrollViews.keys.toList().forEach { sv ->
-            runCatching {
-                sv.javaClass.getDeclaredMethod("setBg").apply { isAccessible = true }.invoke(sv)
-                refreshScrollRecycler(sv)
-            }.onFailure { ModuleFileLogger.w(TAG, "Cannot refresh PageScrollView", it) }
-        }
-
-        pageViews.keys.toList().forEach { pv ->
-            runCatching { redrawPageView(pv) }
-                .onFailure { ModuleFileLogger.w(TAG, "Cannot redraw PageView", it) }
-        }
-
+        if (resolveActivePreset(context)?.type != ReaderBgType.IMAGE) ReaderBackgroundRenderer.clear()
+        readers.values.toList().forEach { it.refresh() }
         settingButtons.keys.toList().forEach { btn ->
             runCatching { updateEntryButtonStyle(btn) }
         }
-
-        ImmersiveStatusBarFeature.reapplyForegroundWindow("readerbg")
     }
 
     fun prepareForHotReload() {
+        main.removeCallbacksAndMessages(null)
         openSheets.values.toList().forEach { runCatching { it.dismiss() } }
         openSheets.clear()
         settingButtons.keys.toList().forEach { btn ->
             runCatching { (btn.parent as? ViewGroup)?.removeView(btn) }
         }
         settingButtons.clear()
-        scrollViews.entries.toList().forEach { (view, listener) ->
-            if (listener != null) runCatching { view.removeOnLayoutChangeListener(listener) }
-        }
-        scrollViews.clear()
-        pageViews.clear()
+        readers.values.forEach { it.releaseForReload() }
+        readers.clear()
         onOpenFullManager = null
-        ReaderBackgroundRenderer.clear()
+        ReaderBackgroundRenderer.release()
+    }
+
+    /** 371 retains the reader and its page buffers across an API 102 reload. */
+    internal fun restoreReader(activity: Activity) {
+        if (activity.isDestroyed || activity.isFinishing || XposedCompat.isRetiring()) return
+        runCatching {
+            bindReader(activity)
+            injectReaderSettingEntry(activity, activity.window.decorView)
+        }.onFailure { ModuleFileLogger.w(TAG, "Cannot rebind reader after reload", it) }
+    }
+
+    private fun bindReader(activity: Activity) {
+        val root = StatusBarSceneResolver.find(activity.window.decorView, CiweiMaoIds.READER_CONTENT) as? ViewGroup ?: return
+        val children = (0 until root.childCount).map(root::getChildAt)
+        val page = children.singleOrNull { it.javaClass.name == PAGE_VIEW_CLASS } ?: return
+        val scroll = children.singleOrNull { it.javaClass.name == PAGE_SCROLL_CLASS } ?: return
+        readers.remove(activity)?.stopObserving()
+        val binding = ReaderBinding(activity, page, scroll)
+        readers[activity] = binding
+        binding.refresh()
     }
 
     private fun resolveActivePreset(context: Context): ReaderBgPreset? {
         if (XposedCompat.isRetiring()) return null
         val config = ReaderBackgroundConfigStore.readLocal(context)
-        val isNight = HostSkinResolver.currentSkinKey(context) == "night"
-        return config.activePresetFor(isNight)
+        if (!config.enabled) return null
+        return config.activePresetFor(HostSkinResolver.currentSkinKey(context) == "night")
     }
 
-    @Suppress("DEPRECATION")
-    private fun syncReaderStatusBar(activity: Activity, repBgColor: Int) {
-        if (activity.javaClass.name != CiweiMaoClasses.READER_ACTIVITY &&
-            activity.javaClass.name != CiweiMaoClasses.READER_LANDSCAPE
-        ) return
+    private fun refreshPalette(activity: Activity, preset: ReaderBgPreset?) {
         runCatching {
-            val window = activity.window ?: return@runCatching
-            window.statusBarColor = repBgColor
-            val lightIcons = Color.luminance(repBgColor) > 0.50f
-            if (Build.VERSION.SDK_INT >= 30) {
-                window.insetsController?.setSystemBarsAppearance(
-                    if (lightIcons) WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS else 0,
-                    WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS,
-                )
+            val ins = pageUtilGetIns?.invoke(null) ?: return
+            if (preset != null) {
+                writeColors(ins, preset)
             } else {
-                val decor = window.decorView
-                val flags = decor.systemUiVisibility
-                decor.systemUiVisibility = if (lightIcons) {
-                    flags or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
-                } else {
-                    flags and View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR.inv()
-                }
+                val style = pageUtilGetStyle?.invoke(ins, activity) as? Int ?: return
+                pageUtilSetStyle?.invoke(ins, activity, style)
             }
+        }.onFailure { ModuleFileLogger.w(TAG, "Cannot refresh PageUtil colors", it) }
+    }
+
+    private fun applyColorsToPageUtil(activity: Activity, pageUtilInstance: Any?) {
+        val ins = pageUtilInstance ?: return
+        val preset = resolveActivePreset(activity)
+        if (preset != null) writeColors(ins, preset)
+        val onMain = Looper.myLooper() == Looper.getMainLooper()
+        // PageUtil.config can run in the host chapter worker. Re-read the current selection
+        // on the main thread instead of publishing a stale crop from that worker.
+        if (onMain && readers[activity]?.preset == preset) return
+        main.post {
+            if (!XposedCompat.isRetiring()) readers[activity]?.refresh()
         }
     }
 
-    private fun applyColorsToPageUtil(context: Context, pageUtilInstance: Any?) {
-        val ins = pageUtilInstance ?: return
-        val preset = resolveActivePreset(context) ?: return
-        val repBg = ReaderBackgroundRenderer.representativeColor(preset)
+    private fun writeColors(ins: Any, preset: ReaderBgPreset) {
         runCatching {
-            bgColorField?.setInt(ins, repBg)
+            bgColorField?.setInt(ins, ReaderBackgroundRenderer.representativeColor(preset))
             textColorField?.setInt(ins, preset.textColor)
             textColorLightField?.setInt(ins, preset.secondaryTextColor)
-            val line = HostActionUi.withAlpha(preset.secondaryTextColor, 0x45)
-            lineColorField?.setInt(ins, line)
+            lineColorField?.setInt(ins, HostActionUi.withAlpha(preset.secondaryTextColor, 0x45))
             smallBadgeColorField?.setInt(ins, HostActionUi.withAlpha(preset.secondaryTextColor, 0x26))
         }.onFailure { ModuleFileLogger.w(TAG, "Cannot write PageUtil colors", it) }
-        findActivity(context)?.let { syncReaderStatusBar(it, repBg) }
     }
 
-    private fun applyToScrollView(scrollView: View) {
-        if (scrollView !in scrollViews) {
-            val listener = View.OnLayoutChangeListener { v, l, t, r, b, ol, ot, or, ob ->
-                if (!XposedCompat.isRetiring() && (r - l != or - ol || b - t != ob - ot)) {
-                    applyScrollImageIfActive(v)
+    private class ReaderBinding(
+        private val activity: Activity,
+        val page: View,
+        private val scroll: View,
+    ) : ViewTreeObserver.OnGlobalLayoutListener {
+        private val decor = activity.window.decorView
+        private var observer: ViewTreeObserver? = null
+        private val position = IntArray(2)
+        private val windowSize = Point()
+        private var decorWidth = 0
+        private var decorHeight = 0
+        private var pageArea = Rect()
+        private var visiblePage: View? = null
+        private var scrollImage: StatusBarReaderBackdrop.ScrollBackground? = null
+        val pages = WeakHashMap<Bitmap, Any>()
+        var preset: ReaderBgPreset? = null
+            private set
+        var backdrop: StatusBarReaderBackdrop? = null
+            private set
+
+        override fun onGlobalLayout() = refresh()
+
+        fun refresh() {
+            if (XposedCompat.isRetiring() || activity.isDestroyed || activity.isFinishing) return
+            runCatching {
+                val enabled = ReaderBackgroundConfigStore.readLocal(activity).enabled
+                if (enabled && observer == null) {
+                    observer = decor.viewTreeObserver.also { it.addOnGlobalLayoutListener(this) }
+                } else if (!enabled) {
+                    stopObserving()
+                }
+                update(resolveActivePreset(activity))
+            }.onFailure { ModuleFileLogger.w(TAG, "Cannot refresh reader background", it) }
+        }
+
+        private fun updateWindowSize() {
+            if (decorWidth == decor.width && decorHeight == decor.height) return
+            readerWindowSize(activity, windowSize)
+            decorWidth = decor.width
+            decorHeight = decor.height
+        }
+
+        private fun update(next: ReaderBgPreset?) {
+            if (next == null && backdrop == null) return
+            val view = if (scroll.visibility == View.VISIBLE) scroll else page
+            if (next != null && (!view.isAttachedToWindow || !view.isLaidOut || view.width <= 0 || view.height <= 0)) return
+            view.getLocationInWindow(position)
+            val left = position[0].coerceAtLeast(0)
+            val top = position[1].coerceAtLeast(0)
+            updateWindowSize()
+            if (next != null && (windowSize.x <= left || windowSize.y <= top)) return
+            val sameWindow = pageArea.right == windowSize.x && pageArea.bottom == windowSize.y
+            val presetChanged = next != preset
+            val modeChanged = view !== visiblePage
+            if (!presetChanged && !modeChanged && sameWindow && pageArea.left == left && pageArea.top == top) {
+                // 宿主可能单独重置滚动背景，布局和配置此时都没有变化。
+                if (view === scroll && scroll.background !== scrollImage) applyScrollImage(scroll)
+                return
+            }
+
+            // 系统栏移动时复用本窗口的整图，只更新正文与顶栏的分界。
+            val area = Rect(left, top, windowSize.x, windowSize.y)
+            val current = backdrop
+            val background = when {
+                next == null -> null
+                !presetChanged && sameWindow && current != null ->
+                    current.reposition(area, StatusBarWindowController.statusBarHeight(decor))
+                else -> {
+                    val image = if (next.type == ReaderBgType.IMAGE) {
+                        ReaderBackgroundRenderer.resolveBitmap(next, windowSize.x, windowSize.y)
+                    } else null
+                    StatusBarReaderBackdrop(
+                        ReaderBackgroundRenderer.representativeColor(next), image, area,
+                        StatusBarWindowController.statusBarHeight(decor),
+                    )
                 }
             }
-            scrollView.addOnLayoutChangeListener(listener)
-            scrollViews[scrollView] = listener
-        }
-        applyScrollImageIfActive(scrollView)
-    }
+            val scrolling = view === scroll
+            val refreshTitle = scrolling && (modeChanged || next?.secondaryTextColor != preset?.secondaryTextColor)
+            val refreshText = refreshTitle || (scrolling && next?.textColor != preset?.textColor)
+            preset = next
+            visiblePage = view
+            pageArea = area
+            backdrop = background
+            if (presetChanged) refreshPalette(activity, next)
 
-    private fun applyScrollImageIfActive(scrollView: View) {
-        val preset = resolveActivePreset(scrollView.context) ?: return
-        if (preset.type != ReaderBgType.IMAGE) return
-        val w = scrollView.width.takeIf { it > 0 } ?: scrollView.resources.displayMetrics.widthPixels
-        val h = scrollView.height.takeIf { it > 0 } ?: scrollView.resources.displayMetrics.heightPixels
-        val bmp = ReaderBackgroundRenderer.resolveBitmap(preset, w, h) ?: return
-        scrollView.background = BitmapDrawable(scrollView.resources, bmp)
+            // 371 的 setBg 会先写入纯色。图片移动时原位更新 Drawable，避免清底和重绑正文。
+            val showImage = scrolling && background?.hasImage == true
+            val restoreHost = !showImage && scrollImage != null && scroll.background === scrollImage
+            if (!showImage) scrollImage = null
+            if (refreshTitle || restoreHost || (scrolling && presetChanged && !showImage)) {
+                runCatching { scrollSetBg?.invoke(scroll) }
+                    .onFailure { ModuleFileLogger.w(TAG, "Cannot refresh PageScrollView", it) }
+            }
+            if (showImage) applyScrollImage(scroll)
+            if (refreshText) refreshScrollRecycler(scroll)
+
+            // 翻页图已经写入两个页缓冲，起点改变时需按新的区域重画。
+            val redraw = view === page && (presetChanged || modeChanged || background?.hasImage == true)
+            if (redraw || (next == null && pages.isNotEmpty())) {
+                runCatching { redrawPageView() }
+                    .onFailure { ModuleFileLogger.w(TAG, "Cannot redraw PageView", it) }
+            }
+            ImmersiveStatusBarFeature.readerBackgroundChanged(activity, background)
+        }
+
+        fun applyScrollImage(view: View) {
+            if (view !== scroll || visiblePage !== scroll) return
+            val background = backdrop?.takeIf { it.hasImage } ?: return
+            val drawable = scrollImage ?: StatusBarReaderBackdrop.ScrollBackground(background).also { scrollImage = it }
+            drawable.update(background)
+            if (scroll.background !== drawable) scroll.background = drawable
+        }
+
+        private fun redrawPageView() {
+            val draw = pageDraw ?: return
+            // setPage(a, b) stores b as curPage. Static animations display b unless the
+            // turn was cancelled. Preserve the actual Page argument of each buffer.
+            val buffers = listOfNotNull(currentBitmap?.get(page) as? Bitmap, nextBitmap?.get(page) as? Bitmap)
+            val fallback = if (buffers.any { it !in pages }) currentPage?.invoke(activity) else null
+            for (bitmap in buffers) {
+                if (bitmap.isRecycled) continue
+                // 371 的 drawInit 会把共享 TextPaint 永久改成居中。空缓冲交给宿主下一次 setPage。
+                val content = pages[bitmap] ?: fallback ?: continue
+                draw.invoke(page, bitmap, content)
+            }
+            page.invalidate()
+        }
+
+        fun stopObserving() {
+            val previous = observer ?: return
+            val tree = if (previous.isAlive) previous else decor.viewTreeObserver
+            tree.removeOnGlobalLayoutListener(this)
+            observer = null
+        }
+
+        fun releaseForReload() {
+            stopObserving()
+            if (scrollImage != null && scroll.background === scrollImage) {
+                scroll.setBackgroundColor(backdrop?.color ?: Color.TRANSPARENT)
+            }
+        }
     }
 
     private fun interceptPageBitmapDraw(
         pageView: View?,
-        targetBitmap: Bitmap?,
+        target: Bitmap?,
+        content: Any?,
         proceed: () -> Any?,
     ): Any? {
-        if (pageView != null) pageViews[pageView] = true
-        if (XposedCompat.isRetiring() || pageView == null || targetBitmap == null || targetBitmap.isRecycled) {
+        if (pageView == null || target == null || target.isRecycled || Looper.myLooper() != Looper.getMainLooper()) {
             return proceed()
         }
-        val preset = resolveActivePreset(pageView.context)
-        if (preset == null || preset.type != ReaderBgType.IMAGE) {
+        val activity = findActivity(pageView.context) ?: return proceed()
+        val reader = readers[activity]?.takeIf { it.page === pageView } ?: return proceed()
+        if (content == null) {
+            reader.pages.remove(target)
             return proceed()
         }
-        val bgBmp = ReaderBackgroundRenderer.resolveBitmap(preset, targetBitmap.width, targetBitmap.height)
-            ?: return proceed()
-        val ins = runCatching { pageUtilGetIns?.invoke(null) }.getOrNull()
-        val bgField = bgColorField
-        if (ins == null || bgField == null) return proceed()
-
-        val savedBg = runCatching { bgField.getInt(ins) }.getOrNull() ?: return proceed()
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-        Canvas(targetBitmap).drawBitmap(
-            bgBmp,
-            null,
-            Rect(0, 0, targetBitmap.width, targetBitmap.height),
-            paint,
-        )
+        reader.pages[target] = content
+        val background = reader.backdrop?.takeIf { it.hasImage } ?: return proceed()
+        val ins = pageUtilGetIns?.invoke(null) ?: return proceed()
+        val field = bgColorField ?: return proceed()
+        val saved = field.getInt(ins)
+        background.drawPage(Canvas(target))
         return try {
-            bgField.setInt(ins, Color.TRANSPARENT)
+            field.setInt(ins, Color.TRANSPARENT)
             proceed()
         } finally {
-            runCatching { bgField.setInt(ins, savedBg) }
+            if (field.getInt(ins) == Color.TRANSPARENT) field.setInt(ins, saved)
         }
     }
 
-    private fun redrawPageView(pageView: View) {
-        val pvClass = pageView.javaClass
-        val drawView = pvClass.declaredMethods.firstOrNull {
-            it.name == "drawView" && it.parameterCount == 2 && it.parameterTypes[0] == Bitmap::class.java
-        }?.apply { isAccessible = true }
-        if (drawView != null) {
-            val curBmp = readField<Bitmap>(pageView, "mCurPageBitmap")
-                ?: readField<Bitmap>(pageView, "curPageBitmap")
-                ?: readField<Bitmap>(pageView, "bitmapCur")
-            val curPage = readField<Any>(pageView, "curPage")
-                ?: readField<Any>(pageView, "mCurPage")
-            if (curBmp != null && !curBmp.isRecycled && curPage != null) {
-                drawView.invoke(pageView, curBmp, curPage)
-            }
-            val nextBmp = readField<Bitmap>(pageView, "mNextPageBitmap")
-                ?: readField<Bitmap>(pageView, "nextPageBitmap")
-            val nextPage = readField<Any>(pageView, "nextPage")
-                ?: readField<Any>(pageView, "mNextPage")
-            if (nextBmp != null && !nextBmp.isRecycled && nextPage != null) {
-                drawView.invoke(pageView, nextBmp, nextPage)
-            }
-        }
-        pageView.postInvalidate()
-    }
-
-    private fun refreshScrollRecycler(scrollView: View) {
+    private fun refreshScrollRecycler(scroll: View) {
         runCatching {
-            val rv = (0 until ((scrollView as? ViewGroup)?.childCount ?: 0)).firstNotNullOfOrNull { idx ->
-                val child = (scrollView as ViewGroup).getChildAt(idx)
-                if (child.javaClass.name.contains("RecyclerView")) child else null
-            } ?: return@runCatching
-            val adapter = rv.javaClass.getMethod("getAdapter").invoke(rv) ?: return@runCatching
+            val list = scrollList?.get(scroll) ?: return
+            val adapter = list.javaClass.getMethod("getAdapter").invoke(list) ?: return
             adapter.javaClass.getMethod("notifyDataSetChanged").invoke(adapter)
-        }
+        }.onFailure { ModuleFileLogger.w(TAG, "Cannot refresh scrolling text colors", it) }
     }
 
-    private fun injectReaderSettingEntry(settingRoot: ViewGroup) {
+    private fun injectReaderSettingEntry(activity: Activity, settingRoot: View) {
         if (XposedCompat.isRetiring()) return
-        val activity = findActivity(settingRoot.context) ?: return
         val whiteBtnId = activity.resources.getIdentifier("btn_color_white", "id", activity.packageName)
         val whiteBtn = if (whiteBtnId != 0) settingRoot.findViewById<View>(whiteBtnId) else null
         val row = whiteBtn?.parent as? LinearLayout ?: return
@@ -449,9 +512,9 @@ object ReaderBackgroundFeature {
         val sheet = ReaderBackgroundQuickSheet(
             activity = activity,
             onChanged = { applyRuntimeConfig(activity) },
-            onOpenFullManager = {
+            onOpenFullManager = { night ->
+                onOpenFullManager?.invoke(activity, night)
                 openSheets.remove(activity)?.dismiss()
-                onOpenFullManager?.invoke(activity)
             },
         )
         openSheets[activity] = sheet
@@ -460,17 +523,6 @@ object ReaderBackgroundFeature {
 
     private fun field(type: Class<*>, name: String): Field? =
         runCatching { type.getDeclaredField(name).apply { isAccessible = true } }.getOrNull()
-
-    @Suppress("UNCHECKED_CAST")
-    private fun <T> readField(target: Any, name: String): T? = runCatching {
-        var c: Class<*>? = target.javaClass
-        while (c != null) {
-            val f = runCatching { c.getDeclaredField(name).apply { isAccessible = true } }.getOrNull()
-            if (f != null) return@runCatching f.get(target) as? T
-            c = c.superclass
-        }
-        null
-    }.getOrNull()
 
     private fun findActivity(context: Context?): Activity? {
         var current = context

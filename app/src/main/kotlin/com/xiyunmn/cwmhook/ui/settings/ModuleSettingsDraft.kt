@@ -27,6 +27,7 @@ import com.xiyunmn.cwmhook.config.startuptab.StartupTabConfig
 import com.xiyunmn.cwmhook.config.startuptab.StartupTabConfigStore
 import com.xiyunmn.cwmhook.config.statusbar.StatusBarConfig
 import com.xiyunmn.cwmhook.config.statusbar.StatusBarConfigStore
+import com.xiyunmn.cwmhook.ui.readerbg.BackgroundEditorState
 
 internal data class ModuleSettingsDraft(
     var statusBar: StatusBarConfig = StatusBarConfigStore.defaultConfig(),
@@ -70,7 +71,6 @@ internal sealed interface SettingsAction {
     object ClearDirectory : SettingsAction
     data class ReorderFonts(val paths: List<String>) : SettingsAction
     data class DeleteFont(val path: String) : SettingsAction
-    object ImportBackgroundImage : SettingsAction
 }
 
 internal data class SettingsSaveResult(
@@ -79,9 +79,14 @@ internal data class SettingsSaveResult(
 )
 
 // 同一份编辑状态随设置窗口恢复。保存期间换肤、重建时，结果只交给当前挂载的页面。
-internal class ModuleSettingsSession(var saved: ModuleSettingsDraft) {
+internal class ModuleSettingsSession(
+    var saved: ModuleSettingsDraft,
+    var backgroundNightSlot: Boolean = false,
+) {
     var draft = saved.copy()
+    var glassScene = ModuleSettingsGlassBarRows.Scene.MAIN
     var saving = false
+    var backgroundEdit: BackgroundEditorState? = null
     var page: ModuleSettingsPage? = null
     var pending: Pair<SettingsAction, SettingsSaveResult>? = null
 

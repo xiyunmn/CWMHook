@@ -28,6 +28,7 @@ internal class GlassActivityController(
 
     fun apply(config: GlassBarsConfig) {
         if (closed) return
+        val changed = this.config != config
         this.config = config
         attempts = 0
         suspended = false
@@ -36,7 +37,7 @@ internal class GlassActivityController(
             session?.close()
             session = null
         }
-        if (session == null) bind() else session?.update(config)
+        if (session == null) bind() else if (changed) session?.update(config)
     }
 
     fun setActive(active: Boolean) {
@@ -78,7 +79,8 @@ internal class GlassActivityController(
         if (closed) return
         closed = true
         root.removeCallbacks(suspendSession)
-        if (observer.isAlive) observer.removeOnGlobalLayoutListener(layoutListener)
+        val current = if (observer.isAlive) observer else root.viewTreeObserver
+        current.removeOnGlobalLayoutListener(layoutListener)
         session?.close()
         session = null
     }

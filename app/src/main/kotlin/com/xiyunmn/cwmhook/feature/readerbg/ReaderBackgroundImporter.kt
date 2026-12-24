@@ -13,15 +13,16 @@ import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import com.xiyunmn.cwmhook.config.readerbg.ReaderBackgroundConfig
 import com.xiyunmn.cwmhook.config.readerbg.ReaderBackgroundConfigStore
 import com.xiyunmn.cwmhook.config.readerbg.ReaderBgPreset
-import com.xiyunmn.cwmhook.config.readerbg.ReaderBgScaleMode
 import com.xiyunmn.cwmhook.config.readerbg.ReaderBgType
 import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
 import com.xiyunmn.cwmhook.core.runtime.ModuleFilePicker
 import java.io.File
 import java.io.FileOutputStream
 import java.util.Locale
+import java.util.UUID
 
 /**
  * 参考 PureDuPan 的 OEM 照片选择器解析策略：
@@ -35,12 +36,13 @@ internal object ReaderBackgroundImporter {
     fun launch(
         activity: Activity,
         targetNightSlot: Boolean = false,
+        draftOnly: Boolean = false,
         onImported: ((Activity, ReaderBgPreset) -> Unit)? = null,
     ) {
         val intent = buildPreferredPhotoPickerIntent(activity)
         ModuleFilePicker.launch(activity, ModuleFilePicker.Request.BACKGROUND, intent) { context, data ->
             val uri = data?.data ?: return@launch ModuleFilePicker.Result("未选择图片")
-            val preset = importImage(context, uri, targetNightSlot)
+            val preset = importImage(context, uri, targetNightSlot, draftOnly)
                 ?: return@launch ModuleFilePicker.Result("导入失败：图片无法解析")
             ModuleFilePicker.Result("已导入背景「${preset.name}」") { owner ->
                 onImported?.invoke(owner, preset)
@@ -48,7 +50,57 @@ internal object ReaderBackgroundImporter {
         }
     }
 
-    fun deleteImageFileIfManaged(context: Context, path: String?) {
+    // 编辑器只持有缓存副本。与配置一起提交时才把原图复制到私有背景库。
+    fun saveDraft(context: Context, old: ReaderBackgroundConfig, draft: ReaderBackgroundConfig): ReaderBackgroundConfig? {
+        val temporary = File(context.cacheDir, DIR_NAME).canonicalFile
+        val managed = File(context.filesDir, DIR_NAME)
+        val copies = mutableMapOf<String, File>()
+        var committed = false
+        try {
+            val items = draft.customItems.map { item ->
+                val path = item.imagePath ?: return@map item
+                val source = File(path).canonicalFile
+                if (source.parentFile != temporary) return@map item
+                val target = copies.getOrPut(path) {
+                    managed.mkdirs()
+                    val file = File.createTempFile("bg_", "." + source.extension, managed)
+                    try {
+                        source.copyTo(file, overwrite = true)
+                    } catch (error: Throwable) {
+                        file.delete()
+                        throw error
+                    }
+                }
+                item.copy(imagePath = target.absolutePath)
+            }
+            val saved = draft.copy(customItems = items, version = if (old.version == Int.MAX_VALUE) 1 else old.version + 1)
+            synchronized(ReaderBackgroundConfigStore) {
+                if (ReaderBackgroundConfigStore.readLocal(context) != old) return null
+                if (!ReaderBackgroundConfigStore.writeLocal(context, saved)) return null
+                committed = true
+            }
+            copies.forEach { (path, file) ->
+                runCatching { ReaderBackgroundRenderer.reusePreview(path, file.absolutePath) }
+                    .onFailure { ModuleFileLogger.w(TAG, "Cannot transfer background preview", it) }
+            }
+            val retained = items.mapNotNull { it.imagePath }.toSet()
+            old.customItems.mapNotNull { it.imagePath }.distinct().filterNot(retained::contains).forEach {
+                deleteImageFileIfManaged(context, it)
+            }
+            copies.keys.forEach { path -> runCatching { File(path).delete() } }
+            return saved
+        } finally {
+            if (!committed) copies.values.forEach { it.delete() }
+        }
+    }
+
+    fun discardDraftImage(context: Context, path: String?) {
+        if (path == null) return
+        val file = File(path)
+        if (file.parentFile == File(context.cacheDir, DIR_NAME)) file.delete()
+    }
+
+    private fun deleteImageFileIfManaged(context: Context, path: String?) {
         if (path.isNullOrBlank()) return
         runCatching {
             val dir = File(context.filesDir, DIR_NAME).canonicalFile
@@ -179,8 +231,13 @@ internal object ReaderBackgroundImporter {
         }
     }
 
-    private fun importImage(context: Context, uri: Uri, targetNightSlot: Boolean): ReaderBgPreset? {
-        val dir = File(context.filesDir, DIR_NAME).apply { mkdirs() }
+    private fun initialAlpha(night: Boolean) = if (night) 145 else 110
+
+    fun otherImportStyle(original: ReaderBgPreset) =
+        original.style().copy(overlayAlpha = initialAlpha(!original.nightPreset))
+
+    private fun importImage(context: Context, uri: Uri, targetNightSlot: Boolean, draftOnly: Boolean): ReaderBgPreset? {
+        val dir = File(if (draftOnly) context.cacheDir else context.filesDir, DIR_NAME).apply { mkdirs() }
         val displayName = resolveName(context, uri)
         val ext = displayName.substringAfterLast('.', "jpg")
             .lowercase(Locale.US)
@@ -190,7 +247,7 @@ internal object ReaderBackgroundImporter {
             .trim()
             .take(16)
             .ifBlank { "自定义图片" }
-        val target = File(dir, "bg_${System.currentTimeMillis()}.$ext")
+        val target = File(dir, "bg_${UUID.randomUUID()}.$ext")
         try {
             context.contentResolver.openInputStream(uri)?.use { input ->
                 FileOutputStream(target).use { output -> input.copyTo(output) }
@@ -203,8 +260,10 @@ internal object ReaderBackgroundImporter {
                 return null
             }
 
+            runCatching { ReaderBackgroundRenderer.warmPreview(target.absolutePath) }
+                .onFailure { ModuleFileLogger.w(TAG, "Cannot warm background preview", it) }
             val sampleAvg = sampleAverageColor(target.absolutePath, opts.outWidth, opts.outHeight)
-            val id = "custom_img_${System.currentTimeMillis()}"
+            val id = "custom_img_${UUID.randomUUID()}"
             val preset = ReaderBgPreset(
                 id = id,
                 name = baseTitle,
@@ -213,23 +272,22 @@ internal object ReaderBackgroundImporter {
                 textColor = 0xFFF2F5F8.toInt(),
                 secondaryTextColor = 0xFFB8C2CE.toInt(),
                 imagePath = target.absolutePath,
-                scaleMode = ReaderBgScaleMode.CROP,
                 overlayColor = 0xFF0E151C.toInt(),
-                overlayAlpha = if (targetNightSlot) 145 else 110,
+                overlayAlpha = initialAlpha(targetNightSlot),
                 blurRadius = 0,
                 builtIn = false,
                 nightPreset = targetNightSlot,
             )
 
-            val current = ReaderBackgroundConfigStore.readLocal(context)
-            val next = current.copy(
-                enabled = true,
-                dayActiveId = if (!targetNightSlot) preset.id else current.dayActiveId,
-                nightActiveId = if (targetNightSlot) preset.id else current.nightActiveId,
-                customItems = listOf(preset) + current.customItems,
-                version = if (current.version == Int.MAX_VALUE) 1 else current.version + 1,
-            )
-            if (!ReaderBackgroundConfigStore.writeLocal(context, next)) {
+            if (draftOnly) return preset
+            val saved = synchronized(ReaderBackgroundConfigStore) {
+                val current = ReaderBackgroundConfigStore.readLocal(context)
+                val next = current.withPreset(preset, targetNightSlot, otherImportStyle(preset)).copy(
+                    version = if (current.version == Int.MAX_VALUE) 1 else current.version + 1,
+                )
+                ReaderBackgroundConfigStore.writeLocal(context, next)
+            }
+            if (!saved) {
                 target.delete()
                 return null
             }

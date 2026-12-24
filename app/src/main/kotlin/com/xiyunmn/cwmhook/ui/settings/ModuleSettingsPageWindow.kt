@@ -2,20 +2,19 @@ package com.xiyunmn.cwmhook.ui.settings
 
 import android.app.Activity
 import android.app.Dialog
-import android.graphics.Color
+import android.content.res.Configuration
 import android.graphics.drawable.ColorDrawable
 import android.os.Build
-import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.Window
-import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.widget.FrameLayout
 import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
-import com.xiyunmn.cwmhook.core.runtime.ModuleViewTaskRegistry
+import com.xiyunmn.cwmhook.core.runtime.ModuleSystemBarFrame
 import com.xiyunmn.cwmhook.core.runtime.ModuleSystemBarWindows
+import com.xiyunmn.cwmhook.core.runtime.ModuleViewTaskRegistry
 import com.xiyunmn.cwmhook.ui.common.PanelTheme
 import java.util.WeakHashMap
 
@@ -56,38 +55,35 @@ object ModuleSettingsPageWindow {
         }
 
         val theme = PanelTheme.from(activity)
-        val dialog = Dialog(activity, android.R.style.Theme_Material_NoActionBar).apply {
-            ModuleSystemBarWindows.mark(window)
-            requestWindowFeature(Window.FEATURE_NO_TITLE)
-            setCanceledOnTouchOutside(false)
-        }
-        val overlay = FrameLayout(activity).apply {
+        val overlay = ModuleSystemBarFrame(activity).apply {
             isClickable = true
             isFocusable = true
             isFocusableInTouchMode = true
-            alpha = 0f
-            setBackgroundColor(theme.panelBackground)
-            setOnKeyListener { _, keyCode, event ->
-                if (keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
-                    handleBack(this, onClosed)
-                    true
-                } else {
-                    false
-                }
-            }
+        }
+        // Key focus can belong to an editor field. Route back through the dialog itself.
+        val dialog = object : Dialog(activity, android.R.style.Theme_Material_NoActionBar) {
+            @Deprecated("Dialog back dispatch")
+            override fun onBackPressed() = handleBack(overlay, onClosed)
+        }.apply {
+            ModuleSystemBarWindows.mark(window)
+            requestWindowFeature(Window.FEATURE_NO_TITLE)
+            window?.addFlags(WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED)
+            setCanceledOnTouchOutside(false)
         }
         val page = createPage(activity, overlay, theme, restoreState)
-        installPageContent(overlay, page, theme, statusBarHeight(activity.window.decorView))
+        overlay.addView(page, frameMatch())
         val holder = Holder(
             activity,
             dialog,
             overlay,
             page,
+            theme,
             createPage,
             onClosed,
         )
         activeWindows[activity] = holder
         dialog.setContentView(overlay, frameMatch())
+        holder.configureWindow(theme)
         dialog.setOnDismissListener {
             if (activeWindows[activity] === holder) {
                 activeWindows.remove(activity)
@@ -98,13 +94,7 @@ object ModuleSettingsPageWindow {
             }
         }
         dialog.show()
-        configureWindow(dialog.window, theme)
         overlay.requestFocus()
-        overlay.animate()
-            .alpha(1f)
-            .setDuration(180L)
-            .setInterpolator(android.view.animation.DecelerateInterpolator())
-            .start()
         onShown(activity)
     }
 
@@ -209,26 +199,15 @@ object ModuleSettingsPageWindow {
     fun close(overlay: View, reason: String, onClosed: (String) -> Unit) {
         val holder = activeWindows.values.firstOrNull { it.overlay === overlay }
         if (holder != null) {
+            if (holder.closed) return
             pendingRestore = null
+            holder.closed = true
+            holder.closeReason = reason
+            if (holder.dialog.isShowing) holder.dialog.dismiss()
+        } else {
+            (overlay.parent as? ViewGroup)?.removeView(overlay)
         }
-        overlay.animate()
-            .alpha(0f)
-            .setDuration(160L)
-            .setInterpolator(android.view.animation.AccelerateInterpolator())
-            .withEndAction {
-                if (holder != null) {
-                    holder.closed = true
-                    holder.closeReason = reason
-                    if (holder.dialog.isShowing) {
-                        holder.dialog.dismiss()
-                    }
-                    onClosed(reason)
-                } else {
-                    (overlay.parent as? ViewGroup)?.removeView(overlay)
-                    onClosed(reason)
-                }
-            }
-            .start()
+        onClosed(reason)
     }
 
     fun isBackKey(event: KeyEvent?): Boolean {
@@ -236,7 +215,7 @@ object ModuleSettingsPageWindow {
     }
 
     private fun handleBack(overlay: FrameLayout, onClosed: (String) -> Unit) {
-        val page = pageFromOverlay(overlay) as? BackHandler
+        val page = overlay.getChildAt(overlay.childCount - 1) as? BackHandler
         if (page?.handleBack() == true) {
             return
         }
@@ -245,112 +224,18 @@ object ModuleSettingsPageWindow {
 
     private fun refreshHolder(holder: Holder, reason: String) {
         val theme = PanelTheme.from(holder.activity)
+        val configuration = holder.activity.resources.configuration
+        if (holder.theme == theme && holder.configuration == configuration) return
         val state = holder.captureState()
-        holder.overlay.animate().cancel()
-        holder.overlay.alpha = 1f
-        holder.overlay.setBackgroundColor(theme.panelBackground)
+        val next = holder.createPage(holder.activity, holder.overlay, theme, state)
         holder.overlay.removeAllViews()
-        holder.page = holder.createPage(holder.activity, holder.overlay, theme, state)
-        installPageContent(holder.overlay, holder.page, theme, statusBarHeight(holder.activity.window.decorView))
-        configureWindow(holder.dialog.window, theme)
+        holder.theme = theme
+        holder.configuration.setTo(configuration)
+        holder.page = next
+        holder.overlay.addView(holder.page, frameMatch())
+        holder.configureWindow(theme)
         holder.overlay.requestFocus()
         ModuleFileLogger.i(TAG, "Module settings page theme refreshed: reason=$reason activity=${holder.activity.javaClass.name}")
-    }
-
-    private fun installPageContent(overlay: FrameLayout, page: View, theme: PanelTheme, statusBarHeight: Int) {
-        if (statusBarHeight > 0) {
-            overlay.addView(
-                View(overlay.context).apply {
-                    tag = STATUS_BAR_FILL_TAG
-                    setBackgroundColor(theme.rowBackground)
-                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                },
-                FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, statusBarHeight, Gravity.TOP),
-            )
-        }
-        val pageParams = FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.MATCH_PARENT,
-        ).apply {
-            topMargin = statusBarHeight
-        }
-        overlay.addView(page, pageParams)
-    }
-
-    private fun configureWindow(window: Window?, theme: PanelTheme) {
-        window ?: return
-        window.setBackgroundDrawable(ColorDrawable(theme.panelBackground))
-        window.setDimAmount(0f)
-        window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
-        window.clearFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS)
-        window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
-        window.statusBarColor = Color.TRANSPARENT
-        window.navigationBarColor = theme.panelBackground
-        applyDecorStatusBarBackground(window, Color.TRANSPARENT)
-        val appearance = systemBarAppearance(
-            statusBarColor = theme.rowBackground,
-            navigationBarColor = theme.panelBackground,
-        )
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            window.setDecorFitsSystemWindows(false)
-            window.insetsController?.setSystemBarsAppearance(
-                appearance,
-                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
-                    WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
-            )
-        } else {
-            @Suppress("DEPRECATION")
-            window.decorView.systemUiVisibility = legacySystemUiFlags(
-                statusBarColor = theme.rowBackground,
-                navigationBarColor = theme.panelBackground,
-            )
-        }
-        window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-        ModuleViewTaskRegistry.post(window.decorView) {
-            applyDecorStatusBarBackground(window, Color.TRANSPARENT)
-        }
-    }
-
-    private fun applyDecorStatusBarBackground(window: Window, color: Int) {
-        val id = window.decorView.resources.getIdentifier("statusBarBackground", "id", "android")
-        if (id == 0) {
-            return
-        }
-        window.decorView.rootView.findViewById<View>(id)?.apply {
-            setBackgroundColor(color)
-            visibility = View.VISIBLE
-            alpha = 1f
-        }
-    }
-
-    private fun systemBarAppearance(statusBarColor: Int, navigationBarColor: Int): Int {
-        var appearance = 0
-        if (isLightColor(statusBarColor)) {
-            appearance = appearance or WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
-        }
-        if (isLightColor(navigationBarColor)) {
-            appearance = appearance or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
-        }
-        return appearance
-    }
-
-    @Suppress("DEPRECATION")
-    private fun legacySystemUiFlags(statusBarColor: Int, navigationBarColor: Int): Int {
-        var flags = 0
-        if (isLightColor(statusBarColor)) {
-            flags = flags or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
-        }
-        if (isLightColor(navigationBarColor)) {
-            flags = flags or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
-        }
-        return flags
-    }
-
-    private fun isLightColor(color: Int): Boolean {
-        val luminance = 0.299 * android.graphics.Color.red(color) +
-            0.587 * android.graphics.Color.green(color) +
-            0.114 * android.graphics.Color.blue(color)
-        return luminance > 180.0
     }
 
     private fun frameMatch(): FrameLayout.LayoutParams {
@@ -360,28 +245,6 @@ object ModuleSettingsPageWindow {
         )
     }
 
-    private fun pageFromOverlay(overlay: FrameLayout): View? {
-        for (index in overlay.childCount - 1 downTo 0) {
-            val child = overlay.getChildAt(index)
-            if (child.tag != STATUS_BAR_FILL_TAG) {
-                return child
-            }
-        }
-        return null
-    }
-
-    private fun statusBarHeight(view: View): Int {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val inset = view.rootWindowInsets
-                ?.getInsetsIgnoringVisibility(android.view.WindowInsets.Type.statusBars())
-                ?.top
-                ?: 0
-            if (inset > 0) return inset
-        }
-        val resourceId = view.resources.getIdentifier("status_bar_height", "dimen", "android")
-        return if (resourceId > 0) view.resources.getDimensionPixelSize(resourceId) else 0
-    }
-
     private fun Activity.isDestroyedCompat(): Boolean {
         return Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN_MR1 && isDestroyed
     }
@@ -389,13 +252,22 @@ object ModuleSettingsPageWindow {
     private class Holder(
         val activity: Activity,
         val dialog: Dialog,
-        val overlay: FrameLayout,
+        val overlay: ModuleSystemBarFrame,
         var page: View,
+        var theme: PanelTheme,
         val createPage: (Activity, FrameLayout, PanelTheme, Any?) -> View,
         var onClosed: (String) -> Unit,
     ) {
+        val configuration = Configuration(activity.resources.configuration)
         var closed: Boolean = false
         var closeReason: String = "dismiss"
+
+        fun configureWindow(theme: PanelTheme) {
+            val window = dialog.window ?: return
+            window.setBackgroundDrawable(ColorDrawable(theme.panelBackground))
+            window.setDimAmount(0f)
+            overlay.configure(window, titleColor = theme.panelBackground, footerColor = theme.rowBackground)
+        }
 
         fun captureState(): Any? {
             return (page as? RestorablePage)?.captureRestoreState()
@@ -407,7 +279,6 @@ object ModuleSettingsPageWindow {
 
         fun detach() {
             dialog.setOnDismissListener(null)
-            overlay.animate().cancel()
             runCatching {
                 if (dialog.isShowing) {
                     dialog.dismiss()
@@ -418,8 +289,6 @@ object ModuleSettingsPageWindow {
             closed = true
         }
     }
-
-    private const val STATUS_BAR_FILL_TAG = "cwmhook_settings_status_bar_fill"
 
     private data class PendingRestore(
         val activityClassName: String,

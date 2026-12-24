@@ -18,7 +18,7 @@ object ReaderFontFeature {
         hookInstaller.retryDeferredHooks(module, classLoader, reason)
     }
 
-    fun startFontImport(activity: Activity) {
-        hookInstaller.startFontImport(activity)
+    fun startFontImport(activity: Activity, onImported: () -> Unit = {}) {
+        hookInstaller.startFontImport(activity, onImported)
     }
 }

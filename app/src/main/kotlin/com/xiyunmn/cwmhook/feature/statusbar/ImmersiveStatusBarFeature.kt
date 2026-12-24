@@ -3,6 +3,7 @@ package com.xiyunmn.cwmhook.feature.statusbar
 import android.app.Activity
 import android.content.Context
 import com.xiyunmn.cwmhook.core.runtime.HostProcessInspector
+import com.xiyunmn.cwmhook.feature.readerbg.ReaderBackgroundFeature
 import io.github.libxposed.api.XposedModule
 
 object ImmersiveStatusBarFeature {
@@ -16,5 +17,11 @@ object ImmersiveStatusBarFeature {
     fun prepareForHotReload(activities: List<Activity>) = runtime.close()
     internal fun notifyDetailHeroUpdated(activity: Activity, view: android.view.View) = runtime.captureHero(activity, view)
     internal fun invalidateDetailHeader(activity: Activity) = runtime.invalidateDetailHeader(activity)
-    internal fun restoreLiveWindows() = HostProcessInspector.activities().forEach { runtime.activityReady(it, it.hasWindowFocus()) }
+    internal fun readerBackgroundChanged(activity: Activity, backdrop: StatusBarReaderBackdrop?) =
+        runtime.readerBackgroundChanged(activity, backdrop)
+
+    internal fun restoreLiveWindows() = HostProcessInspector.activities().forEach { activity ->
+        if (StatusBarSceneResolver.reader(activity)) ReaderBackgroundFeature.restoreReader(activity)
+        runtime.activityReady(activity, activity.hasWindowFocus())
+    }
 }

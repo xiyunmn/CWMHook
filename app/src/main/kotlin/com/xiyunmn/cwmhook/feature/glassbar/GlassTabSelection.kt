@@ -1,208 +1,273 @@
 package com.xiyunmn.cwmhook.feature.glassbar
 
-import android.content.res.ColorStateList
-import android.graphics.Rect
+import android.graphics.RectF
+import android.os.Build
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.widget.RadioButton
 import android.widget.RadioGroup
 import com.xiyunmn.cwmhook.core.glass.GlassBackdropView
-import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
 import kotlin.math.abs
 
-/** Draggable glass selection using real RadioButton IDs and native click dispatch. */
+/** Activity dispatch gives native taps their original stream and cancels it once on takeover. */
 internal class GlassTabSelection(
     private val bar: RadioGroup,
     private val glass: GlassBackdropView,
 ) : AutoCloseable {
+    private enum class Stream { OUTSIDE, NATIVE, DRAGGING, CANCEL_PENDING, CANCELLED }
+
+    private class Slot(private val view: View) {
+        private val id = view.id
+        private val x = view.x
+        private val y = view.y
+        private val width = view.width
+        private val height = view.height
+        private val visibility = view.visibility
+        private val enabled = view.isEnabled
+
+        fun matches(current: View) = view === current && id == current.id && x == current.x && y == current.y &&
+            width == current.width && height == current.height && visibility == current.visibility && enabled == current.isEnabled
+    }
+
+    /** Reordering removes and re-adds the same buttons. Neither an index nor a view alone is stable. */
+    private class Pickup(bar: RadioGroup, val selected: RadioButton, val startX: Float) {
+        val width = bar.width
+        val height = bar.height
+        private val scrollX = bar.scrollX
+        private val slots = List(bar.childCount) { Slot(bar.getChildAt(it)) }
+
+        fun valid(bar: RadioGroup) = bar.checkedRadioButtonId == selected.id && bar.width == width &&
+            bar.height == height && bar.scrollX == scrollX && bar.childCount == slots.size &&
+            slots.indices.all { slots[it].matches(bar.getChildAt(it)) }
+    }
+
+    private val motion = glass.motion
+    private val haptics = GlassHaptics(bar)
+    var hapticsEnabled: Boolean
+        get() = haptics.enabled
+        set(value) { haptics.enabled = value }
+
     private val location = IntArray(2)
-    private val rect = Rect()
+    private val inset = 4f * bar.resources.displayMetrics.density
     private val slop = ViewConfiguration.get(bar.context).scaledTouchSlop
-    private val ownership = GlassViewOwnership()
-    private val translation = ownership.own({ bar.translationX }, { bar.translationX = it })
-    private var pickedUp: RadioButton? = null
-    private var startX = 0f
-    private var dragged = false
-    private var consumingGesture = false
-    private var hovered: RadioButton? = null
-    private var preview: GlassViewOwnership? = null
-    private var scaled: RadioButton? = null
-    private var scale: GlassViewOwnership? = null
-    private var scaleX: OwnedProperty<Float>? = null
-    private var scaleY: OwnedProperty<Float>? = null
-    private var progress = 0f
+    private val translation = OwnedProperty({ bar.translationX }, { bar.translationX = it })
+    private val highlight = if (Build.VERSION.SDK_INT >= 33 && glass.foreground != null) {
+        GlassTabHighlightContent(bar)
+    } else null
+    private val native = if (highlight == null) GlassNativeTabAppearance() else null
+    private var stream = Stream.OUTSIDE
+    private var pickup: Pickup? = null
+    private var preview: RadioButton? = null
     private var closed = false
 
     init {
-        glass.onInteractionProgress = ::scaleSelected
-        glass.onInteractionOffset = { offset -> translation.update { it + offset } }
-        glass.onSelectionPositionChanged = { if (dragged) preview(nearestToLens()) }
+        motion.onInteractionOffset = { offset -> translation.update { it + offset } }
+        if (native != null) glass.onInteractionProgress = { progress -> native.scale(preview ?: selected(), progress) }
     }
 
-    /** Ordinary taps stay native. A recognized drag sends one CANCEL before taking over the stream. */
     fun dispatchTouch(event: MotionEvent, dispatchNative: (MotionEvent) -> Boolean): Boolean {
         if (closed) return dispatchNative(event)
-        if (event.actionMasked == MotionEvent.ACTION_DOWN) consumingGesture = false
-        val wasConsuming = consumingGesture
-        observe(event.actionMasked, event.rawX, event.rawY)
-        val takeOver = !wasConsuming && dragged
-        consumingGesture = wasConsuming || dragged
-        val consumed = consumingGesture
-        if (takeOver) {
-            val cancel = MotionEvent.obtain(event).apply { action = MotionEvent.ACTION_CANCEL }
-            try { dispatchNative(cancel) } finally { cancel.recycle() }
-            // CANCEL clears the native pressed state and can rewrite a compound icon's state.
-            preview?.close()
-            preview = null
-            hovered = null
-            preview(nearestToLens())
-        }
-        val result = if (consumed) true else dispatchNative(event)
-        if (!closed) {
-            // Native UP/performClick can change the checked ID. Release toward that final tab.
-            update()
-            glass.observeTouch(event.actionMasked, event.rawX, event.rawY)
-        }
-        if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
-            consumingGesture = false
-        }
-        return result
-    }
+        val action = event.actionMasked
+        val x = event.rawX
+        val y = event.rawY
+        if (action == MotionEvent.ACTION_DOWN) begin(x, y, event.eventTime)
+        if (stream == Stream.OUTSIDE) return dispatchNative(event)
+        if (stream == Stream.CANCELLED) return true
 
-    private fun observe(action: Int, x: Float, y: Float) {
-        if (pickedUp != null && !validPickup()) clearDrag()
-        when (action) {
-            MotionEvent.ACTION_DOWN -> {
-                clearDrag()
-                val selected = selected() ?: return
-                if (!bar.isShown || !selected.isEnabled) return
-                selected.getLocationOnScreen(location)
-                val insideX = x >= location[0] && x < location[0] + selected.width
+        val start = pickup
+        if (action == MotionEvent.ACTION_CANCEL || action == MotionEvent.ACTION_POINTER_DOWN ||
+            event.pointerCount > 1 || !validTouch()) {
+            abortTouch()
+        }
+        if (stream == Stream.CANCEL_PENDING) {
+            stream = Stream.CANCELLED
+            if (action == MotionEvent.ACTION_CANCEL) return dispatchNative(event)
+            dispatchCancel(event, dispatchNative)
+            return true
+        }
+        if (stream == Stream.CANCELLED) return true
+
+        if (stream == Stream.NATIVE && start != null && action == MotionEvent.ACTION_MOVE &&
+            abs(x - start.startX) > slop) {
+            stream = Stream.DRAGGING
+            dispatchCancel(event, dispatchNative)
+            // A native CANCEL can rewrite the drawable state or even rebuild the row.
+            if (closed || stream != Stream.DRAGGING) return true
+            if (!validTouch()) {
+                abortTouch()
+                return true
+            }
+            // During a click animation the picked-up lens can still be over the previous tab.
+            preview?.let { native?.preview(start.selected, it) }
+        }
+
+        val handled = if (stream == Stream.DRAGGING) {
+            if (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_UP) {
                 bar.getLocationOnScreen(location)
-                if (insideX && y >= location[1] && y < location[1] + bar.height && glass.beginSelectionDrag(x)) {
-                    pickedUp = selected
-                    startX = x
-                }
+                motion.moveSelectionDrag(x - location[0], event.eventTime)
+                if (action == MotionEvent.ACTION_UP) drop(requireNotNull(start))
+                else movePreview(requireNotNull(start))
             }
-            MotionEvent.ACTION_MOVE -> if (pickedUp != null) {
-                if (abs(x - startX) > slop) dragged = true
-                if (dragged) {
-                    glass.moveSelectionDrag(x)
-                    preview(nearestToLens())
-                }
+            true
+        } else {
+            val result = dispatchNative(event)
+            if (!closed && stream == Stream.NATIVE && action == MotionEvent.ACTION_UP) {
+                endTouch()
+                update()
+                if (start != null) motion.releaseSelectionDrag(dropped = false)
             }
-            MotionEvent.ACTION_UP -> {
-                val target = if (dragged && validPickup()) nearestToLens() else null
-                clearDrag(releaseVisual = false)
-                if (target != null && target !== selected()) {
-                    val previousId = bar.checkedRadioButtonId
-                    target.performClick()
-                    ModuleFileLogger.i("CWMHook.GlassBars", "Tab drag committed: from=$previousId to=${target.id}")
-                }
-                scaleSelected(progress)
-            }
-            MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> clearDrag()
+            result
+        }
+        if (!closed) glass.observeTouch(action, x, y)
+        return handled
+    }
+
+    private fun begin(x: Float, y: Float, eventTime: Long) {
+        if (stream == Stream.NATIVE || stream == Stream.DRAGGING) abortTouch()
+        stream = Stream.OUTSIDE
+        if (!bar.isShown || !bar.isEnabled || bar.alpha <= 0f) return
+        bar.getLocationOnScreen(location)
+        val localX = x - location[0]
+        val localY = y - location[1]
+        if (localX < 0f || localX >= bar.width || localY < 0f || localY >= bar.height) return
+        stream = Stream.NATIVE
+        val tab = selected() ?: return
+        if (tab.isEnabled && motion.hitSelection(localX, localY) && motion.beginSelectionDrag(localX, eventTime)) {
+            pickup = Pickup(bar, tab, x)
+            preview = nearestTab()
         }
     }
 
-    private fun selected(): RadioButton? = bar.findViewById<RadioButton>(bar.checkedRadioButtonId)
-        ?.takeIf { it.parent === bar && it.visibility == View.VISIBLE && it.width > 0 }
+    private fun dispatchCancel(event: MotionEvent, dispatchNative: (MotionEvent) -> Boolean) {
+        val cancel = MotionEvent.obtain(event)
+        try {
+            cancel.action = MotionEvent.ACTION_CANCEL
+            dispatchNative(cancel)
+        } finally {
+            cancel.recycle()
+        }
+    }
 
-    private fun validPickup(): Boolean = pickedUp?.let {
-        bar.isShown && it.parent === bar && it.visibility == View.VISIBLE && it.isEnabled && it.id == bar.checkedRadioButtonId
-    } == true
+    private fun validTouch(): Boolean {
+        if (!bar.isShown || !bar.isEnabled || bar.alpha <= 0f) return false
+        val start = pickup ?: return true
+        return motion.selectionDragActive && start.valid(bar)
+    }
 
-    private fun nearestToLens(): RadioButton? {
-        val center = glass.selectionCenterX ?: return null
+    private fun movePreview(start: Pickup) {
+        val candidate = nearestTab() ?: return
+        val previous = preview
+        if (candidate === previous) return
+        val center = motion.selectionCenterX ?: return
+        if (previous != null && abs(center - candidate.center()) + inset >= abs(center - previous.center())) return
+        preview = candidate
+        native?.preview(start.selected, candidate)
+        native?.scale(candidate, motion.progress)
+        haptics.tick()
+    }
+
+    private fun drop(start: Pickup) {
+        // UP can be newer than the last MOVE. Commit its rendered center without tick hysteresis.
+        val target = nearestTab()
+        val targetId = target?.id ?: View.NO_ID
+        val bounds = target?.let(::selectionBounds)
+        endTouch()
+        if (target != null && bounds != null && targetId != bar.checkedRadioButtonId) target.performClick()
+        if (closed || !motion.selectionDragActive) return
+        val matched = bounds != null && bar.checkedRadioButtonId == targetId
+        // Native click listeners may re-layout or replace every button synchronously.
+        if (matched && bar.width == start.width && bar.height == start.height) {
+            syncSelection(bounds)
+        } else update()
+        motion.releaseSelectionDrag(dropped = matched)
+        if (matched) haptics.confirm()
+    }
+
+    private fun selected(): RadioButton? {
+        val id = bar.checkedRadioButtonId
+        if (id == View.NO_ID) return null
+        val tab = bar.findViewById<View>(id) as? RadioButton ?: return null
+        return tab.takeIf { it.parent === bar && it.visibility == View.VISIBLE && it.width > 0 && it.height > 0 }
+    }
+
+    private fun RadioButton.center() = x - bar.scrollX + width / 2f
+
+    private fun enabledTab(index: Int): RadioButton? {
+        val tab = bar.getChildAt(index) as? RadioButton ?: return null
+        return tab.takeIf { it.visibility == View.VISIBLE && it.isEnabled && it.id != View.NO_ID &&
+            it.width > 0 && it.height > 0 }
+    }
+
+    private fun nearestTab(): RadioButton? {
+        val center = motion.selectionCenterX ?: return null
         var nearest: RadioButton? = null
         var distance = Float.MAX_VALUE
         for (index in 0 until bar.childCount) {
-            val tab = bar.getChildAt(index) as? RadioButton ?: continue
-            if (tab.visibility != View.VISIBLE || !tab.isEnabled || tab.width <= 0) continue
-            val delta = abs(center - tab.left - tab.translationX + bar.scrollX - tab.width / 2f)
-            if (delta < distance) { distance = delta; nearest = tab }
+            val tab = enabledTab(index) ?: continue
+            val delta = abs(center - tab.center())
+            if (delta < distance) {
+                distance = delta
+                nearest = tab
+            }
         }
         return nearest
     }
 
-    private fun preview(target: RadioButton?) {
-        if (hovered === target) return
-        preview?.close()
-        preview = null
-        hovered = target
-        val selected = selected()
-        if (target != null && selected != null && target !== selected) {
-            preview = GlassViewOwnership().also { ownership ->
-                listOf(selected, target).forEach { tab ->
-                    // Do not call setChecked: that would notify the host and navigate during a drag.
-                    // State arrays can contain a trailing zero slot reserved for CompoundButton.
-                    // Zero terminates a state set, so append checked only after removing it.
-                    val state = tab.drawableState.filter { it != 0 && it != android.R.attr.state_checked }.toMutableList()
-                    if (tab === target) state += android.R.attr.state_checked
-                    val desired = state.toIntArray()
-                    val color = tab.textColors.getColorForState(desired, tab.currentTextColor)
-                    ownership.own({ tab.textColors }, { tab.setTextColor(it) }).set(ColorStateList.valueOf(color))
-                    (tab.compoundDrawables.toList() + tab.compoundDrawablesRelative.toList()).filterNotNull().distinct().forEach { icon ->
-                        ownership.own({ icon.state }, { icon.state = it }).set(desired)
-                    }
-                }
-            }
-        }
-        scaleSelected(progress)
-    }
-
-    private fun scaleSelected(value: Float) {
-        progress = value
-        val target = hovered ?: selected()
-        if (target !== scaled || value <= 0f) {
-            scale?.close()
-            scale = null
-            scaled = null
-            scaleX = null
-            scaleY = null
-        }
-        if (closed || value <= 0f || target == null) return
-        if (scale == null) {
-            scaled = target
-            scale = GlassViewOwnership().also {
-                scaleX = it.own({ target.scaleX }, { target.scaleX = it })
-                scaleY = it.own({ target.scaleY }, { target.scaleY = it })
-            }
-        }
-        scaleX?.update { it * (1f + value * 0.20f) }
-        scaleY?.update { it * (1f + value * 0.20f) }
+    private fun selectionBounds(tab: RadioButton): RectF? {
+        val left = tab.x - bar.scrollX
+        val bounds = RectF(maxOf(left, 0f), 0f, minOf(left + tab.width, bar.width.toFloat()), bar.height.toFloat())
+        return bounds.takeUnless { it.isEmpty }
     }
 
     fun update() {
         if (closed) return
-        if (pickedUp != null && !validPickup()) clearDrag()
-        val selected = selected()
-        if (selected == null) {
-            glass.clearSelection()
-            return
-        }
-        selected.getDrawingRect(rect)
-        bar.offsetDescendantRectToMyCoords(selected, rect)
-        val inset = bar.dp(4).toFloat()
-        glass.setSelection(rect.left + inset, inset, rect.right - inset, bar.height - inset)
+        if (pickup != null && !validTouch()) abortTouch()
+        syncSelection()
     }
 
-    private fun clearDrag(releaseVisual: Boolean = true) {
-        preview?.close()
+    private fun syncSelection(dropBounds: RectF? = null) {
+        val selected = selected()
+        val bounds = selected?.let(::selectionBounds)
+        glass.setTabContent(if (bounds != null) highlight?.read(selected) else null)
+        native?.scale(preview ?: selected, motion.progress)
+        if (bounds == null) {
+            if (dropBounds != null) {
+                motion.setSelection(dropBounds.left, dropBounds.top, dropBounds.right, dropBounds.bottom)
+            } else if (!motion.selectionDragActive && !motion.running) motion.clearSelection()
+            return
+        }
+        var first = Float.POSITIVE_INFINITY
+        var last = Float.NEGATIVE_INFINITY
+        for (index in 0 until bar.childCount) {
+            val center = enabledTab(index)?.center() ?: continue
+            first = minOf(first, center)
+            last = maxOf(last, center)
+        }
+        motion.setSelectionTravelRange(first, last)
+        motion.setSelection(bounds.left, bounds.top, bounds.right, bounds.bottom)
+    }
+
+    private fun endTouch() {
+        pickup = null
         preview = null
-        hovered = null
-        pickedUp = null
-        dragged = false
-        if (releaseVisual) glass.cancelSelectionDrag()
-        scaleSelected(progress)
+        native?.clearPreview()
+        stream = Stream.OUTSIDE
+    }
+
+    private fun abortTouch() {
+        val pending = stream == Stream.NATIVE || stream == Stream.CANCEL_PENDING
+        endTouch()
+        stream = if (pending) Stream.CANCEL_PENDING else Stream.CANCELLED
+        motion.cancelSelectionDrag()
+        native?.scale(selected(), motion.progress)
     }
 
     fun cancelTouch() {
-        consumingGesture = false
-        clearDrag()
-        scaleSelected(0f)
-        translation.update { it }
+        if (stream != Stream.OUTSIDE) abortTouch()
+        motion.reset()
+        native?.close()
+        translation.close()
     }
 
     override fun close() {
@@ -210,8 +275,8 @@ internal class GlassTabSelection(
         closed = true
         cancelTouch()
         glass.onInteractionProgress = null
-        glass.onInteractionOffset = null
-        glass.onSelectionPositionChanged = null
-        ownership.close()
+        motion.onInteractionOffset = null
+        glass.setTabContent(null)
+        highlight?.close()
     }
 }

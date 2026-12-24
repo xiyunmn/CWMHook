@@ -22,7 +22,9 @@ import android.widget.RadioGroup
 import android.widget.RelativeLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import com.xiyunmn.cwmhook.config.glassbar.GlassBarDimensions
 import com.xiyunmn.cwmhook.config.glassbar.GlassBarsConfig
+import com.xiyunmn.cwmhook.config.glassbar.GlassBarsConfigStore
 import com.xiyunmn.cwmhook.core.glass.GlassBackdropView
 import com.xiyunmn.cwmhook.host.CiweiMaoIds
 import com.xiyunmn.cwmhook.host.CiweiMaoPackages
@@ -61,7 +63,7 @@ class GlassBarSessionTest {
     private val nativeBackground = ColorDrawable(Color.WHITE)
     private val config = GlassBarsConfig(
         mainEnabled = true, detailEnabled = true, catalogEnabled = true,
-        blur = false, refraction = false, highlight = false, shadow = false, tilt = false, press = false,
+        blurRadiusDp = 0, refractionPercent = 0, highlightPercent = 0, shadowPercent = 0, tilt = false, press = false,
     )
 
     private fun named(view: View, name: String): View = view.apply {
@@ -200,17 +202,17 @@ class GlassBarSessionTest {
         assertFalse(layer().isFocusable)
         assertEquals(View.IMPORTANT_FOR_ACCESSIBILITY_NO, layer().importantForAccessibility)
         assertEquals(800, source.height)
-        assertEquals(64, bar.height)
-        assertEquals(40, barParams().leftMargin)
-        assertEquals(12, barParams().bottomMargin)
-        assertEquals(7 + 64 + 12, scroll.paddingBottom)
+        assertEquals(58, bar.height)
+        assertEquals(20, barParams().leftMargin)
+        assertEquals(20, barParams().bottomMargin)
+        assertEquals(7 + 58 + 20, scroll.paddingBottom)
         assertFalse(scroll.clipToPadding)
         assertNull(bar.background)
         assertFalse(bar.clipToOutline)
         assertFalse(bar.clipToPadding)
         assertFalse(bar.clipChildren)
         repeat(3) { session?.update(config); settle(8) }
-        assertEquals(83, scroll.paddingBottom)
+        assertEquals(85, scroll.paddingBottom)
         assertEquals(1, (0 until parent.childCount).count { parent.getChildAt(it) is GlassBackdropView })
         button.performClick()
         assertEquals(id, tabs.checkedRadioButtonId)
@@ -237,6 +239,41 @@ class GlassBarSessionTest {
     }
 
     @Test
+    fun changingMainDimensionsDoesNotAccumulateMarginsOrResizeOtherLocations() {
+        create()
+        val custom = config.copy(main = GlassBarDimensions(68, 80, 34))
+        session?.update(custom)
+        settle()
+        assertEquals(68, bar.height)
+        assertEquals(320, bar.width)
+        assertEquals(34, barParams().bottomMargin)
+        assertEquals(7 + 68 + 34, scroll.paddingBottom)
+        session?.update(config)
+        settle()
+        assertEquals(58, bar.height)
+        assertEquals(360, bar.width)
+        assertEquals(7 + 58 + 20, scroll.paddingBottom)
+        assertEquals(config.catalog, custom.catalog)
+        assertEquals(config.detail, custom.detail)
+    }
+
+    @Test
+    fun legacyEffectSwitchesAndDisabledLocationsSurviveNumericSettings() {
+        val prefs = activity.getSharedPreferences("cwmhook_glass_bars", 0)
+        prefs.edit().putBoolean("main_enabled", true).putBoolean("shadow", false)
+            .putBoolean("blur", false).putBoolean("tilt", false).commit()
+        val legacy = GlassBarsConfigStore.read(prefs)
+        assertEquals(0, legacy.blurRadiusDp)
+        assertEquals(0, legacy.shadowPercent)
+        assertFalse(legacy.tilt)
+        val adjusted = legacy.copy(main = GlassBarDimensions(52, 0, -1), blurRadiusDp = 9, haptics = false)
+        assertTrue(GlassBarsConfigStore.writeLocal(activity, adjusted.toggleAll()))
+        val paused = GlassBarsConfigStore.readLocal(activity)
+        assertFalse(GlassBarKind.MAIN.enabled(paused))
+        assertEquals(adjusted, paused.toggleAll())
+    }
+
+    @Test
     fun mainDetachRestoresTheHostsOwnClippingPolicyAndOutline() {
         create(attach = false)
         bar.outlineProvider = ViewOutlineProvider.BOUNDS
@@ -258,6 +295,7 @@ class GlassBarSessionTest {
 
     @Test
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(sdk = [32])
     fun enlargedEdgeTabIconsRenderFullyAcrossTheNativeTopPadding() {
         create(attach = false)
         val tabs = bar as RadioGroup
@@ -322,6 +360,8 @@ class GlassBarSessionTest {
                 expected.recycle()
                 actual.recycle()
                 touch(MotionEvent.ACTION_CANCEL)
+                // Cancellation settles on the same frame clock as a normal release.
+                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
             }
             assertEquals(1f, tab.scaleX, 0f)
             assertEquals(1f, tab.scaleY, 0f)
@@ -345,9 +385,9 @@ class GlassBarSessionTest {
         scroll.setPadding(8, 9, 10, 20)
         settle()
         assertEquals(800, source.height)
-        assertEquals(20 + 76, scroll.paddingBottom)
-        assertEquals(16, barParams().leftMargin)
-        assertEquals(788f, bar.y + bar.height, 0f)
+        assertEquals(20 + 78, scroll.paddingBottom)
+        assertEquals(20, barParams().leftMargin)
+        assertEquals(780f, bar.y + bar.height, 0f)
         assertEquals(bar.width + 2 * layer().halo, layer().width)
         assertEquals(0f, requireNotNull(divider).alpha, 0f)
         assertNotSame(hostActionBackground, action.background)
@@ -378,7 +418,7 @@ class GlassBarSessionTest {
         settle()
         assertEquals(49, source.top)
         assertEquals(800, source.bottom)
-        assertEquals(83, scroll.paddingBottom)
+        assertEquals(85, scroll.paddingBottom)
         assertTrue(download.width >= 96)
         assertEquals(bar.width + 2 * layer().halo, layer().width)
         assertTrue(export.width >= 96)
@@ -436,7 +476,7 @@ class GlassBarSessionTest {
         settle()
         assertEquals(7, old.paddingBottom)
         assertTrue(old.clipToPadding)
-        assertEquals(3 + 76, next.paddingBottom)
+        assertEquals(3 + 78, next.paddingBottom)
         assertEquals(11, nested.paddingBottom)
         assertTrue(nested.clipToPadding)
         session?.close()
@@ -461,7 +501,7 @@ class GlassBarSessionTest {
         assertEquals(bar.y, layer().y + layer().halo, 0f)
         assertEquals(bar.alpha, layer().alpha, 0f)
         assertEquals(bar.elevation, layer().elevation, 0f)
-        assertEquals(7 + 76 + 6, scroll.paddingBottom)
+        assertEquals(7 + 78 + 6, scroll.paddingBottom)
     }
 
     @Test
@@ -469,16 +509,16 @@ class GlassBarSessionTest {
         create(GlassBarKind.CATALOG)
         parentTop = 80
         settle()
-        assertEquals(92, barParams().bottomMargin)
-        assertEquals(788, parentTop + bar.bottom)
-        assertEquals(7 + 64 + 12 + 80, scroll.paddingBottom)
+        assertEquals(100, barParams().bottomMargin)
+        assertEquals(780, parentTop + bar.bottom)
+        assertEquals(7 + 58 + 20 + 80, scroll.paddingBottom)
         parentTop = 0
         screenWidth = 800
         screenHeight = 400
         settle()
-        assertEquals(560, bar.width)
-        assertEquals(388, bar.bottom)
-        assertEquals(83, scroll.paddingBottom)
+        assertEquals(720, bar.width)
+        assertEquals(380, bar.bottom)
+        assertEquals(85, scroll.paddingBottom)
     }
 
     @Test
@@ -488,8 +528,8 @@ class GlassBarSessionTest {
             session?.close()
             settle()
             attach(GlassBarKind.MAIN)
-            assertEquals(83, scroll.paddingBottom)
-            assertEquals(3, parent.childCount)
+            assertEquals(85, scroll.paddingBottom)
+            assertEquals(4, parent.childCount)
         }
         val glass = layer()
         parent.removeView(bar)
@@ -515,8 +555,8 @@ class GlassBarSessionTest {
     @Config(sdk = [28])
     fun olderAndroidRetainsFloatingControlsWithoutLoadingTheNewRenderer() {
         create()
-        assertEquals(64, bar.height)
-        assertEquals(83, scroll.paddingBottom)
+        assertEquals(58, bar.height)
+        assertEquals(85, scroll.paddingBottom)
         val renderer = GlassBackdropView::class.java.getDeclaredField("renderer").apply { isAccessible = true }
         assertNull(renderer.get(layer()))
         val button = (bar as RadioGroup).getChildAt(0)

@@ -14,7 +14,7 @@ import com.xiyunmn.cwmhook.ui.bottomtab.BottomTabDragController
 import com.xiyunmn.cwmhook.ui.bottomtab.BottomTabPanelState
 import com.xiyunmn.cwmhook.ui.common.PanelTheme
 import com.xiyunmn.cwmhook.ui.common.dp
-import com.xiyunmn.cwmhook.ui.common.edgeGlowBackground
+import com.xiyunmn.cwmhook.ui.common.settingsPressBackground
 import com.xiyunmn.cwmhook.ui.icons.IconType
 import com.xiyunmn.cwmhook.ui.icons.InlineIconView
 
@@ -37,7 +37,7 @@ internal class ModuleSettingsBottomTabRows(
         val row = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = edgeGlowBackground(activity, theme.rowBackground, theme.accent)
+            background = settingsPressBackground(activity, theme.rowBackground, theme.accent)
             setPadding(dp(activity, 12), 0, dp(activity, 10), 0)
         }
         val dragHandle = FrameLayout(activity).apply {

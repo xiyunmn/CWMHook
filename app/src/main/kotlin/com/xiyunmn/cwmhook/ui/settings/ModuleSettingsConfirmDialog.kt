@@ -12,7 +12,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import com.xiyunmn.cwmhook.ui.common.PanelTheme
 import com.xiyunmn.cwmhook.ui.common.dp
-import com.xiyunmn.cwmhook.ui.common.edgeGlowBackground
+import com.xiyunmn.cwmhook.ui.common.settingsPressBackground
 import kotlin.math.min
 
 internal class ModuleSettingsConfirmDialog(
@@ -92,7 +92,7 @@ internal class ModuleSettingsConfirmDialog(
             textSize = 15f
             gravity = Gravity.CENTER
             setTextColor(color)
-            background = edgeGlowBackground(activity, theme.rowBackground, theme.accent)
+            background = settingsPressBackground(activity, theme.rowBackground, theme.accent)
             isClickable = true
             setOnClickListener { onClick() }
         }

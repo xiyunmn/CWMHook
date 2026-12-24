@@ -4,8 +4,9 @@ import android.app.Activity
 import android.app.Dialog
 import android.graphics.Color
 import android.graphics.Typeface
-import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.GradientDrawable
+import android.os.Handler
+import android.os.Looper
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
@@ -14,12 +15,15 @@ import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.Window
+import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
+import android.widget.Toast
 import com.xiyunmn.cwmhook.config.readerbg.ReaderBackgroundConfig
 import com.xiyunmn.cwmhook.config.readerbg.ReaderBackgroundConfigStore
 import com.xiyunmn.cwmhook.config.readerbg.ReaderBgNightPolicy
@@ -28,7 +32,12 @@ import com.xiyunmn.cwmhook.config.readerbg.ReaderBgType
 import com.xiyunmn.cwmhook.core.XposedCompat
 import com.xiyunmn.cwmhook.core.hostui.HostActionUi
 import com.xiyunmn.cwmhook.core.hostui.HostSkinPalette
-import com.xiyunmn.cwmhook.core.hostui.HostSkinResolver
+import com.xiyunmn.cwmhook.core.hostui.ScrollingSeekBar
+import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
+import com.xiyunmn.cwmhook.core.runtime.ModuleLifetime
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
 
 /**
@@ -40,32 +49,62 @@ import kotlin.math.roundToInt
 internal class ReaderBackgroundQuickSheet(
     private val activity: Activity,
     private val onChanged: () -> Unit,
-    private val onOpenFullManager: () -> Unit,
+    private val onOpenFullManager: (Boolean) -> Unit,
 ) {
     private var dialog: Dialog? = null
     private var rootContainer: LinearLayout? = null
-    private var editingNightSlot: Boolean = HostSkinResolver.currentSkinKey(activity) == "night"
+    private var editingNightSlot = false
+    private lateinit var config: ReaderBackgroundConfig
+    private var pendingImage: ReaderBgPreset? = null
+    private var selectedPreview: ImageView? = null
+    private var pendingWrites = 0
+    private var afterSave: (() -> Unit)? = null
+    private val main = Handler(Looper.getMainLooper())
+    private val saveSliders = Runnable { flushSliders() }
+
+    private fun ownerAlive() = !XposedCompat.isRetiring() && !activity.isFinishing && !activity.isDestroyed
 
     fun show() {
-        if (XposedCompat.isRetiring() || activity.isFinishing || activity.isDestroyed) return
-        if (dialog?.isShowing == true) return
-        editingNightSlot = HostSkinResolver.currentSkinKey(activity) == "night"
+        if (!ownerAlive() || dialog != null) return
         val d = Dialog(activity).apply {
             requestWindowFeature(Window.FEATURE_NO_TITLE)
             setCanceledOnTouchOutside(true)
         }
+        dialog = d
+        // 与上一次关闭时的保存共用串行队列，快速重开也能读到最新值。
+        configTask({ ReaderBackgroundConfigStore.readLocal(activity.applicationContext) }) { loaded ->
+            if (dialog !== d || !ownerAlive()) return@configTask
+            if (loaded == null) {
+                dialog = null
+                Toast.makeText(activity, "读取阅读背景失败", Toast.LENGTH_SHORT).show()
+                return@configTask
+            }
+            config = loaded
+            showContent(d)
+        }
+    }
+
+    private fun showContent(d: Dialog) {
         val palette = HostSkinPalette.from(activity)
+        editingNightSlot = palette.night
         val container = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(10), dp(16), dp(18))
         }
         rootContainer = container
         rebuildContent(container, palette)
-        d.setContentView(container)
-        d.setOnDismissListener {
-            dialog = null
-            rootContainer = null
+        val scroll = object : ScrollView(activity) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                // 内容较高时仍留出抽屉外的点击区域，随横竖屏和分屏重新测量。
+                val heightSpec = if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.AT_MOST) {
+                    MeasureSpec.makeMeasureSpec(MeasureSpec.getSize(heightMeasureSpec) * 9 / 10, MeasureSpec.AT_MOST)
+                } else heightMeasureSpec
+                super.onMeasure(widthMeasureSpec, heightSpec)
+            }
         }
+        scroll.addView(container, ViewGroup.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        d.setContentView(scroll)
+        d.setOnDismissListener { if (dialog === d) release() }
         d.window?.apply {
             setBackgroundDrawable(GradientDrawable().apply {
                 setColor(palette.rowBackground)
@@ -73,22 +112,34 @@ internal class ReaderBackgroundQuickSheet(
                 cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
             })
             setGravity(Gravity.BOTTOM)
-            setDimAmount(0.16f)
+            clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
             setLayout(MATCH_PARENT, WRAP_CONTENT)
         }
-        d.show()
-        dialog = d
+        runCatching { d.show() }.onFailure {
+            release()
+            ModuleFileLogger.w(TAG, "Cannot show reader background sheet", it)
+        }
     }
 
     fun dismiss() {
-        dialog?.let { if (it.isShowing) runCatching { it.dismiss() } }
+        val d = dialog ?: return
+        d.setOnDismissListener(null)
+        release()
+        if (d.isShowing) runCatching { d.dismiss() }
+    }
+
+    private fun release() {
         dialog = null
         rootContainer = null
+        selectedPreview = null
+        afterSave = null
+        flushSliders()
     }
 
     private fun rebuildContent(container: LinearLayout, palette: HostSkinPalette) {
+        selectedPreview = null
         container.removeAllViews()
-        val config = ReaderBackgroundConfigStore.readLocal(activity)
+        val nativeNight = editingNightSlot && config.nightPolicy == ReaderBgNightPolicy.AUTO_PAUSE
         val active = if (editingNightSlot) config.nightPreset() else config.dayPreset()
         val surfaceFill = if (palette.night) 0xFF2B2B2B.toInt() else 0xFFF2F3F5.toInt()
         val accentSoft = HostActionUi.withAlpha(palette.accent, if (palette.night) 0x30 else 0x1A)
@@ -132,7 +183,7 @@ internal class ReaderBackgroundQuickSheet(
             }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginEnd = dp(8) })
 
             addView(TextView(activity).apply {
-                text = "管理与新建 →"
+                text = "管理背景"
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
                 typeface = Typeface.DEFAULT_BOLD
                 setTextColor(palette.buttonText)
@@ -142,10 +193,10 @@ internal class ReaderBackgroundQuickSheet(
                     rippleColor = HostActionUi.withAlpha(palette.buttonText, 0x33),
                     radiusPx = dp(13).toFloat(),
                 )
-                setOnClickListener { onOpenFullManager() }
+                setOnClickListener { whenSaved { onOpenFullManager(editingNightSlot) } }
             }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
         }
-        container.addView(header, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(10) })
+        container.addView(scrollableRow(header), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(10) })
 
         // 日间/夜间槽位切换 + 导入图片按钮
         val slotRow = LinearLayout(activity).apply {
@@ -154,6 +205,7 @@ internal class ReaderBackgroundQuickSheet(
             fun slotChip(label: String, night: Boolean) = TextView(activity).apply {
                 val on = editingNightSlot == night
                 text = label
+                isSelected = on
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
                 typeface = if (on) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
                 setTextColor(if (on) palette.accentText else palette.secondaryText)
@@ -166,169 +218,146 @@ internal class ReaderBackgroundQuickSheet(
                     strokeWidthPx = dp(1).coerceAtLeast(1),
                 )
                 setOnClickListener {
-                    if (editingNightSlot != night) {
-                        editingNightSlot = night
-                        rootContainer?.let { rebuildContent(it, HostSkinPalette.from(activity)) }
-                    }
+                    if (editingNightSlot == night) return@setOnClickListener
+                    updateConfig(config, nextNight = night)
                 }
             }
-            addView(slotChip("日间背景", false), LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
-            addView(slotChip("夜间背景", true), LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = dp(8) })
+            addView(slotChip("日间", false), LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+            addView(slotChip("夜间", true), LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = dp(8) })
             addView(View(activity), LinearLayout.LayoutParams(0, 1, 1f))
             addView(TextView(activity).apply {
-                text = "+ 导入照片"
+                text = "＋ 导入图片"
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
                 typeface = Typeface.DEFAULT_BOLD
                 setTextColor(palette.accentText)
                 setPadding(dp(11), dp(5), dp(11), dp(5))
                 background = HostActionUi.ripplePillDrawable(accentSoft, ripple, dp(11).toFloat())
                 setOnClickListener {
-                    ReaderBackgroundImporter.launch(activity, targetNightSlot = editingNightSlot) { _, _ ->
-                        onChanged()
-                        rootContainer?.let { rebuildContent(it, HostSkinPalette.from(activity)) }
-                    }
+                    val night = editingNightSlot
+                    whenSaved { importPhoto(night) }
                 }
             }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
         }
-        container.addView(slotRow, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(10) })
+        container.addView(scrollableRow(slotRow), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(10) })
 
-        // 夜间策略一行
-        val policyRow = LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            ReaderBgNightPolicy.entries.forEachIndexed { idx, policy ->
-                val selected = config.nightPolicy == policy
-                addView(TextView(activity).apply {
-                    text = policy.label
-                    gravity = Gravity.CENTER
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-                    typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-                    setTextColor(if (selected) palette.accentText else palette.secondaryText)
-                    setPadding(dp(6), dp(6), dp(6), dp(6))
-                    background = HostActionUi.ripplePillDrawable(
-                        fillColor = if (selected) accentSoft else surfaceFill,
-                        rippleColor = ripple,
-                        radiusPx = dp(9).toFloat(),
-                    )
-                    setOnClickListener {
-                        if (config.nightPolicy != policy) updateConfig(config.copy(nightPolicy = policy))
-                    }
-                }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply {
-                    if (idx > 0) marginStart = dp(6)
-                })
-            }
+        if (nativeNight) {
+            container.addView(TextView(activity).apply {
+                text = "夜间使用刺猬猫默认背景，选择下方背景可更换"
+                textSize = 12f
+                setTextColor(palette.secondaryText)
+                setPadding(0, 0, 0, dp(8))
+            })
         }
-        container.addView(policyRow, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(12) })
-
-        // 横向缩略方案卡（优先展示自定义项 + 当前槽位对应预设 + 另一套预设）
         val orderedPresets = buildList {
-            addAll(config.customItems)
-            if (editingNightSlot) {
-                addAll(ReaderBackgroundConfig.BUILT_IN_NIGHT_PRESETS)
-                addAll(ReaderBackgroundConfig.BUILT_IN_DAY_PRESETS)
-            } else {
-                addAll(ReaderBackgroundConfig.BUILT_IN_DAY_PRESETS)
-                addAll(ReaderBackgroundConfig.BUILT_IN_NIGHT_PRESETS)
-            }
+            config.customItems.mapTo(this) { config.presetFor(it, editingNightSlot) }
+            addAll(ReaderBackgroundConfig.orderedColors(editingNightSlot))
         }
         val strip = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
+        var selectedThumb: View? = null
         for (preset in orderedPresets) {
-            strip.addView(buildPresetThumb(preset, selected = config.enabled && preset.id == active.id, palette) {
-                val next = if (editingNightSlot) {
-                    config.copy(enabled = true, nightActiveId = preset.id)
-                } else {
-                    config.copy(enabled = true, dayActiveId = preset.id)
-                }
-                updateConfig(next)
-            })
+            val selected = config.enabled && !nativeNight && preset.id == active.id
+            val thumb = buildPresetThumb(preset, selected, palette) {
+                updateConfig(config.select(preset, editingNightSlot))
+            }
+            if (selected) selectedThumb = thumb
+            strip.addView(thumb)
         }
-        val scroll = HorizontalScrollView(activity).apply {
-            isHorizontalScrollBarEnabled = false
-            overScrollMode = View.OVER_SCROLL_NEVER
-            addView(strip, ViewGroup.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+        val scroll = scrollableRow(strip)
+        selectedThumb?.let { thumb ->
+            scroll.addOnLayoutChangeListener { _, left, _, right, _, oldLeft, _, oldRight, _ ->
+                if (right - left != oldRight - oldLeft) {
+                    scroll.scrollTo(thumb.left - (scroll.width - thumb.width) / 2, 0)
+                }
+            }
         }
         container.addView(scroll, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(10) })
 
         // 图片背景实时微调（遮罩柔化度 + 柔焦模糊度 + 文字色调）
-        if (config.enabled && active.type == ReaderBgType.IMAGE && !active.builtIn) {
+        if (config.enabled && !nativeNight && active.type == ReaderBgType.IMAGE && !active.builtIn) {
             val sliderCard = LinearLayout(activity).apply {
                 orientation = LinearLayout.VERTICAL
                 background = HostActionUi.pillDrawable(surfaceFill, palette.divider, dp(1).coerceAtLeast(1), dp(12).toFloat())
                 setPadding(dp(12), dp(8), dp(12), dp(8))
             }
-            val pctLabel = TextView(activity).apply {
-                text = "${(active.overlayAlpha * 100 / 255f).roundToInt()}%"
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                typeface = Typeface.DEFAULT_BOLD
-                setTextColor(palette.accentText)
-            }
-            sliderCard.addView(LinearLayout(activity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                addView(TextView(activity).apply {
-                    text = "图片遮罩柔化"
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-                    setTextColor(palette.primaryText)
-                }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-                addView(pctLabel)
-            })
-            sliderCard.addView(SeekBar(activity).apply {
-                max = 215
-                progress = active.overlayAlpha.coerceIn(0, 215)
-                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                    override fun onProgressChanged(sb: SeekBar?, value: Int, fromUser: Boolean) {
-                        pctLabel.text = "${(value * 100 / 255f).roundToInt()}%"
-                        if (fromUser) {
-                            val latest = ReaderBackgroundConfigStore.readLocal(activity)
-                            val cur = latest.customItems.firstOrNull { it.id == active.id } ?: active
-                            updateCustomPreset(latest, cur.copy(overlayAlpha = value), rebuild = false)
-                        }
-                    }
-                    override fun onStartTrackingTouch(sb: SeekBar?) = Unit
-                    override fun onStopTrackingTouch(sb: SeekBar?) = Unit
+            // 两个滑块和色调共享这一份图片草稿，保存回调不回填旧的控件值。
+            var image = active
+            fun addSlider(
+                label: String,
+                initial: Int,
+                limit: Int,
+                format: (Int) -> String,
+                adjust: ReaderBgPreset.(Int) -> ReaderBgPreset,
+            ) {
+                val valueLabel = TextView(activity).apply {
+                    text = format(initial)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(palette.accentText)
+                }
+                sliderCard.addView(LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    addView(TextView(activity).apply {
+                        text = label
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                        setTextColor(palette.primaryText)
+                    }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+                    addView(valueLabel)
+                }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+                    if (sliderCard.childCount > 0) topMargin = dp(4)
                 })
-            }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(2) })
+                sliderCard.addView(ScrollingSeekBar(activity).apply {
+                    contentDescription = label
+                    val accent = android.content.res.ColorStateList.valueOf(palette.accent)
+                    thumbTintList = accent
+                    progressTintList = accent
+                    progressBackgroundTintList = android.content.res.ColorStateList.valueOf(palette.divider)
+                    max = limit
+                    progress = initial
+                    setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                        private var tracking = false
 
-            val blurLabel = TextView(activity).apply {
-                text = if (active.blurRadius == 0) "原图" else "${active.blurRadius}"
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                typeface = Typeface.DEFAULT_BOLD
-                setTextColor(palette.accentText)
-            }
-            sliderCard.addView(LinearLayout(activity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                addView(TextView(activity).apply {
-                    text = "背景柔焦模糊"
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-                    setTextColor(palette.primaryText)
-                }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-                addView(blurLabel)
-            }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(4) })
-            sliderCard.addView(SeekBar(activity).apply {
-                max = 18
-                progress = active.blurRadius.coerceIn(0, 18)
-                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                    override fun onProgressChanged(sb: SeekBar?, value: Int, fromUser: Boolean) {
-                        blurLabel.text = if (value == 0) "原图" else "$value"
-                        if (fromUser) {
-                            val latest = ReaderBackgroundConfigStore.readLocal(activity)
-                            val cur = latest.customItems.firstOrNull { it.id == active.id } ?: active
-                            updateCustomPreset(latest, cur.copy(blurRadius = value), rebuild = false)
+                        override fun onStartTrackingTouch(sb: SeekBar) {
+                            tracking = true
+                            main.removeCallbacks(saveSliders)
                         }
-                    }
-                    override fun onStartTrackingTouch(sb: SeekBar?) = Unit
-                    override fun onStopTrackingTouch(sb: SeekBar?) = Unit
-                })
-            }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(2) })
+
+                        override fun onProgressChanged(sb: SeekBar, value: Int, fromUser: Boolean) {
+                            if (!fromUser || !sb.isAttachedToWindow || !ownerAlive()) return
+                            image = image.adjust(value)
+                            if (pendingImage == null && !ModuleLifetime.beginTask()) return
+                            pendingImage = image
+                            valueLabel.text = format(value)
+                            selectedPreview?.let { ReaderBackgroundRenderer.bindPreview(it, image) }
+                            // 按键与无障碍调整没有触摸结束事件。
+                            if (!tracking) {
+                                main.removeCallbacks(saveSliders)
+                                if (!main.postDelayed(saveSliders, 250L)) flushSliders()
+                            }
+                        }
+
+                        override fun onStopTrackingTouch(sb: SeekBar) {
+                            tracking = false
+                            flushSliders()
+                        }
+                    })
+                }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(2) })
+            }
+            addSlider("遮罩不透明度", image.overlayAlpha, 225, { "${(it * 100 / 255f).roundToInt()}%" }) {
+                copy(overlayAlpha = it)
+            }
+            addSlider("模糊", image.blurRadius, 18, { if (it == 0) "原图" else it.toString() }) {
+                copy(blurRadius = it)
+            }
 
             val isLightText = Color.luminance(active.textColor) > 0.5f
             val toneRow = LinearLayout(activity).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 addView(TextView(activity).apply {
-                    text = "文字色调："
+                    text = "文字颜色"
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
                     setTextColor(palette.secondaryText)
                 })
@@ -345,30 +374,35 @@ internal class ReaderBackgroundQuickSheet(
                         radiusPx = dp(8).toFloat(),
                     )
                     setOnClickListener {
-                        val latest = ReaderBackgroundConfigStore.readLocal(activity)
-                        val cur = latest.customItems.firstOrNull { it.id == active.id } ?: active
                         val updated = if (light) {
-                            cur.copy(
+                            image.copy(
                                 textColor = 0xFFF2F5F8.toInt(),
                                 secondaryTextColor = 0xFFB8C2CE.toInt(),
                                 overlayColor = 0xFF0E151C.toInt(),
                             )
                         } else {
-                            cur.copy(
+                            image.copy(
                                 textColor = 0xFF22252A.toInt(),
                                 secondaryTextColor = 0xFF5D6470.toInt(),
                                 overlayColor = 0xFFFFFFFF.toInt(),
                             )
                         }
-                        updateCustomPreset(latest, updated, rebuild = true)
+                        updateConfig(config, updated)
                     }
                 }
-                addView(toneBtn("浅字 + 暗罩", true), LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = dp(6) })
-                addView(toneBtn("深字 + 亮罩", false), LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = dp(6) })
+                addView(toneBtn("浅字深底", true), LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = dp(6) })
+                addView(toneBtn("深字浅底", false), LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = dp(6) })
             }
-            sliderCard.addView(toneRow, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(6) })
+            sliderCard.addView(scrollableRow(toneRow), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(6) })
             container.addView(sliderCard, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         }
+    }
+
+    private fun scrollableRow(row: LinearLayout) = HorizontalScrollView(activity).apply {
+        isFillViewport = true
+        isHorizontalScrollBarEnabled = false
+        overScrollMode = View.OVER_SCROLL_NEVER
+        addView(row, ViewGroup.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
     }
 
     private fun buildPresetThumb(
@@ -379,26 +413,19 @@ internal class ReaderBackgroundQuickSheet(
     ): LinearLayout {
         val box = FrameLayout(activity).apply {
             clipToOutline = true
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = dp(12).toFloat()
-                setColor(preset.backgroundColor)
-                setStroke(
-                    dp(if (selected) 2 else 1).coerceAtLeast(1),
-                    if (selected) palette.accent else palette.divider,
-                )
-            }
+            background = HostActionUi.pillDrawable(preset.backgroundColor, radiusPx = dp(12).toFloat())
+            foreground = HostActionUi.pillDrawable(
+                Color.TRANSPARENT,
+                if (selected) palette.accent else palette.divider,
+                dp(if (selected) 2 else 1).coerceAtLeast(1),
+                dp(12).toFloat(),
+            )
         }
         if (preset.type == ReaderBgType.IMAGE) {
-            ReaderBackgroundRenderer.decodeThumbnail(preset.imagePath, dp(88), preset.blurRadius)?.let { thumb ->
-                box.addView(ImageView(activity).apply {
-                    setImageDrawable(BitmapDrawable(activity.resources, thumb))
-                    scaleType = ImageView.ScaleType.CENTER_CROP
-                }, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-            }
-            box.addView(View(activity).apply {
-                setBackgroundColor(HostActionUi.withAlpha(preset.overlayColor, preset.overlayAlpha))
-            }, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+            val preview = ImageView(activity).apply { scaleType = ImageView.ScaleType.FIT_XY }
+            box.addView(preview, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+            if (selected) selectedPreview = preview
+            ReaderBackgroundRenderer.bindPreview(preview, preset)
         }
         box.addView(TextView(activity).apply {
             text = "Aa"
@@ -412,6 +439,7 @@ internal class ReaderBackgroundQuickSheet(
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
             isClickable = true
+            isSelected = selected
             setOnClickListener { onClick() }
             addView(box, LinearLayout.LayoutParams(dp(66), dp(76)))
             addView(TextView(activity).apply {
@@ -427,24 +455,123 @@ internal class ReaderBackgroundQuickSheet(
         }
     }
 
-    private fun updateConfig(next: ReaderBackgroundConfig) {
-        val bumped = next.copy(version = if (next.version == Int.MAX_VALUE) 1 else next.version + 1)
-        if (ReaderBackgroundConfigStore.writeLocal(activity, bumped)) {
+    private fun importPhoto(night: Boolean) {
+        val ownerDialog = dialog ?: return
+        ReaderBackgroundImporter.launch(activity, targetNightSlot = night) { owner, _ ->
+            if (!ownerAlive()) return@launch
             onChanged()
+            if (dialog !== ownerDialog || !ownerDialog.isShowing) return@launch
+            // 快捷导入已经提交并启用新图片，直接接收导入器的版本。
+            config = ReaderBackgroundConfigStore.readLocal(owner)
+            flushSliders()
             rootContainer?.let { rebuildContent(it, HostSkinPalette.from(activity)) }
         }
     }
 
-    private fun updateCustomPreset(config: ReaderBackgroundConfig, updated: ReaderBgPreset, rebuild: Boolean) {
-        val replaced = config.customItems.map { if (it.id == updated.id) updated else it }
-        val next = config.copy(
-            customItems = replaced,
-            version = if (config.version == Int.MAX_VALUE) 1 else config.version + 1,
-        )
-        if (ReaderBackgroundConfigStore.writeLocal(activity, next)) {
-            onChanged()
-            if (rebuild) rootContainer?.let { rebuildContent(it, HostSkinPalette.from(activity)) }
+    private fun whenSaved(action: () -> Unit) {
+        if (!ownerAlive() || dialog?.isShowing != true || afterSave != null) return
+        afterSave = action
+        openIfReady()
+    }
+
+    private fun openIfReady() {
+        if (afterSave == null || dialog?.isShowing != true) return
+        flushSliders()
+        if (pendingWrites != 0) return
+        val action = afterSave ?: return
+        afterSave = null
+        action()
+    }
+
+    private fun flushSliders() {
+        if (pendingImage != null) updateConfig(config, rebuild = false)
+    }
+
+    private fun endSliderEdit() {
+        if (pendingImage == null) return
+        main.removeCallbacks(saveSliders)
+        pendingImage = null
+        ModuleLifetime.finishTask()
+    }
+
+    private fun updateConfig(
+        next: ReaderBackgroundConfig,
+        image: ReaderBgPreset? = pendingImage,
+        rebuild: Boolean = true,
+        nextNight: Boolean = editingNightSlot,
+    ) {
+        try {
+            // 切换时仍按拖动开始的槽位合并，避免把待保存的日间参数带进夜间。
+            val merged = if (image == null) next else next.withPreset(image, editingNightSlot)
+            editingNightSlot = nextNight
+            if (merged != config) save(merged)
+        } finally {
+            endSliderEdit()
         }
+        if (rebuild) rootContainer?.let { rebuildContent(it, HostSkinPalette.from(activity)) }
+    }
+
+    private fun save(next: ReaderBackgroundConfig) {
+        val previous = config
+        val target = next.copy(version = if (previous.version == Int.MAX_VALUE) 1 else previous.version + 1)
+        // 下次点击以最新提交的内容为基础，较早的成功回调只刷新阅读器。
+        config = target
+        pendingWrites++
+        val context = activity.applicationContext
+        configTask({
+            synchronized(ReaderBackgroundConfigStore) {
+                val current = ReaderBackgroundConfigStore.readLocal(context)
+                if (current == previous && ReaderBackgroundConfigStore.writeLocal(context, target)) target else current
+            }
+        }) { saved ->
+            pendingWrites--
+            if (!ownerAlive()) return@configTask
+            if (saved == target) {
+                onChanged()
+                openIfReady()
+            } else if (pendingWrites == 0) {
+                endSliderEdit()
+                afterSave = null
+                Toast.makeText(activity, "阅读背景保存失败，请重试", Toast.LENGTH_SHORT).show()
+                if (dialog?.isShowing != true) return@configTask
+                config = saved ?: ReaderBackgroundConfigStore.readLocal(context)
+                rootContainer?.let { rebuildContent(it, HostSkinPalette.from(activity)) }
+            }
+        }
+    }
+
+    private fun configTask(work: () -> ReaderBackgroundConfig, deliver: (ReaderBackgroundConfig?) -> Unit) {
+        if (!ModuleLifetime.beginTask()) return
+        fun complete(result: ReaderBackgroundConfig?) {
+            try {
+                deliver(result)
+            } finally {
+                ModuleLifetime.finishTask()
+            }
+        }
+        try {
+            worker.execute {
+                var posted = false
+                try {
+                    val result = runCatching(work).onFailure {
+                        ModuleFileLogger.w(TAG, "Background settings task failed", it)
+                    }.getOrNull()
+                    posted = main.post { complete(result) }
+                } finally {
+                    if (!posted) ModuleLifetime.finishTask()
+                }
+            }
+        } catch (failure: Throwable) {
+            ModuleFileLogger.w(TAG, "Cannot schedule background settings task", failure)
+            complete(null)
+        }
+    }
+
+    private companion object {
+        const val TAG = "CWMHook.ReaderBg"
+        val worker = ThreadPoolExecutor(
+            0, 1, 5L, TimeUnit.SECONDS, LinkedBlockingQueue(),
+        ) { task -> Thread(task, "CWMHook-QuickBackground") }
     }
 
     private fun dp(value: Int): Int = (value * activity.resources.displayMetrics.density).roundToInt()

@@ -1,7 +1,6 @@
 package com.xiyunmn.cwmhook.ui.settings
 
 import android.app.Activity
-import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.text.TextUtils
@@ -15,7 +14,7 @@ import android.widget.TextView
 import com.xiyunmn.cwmhook.ui.common.PanelTheme
 import com.xiyunmn.cwmhook.ui.common.blendColor
 import com.xiyunmn.cwmhook.ui.common.dp
-import com.xiyunmn.cwmhook.ui.common.edgeGlowBackground
+import com.xiyunmn.cwmhook.ui.common.settingsPressBackground
 import com.xiyunmn.cwmhook.ui.icons.IconType
 import com.xiyunmn.cwmhook.ui.icons.InlineIconView
 
@@ -49,7 +48,7 @@ internal class ModuleSettingsRows(
                 typeface = Typeface.DEFAULT_BOLD
                 setTextColor(theme.subText)
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(activity, 18), dp(activity, 16), dp(activity, 16), dp(activity, 8))
+                setPadding(dp(activity, 18), dp(activity, 10), dp(activity, 16), dp(activity, 6))
                 includeFontPadding = false
             },
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
@@ -65,11 +64,11 @@ internal class ModuleSettingsRows(
         icon: IconType? = null,
         extraActionIcon: IconType? = null,
         onExtraAction: (() -> Unit)? = null,
-        heightDp: Int? = null,
         subtitleMaxLines: Int = 2,
-    ) {
+    ): ModuleSettingsToggleIconView? {
         val card = ensureCard()
         if (card.childCount > 0) addCardDivider(card)
+        val toggle = enabled?.let { ModuleSettingsToggleIconView(activity, theme, it) }
         val row = createBaseRow(title, subtitle, icon, subtitleMaxLines = subtitleMaxLines).apply {
             setOnClickListener {
                 performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
@@ -81,12 +80,13 @@ internal class ModuleSettingsRows(
             addOverviewTrailingSlots(
                 extraActionIcon = extraActionIcon,
                 onExtraAction = onExtraAction,
-                enabled = enabled,
+                toggle = toggle,
                 onToggle = onToggle,
                 hasDisclosure = onOpen != null,
             )
         }
-        card.addView(row, rowParams(subtitle.isNotBlank(), heightDp))
+        card.addView(row, rowParams())
+        return toggle
     }
 
     fun addActionRow(
@@ -95,7 +95,7 @@ internal class ModuleSettingsRows(
         icon: IconType? = null,
         hasDisclosure: Boolean = false,
         onClick: () -> Unit,
-    ) {
+    ): View {
         val card = ensureCard()
         if (card.childCount > 0) addCardDivider(card)
         val row = createBaseRow(title, subtitle, icon).apply {
@@ -107,7 +107,15 @@ internal class ModuleSettingsRows(
                 addPureChevronRail()
             }
         }
-        card.addView(row, rowParams(subtitle.isNotBlank()))
+        card.addView(row, rowParams())
+        return row
+    }
+
+    fun removeRow(row: View) {
+        val card = row.parent as? LinearLayout ?: return
+        val index = card.indexOfChild(row)
+        if (index > 0) card.removeViewAt(index - 1) // 行前分隔线
+        card.removeView(row)
     }
 
     fun addChoiceRow(title: String, selected: Boolean, leadingIcon: View? = null, onClick: () -> Unit) {
@@ -130,14 +138,14 @@ internal class ModuleSettingsRows(
                 LinearLayout.LayoutParams(dp(activity, 44), ViewGroup.LayoutParams.MATCH_PARENT),
             )
         }
-        card.addView(row, rowParams(hasSubtitle = false))
+        card.addView(row, rowParams())
     }
 
     fun addInfoRow(title: String, subtitle: String) {
         val card = ensureCard()
         if (card.childCount > 0) addCardDivider(card)
         val row = createBaseRow(title, subtitle).apply { isClickable = false }
-        card.addView(row, rowParams(subtitle.isNotBlank()))
+        card.addView(row, rowParams())
     }
 
     fun addCardContent(view: View) {
@@ -163,7 +171,7 @@ internal class ModuleSettingsRows(
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 marginStart = dp(activity, 10)
                 marginEnd = dp(activity, 10)
-                bottomMargin = dp(activity, 4)
+                bottomMargin = dp(activity, 2)
             },
         )
         activeCard = card
@@ -197,14 +205,15 @@ internal class ModuleSettingsRows(
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             isClickable = true
-            background = edgeGlowBackground(activity, rowBg, theme.accent)
-            setPadding(dp(activity, 14), dp(activity, 13), dp(activity, 14), dp(activity, 13))
+            background = settingsPressBackground(activity, rowBg, theme.accent)
+            minimumHeight = dp(activity, 48)
+            setPadding(dp(activity, 14), dp(activity, 8), dp(activity, 14), dp(activity, 8))
             val iconNode: View? = when {
                 leadingIcon != null -> FrameLayout(activity).apply {
                     addView(leadingIcon, FrameLayout.LayoutParams(dp(activity, 26), dp(activity, 26), Gravity.CENTER))
                 }
                 icon != null -> {
-                    val tint = theme.iconAccent(icon)
+                    val tint = theme.accent
                     val badgeBg = blendColor(tint, theme.rowBackground, 0.13f)
                     FrameLayout(activity).apply {
                         background = GradientDrawable().apply {
@@ -256,7 +265,7 @@ internal class ModuleSettingsRows(
                         ellipsize = TextUtils.TruncateAt.END
                         includeFontPadding = false
                         setLineSpacing(0f, 1.18f)
-                        setPadding(0, dp(activity, 4), 0, 0)
+                        setPadding(0, dp(activity, 3), 0, 0)
                     },
                     LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
                 )
@@ -275,17 +284,17 @@ internal class ModuleSettingsRows(
     private fun LinearLayout.addOverviewTrailingSlots(
         extraActionIcon: IconType?,
         onExtraAction: (() -> Unit)?,
-        enabled: Boolean?,
+        toggle: ModuleSettingsToggleIconView?,
         onToggle: (() -> Unit)?,
         hasDisclosure: Boolean,
     ) {
-        if (enabled != null) {
+        if (toggle != null) {
             if (extraActionIcon != null && onExtraAction != null) {
                 addView(
                     FrameLayout(activity).apply {
                         isClickable = true
                         addView(
-                            InlineIconView(activity, extraActionIcon, theme.iconAccent(extraActionIcon)),
+                            InlineIconView(activity, extraActionIcon, theme.accent),
                             FrameLayout.LayoutParams(dp(activity, 24), dp(activity, 24), Gravity.CENTER),
                         )
                         setOnClickListener {
@@ -311,7 +320,7 @@ internal class ModuleSettingsRows(
             addView(
                 FrameLayout(activity).apply {
                     addView(
-                        ModuleSettingsToggleIconView(activity, theme, enabled).apply {
+                        toggle.apply {
                             isClickable = onToggle != null
                             setOnClickListener {
                                 performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
@@ -354,15 +363,7 @@ internal class ModuleSettingsRows(
         )
     }
 
-    private fun rowParams(hasSubtitle: Boolean = true, heightDp: Int? = null): LinearLayout.LayoutParams {
-        val minH = heightDp ?: if (hasSubtitle) 60 else 50
-        return LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            // minHeight 通过 LinearLayout 参数配合 wrap_content 自适应两行说明
-            height = if (heightDp != null) dp(activity, heightDp) else ViewGroup.LayoutParams.WRAP_CONTENT
-        }.also {
-            // 留白由 createBaseRow 的 padding(10dp) 与文字行高自然撑出 >= minH
-            @Suppress("UNUSED_EXPRESSION")
-            minH
-        }
-    }
+    private fun rowParams() = LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+    )
 }

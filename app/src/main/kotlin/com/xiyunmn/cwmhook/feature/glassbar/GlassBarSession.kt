@@ -4,9 +4,9 @@ import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Outline
 import android.graphics.Rect
+import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.InsetDrawable
-import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.view.MotionEvent
@@ -14,10 +14,9 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
 import android.view.ViewTreeObserver
-import android.view.WindowInsets
-import android.view.WindowManager
 import android.widget.TextView
 import android.widget.RelativeLayout
+import com.xiyunmn.cwmhook.config.glassbar.GlassBarDimensions
 import com.xiyunmn.cwmhook.config.glassbar.GlassBarsConfig
 import com.xiyunmn.cwmhook.core.glass.GlassBackdropView
 import com.xiyunmn.cwmhook.core.glass.GlassEffectsSpec
@@ -25,9 +24,7 @@ import com.xiyunmn.cwmhook.core.hostui.HostSkinPalette
 import com.xiyunmn.cwmhook.core.hostui.HostSkinResolver
 import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
 import com.xiyunmn.cwmhook.core.runtime.ModuleViewTaskRegistry
-import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.roundToInt
 
 /** A reversible background sibling: no host control is replaced or reparented. Main thread only. */
 internal class GlassBarSession(
@@ -38,14 +35,14 @@ internal class GlassBarSession(
     private val parent = binding.parent
     private val ownership = GlassViewOwnership()
     private val background = ownership.background(bar)
-    private val sides = ownership.horizontalMargins(bar)
-    private val bottom = ownership.bottomMargin(bar)
+    private val safeArea = GlassBarSafeArea(binding, ownership)
     private val bottomTranslation = ownership.own({ bar.translationY }, { bar.translationY = it })
     private val reserve = ownership.aboveRule(binding.source)
     private val decorations = binding.decorations.map(ownership::alpha)
-    private val height = ownership.own({ bar.layoutParams.height }, { value ->
-        bar.layoutParams = bar.layoutParams.apply { height = value }
-    })
+    private val sizing = GlassBarSizing(binding)
+    private var dimensions = GlassBarDimensions()
+    private var previewLayout: ((GlassBarDimensions, Int) -> Unit)? = null
+    private var feedback: GlassActionFeedback? = null
     private val primaryBackground = binding.primaryAction?.let(ownership::background)
     private val primaryTexts = (binding.primaryAction as? ViewGroup)?.let { action ->
         (0 until action.childCount).map(action::getChildAt).filterIsInstance<TextView>().map { text ->
@@ -53,14 +50,13 @@ internal class GlassBarSession(
         }
     }.orEmpty()
     private val content = GlassContentInsets(binding)
-    internal val glass = GlassBackdropView(bar.context, binding.source) { error ->
+    internal val glass = GlassBackdropView(bar.context, binding.source, binding.tabs) { error ->
         ModuleFileLogger.w(TAG, "Glass material fallback: kind=${binding.kind}", error)
     }
+    private val front = glass.foreground
     private val selection = binding.tabs?.let { GlassTabSelection(it, glass) }
     private val parentLocation = IntArray(2)
-    private val rootLocation = IntArray(2)
     private val barLocation = IntArray(2)
-    private val visibleFrame = Rect()
     private val visibleBar = Rect()
     private val reportedBounds = Rect()
     private var reportedViewport = -1
@@ -78,6 +74,7 @@ internal class GlassBarSession(
     private val removeLayer = object : Runnable {
         override fun run() {
             ModuleViewTaskRegistry.untrack(this)
+            front?.let { (it.parent as? ViewGroup)?.removeView(it) }
             (glass.parent as? ViewGroup)?.removeView(glass)
         }
     }
@@ -86,7 +83,7 @@ internal class GlassBarSession(
     private val drawListener = ViewTreeObserver.OnPreDrawListener {
         if (!closed) {
             runCatching {
-                applyAppearance()
+                applyAppearance(checkSkin = false)
                 mirrorBar()
             }.onFailure(failure)
         }
@@ -107,19 +104,26 @@ internal class GlassBarSession(
         require(!bar.isWithin(binding.source) && !binding.source.isWithin(bar)) { "Cyclic glass source" }
     }
 
-    fun attach(config: GlassBarsConfig, active: Boolean) {
+    fun attach(
+        config: GlassBarsConfig,
+        active: Boolean,
+        previewLayout: ((GlassBarDimensions, Int) -> Unit)? = null,
+    ) {
         check(!closed)
+        this.previewLayout = previewLayout
         glass.tag = "cwmhook_glass_bottom_bar"
-        // RelativeLayout caps even explicit child widths to its available space. Reserve the
-        // offscreen halo in the margins so it cannot crop the material's right/bottom edges.
-        parent.addView(glass, parent.indexOfChild(bar), RelativeLayout.LayoutParams(0, 0).apply {
-            setMargins(-glass.halo, -glass.halo, -glass.halo, -glass.halo)
-        })
+        parent.addView(glass, parent.indexOfChild(bar), RelativeLayout.LayoutParams(0, 0))
+        front?.let { layer ->
+            layer.tag = "cwmhook_glass_tab_highlight"
+            parent.addView(layer, parent.indexOfChild(bar) + 1, RelativeLayout.LayoutParams(0, 0))
+        }
+        if (selection == null) glass.onInteractionProgress = ::updateControlFeedback
         observer = parent.viewTreeObserver.also {
             it.addOnGlobalLayoutListener(layoutListener)
             it.addOnPreDrawListener(drawListener)
         }
-        bar.addOnAttachStateChangeListener(detachListener)
+        // The preview owns its entire hierarchy and closes the session on container detach.
+        if (previewLayout == null) bar.addOnAttachStateChangeListener(detachListener)
         if (binding.kind == GlassBarKind.MAIN) {
             // Native tab icons grow into the RadioGroup's 5dp top padding at 1.2x scale.
             // The glass draws its own capsule; its mask must not also crop the host controls.
@@ -141,25 +145,100 @@ internal class GlassBarSession(
     fun update(config: GlassBarsConfig) {
         if (closed) return
         selection?.cancelTouch()
-        effects = GlassEffectsSpec(config.blur, config.refraction, config.highlight, config.shadow, config.tilt, config.press)
-        skinKey = null
+        clearControlFeedback()
+        selection?.hapticsEnabled = config.haptics
+        dimensions = when (binding.kind) {
+            GlassBarKind.MAIN -> config.main
+            GlassBarKind.DETAIL -> config.detail
+            GlassBarKind.CATALOG -> config.catalog
+        }.normalized()
+        effects = GlassEffectsSpec(
+            // 主栏常覆盖书架标题与章节行，增加采样半径避免底层文字穿透。
+            blurRadiusDp = config.blurRadiusDp * if (binding.tabs != null) 1.4f else 1f,
+            refractionScale = config.refractionPercent / 100f,
+            surfaceOpacity = config.surfacePercent / 100f,
+            highlightOpacity = config.highlightPercent / 100f * 0.75f,
+            shadowScale = config.shadowPercent / 100f,
+            dragStrength = config.dragPercent / 100f,
+            capsuleScale = config.capsulePercent / 100f,
+            clickSpeed = config.speedPercent / 100f * 0.6f,
+            press = config.press,
+            tilt = config.tilt,
+        )
+        if (previewLayout == null) skinKey = null
         refreshLayout()
     }
 
     fun setActive(value: Boolean) {
-        if (closed) return
+        if (closed || active == value) return
         active = value
-        if (value) refreshLayout() else {
+        if (value) {
+            skinKey = null
+            refreshLayout()
+        } else {
             selection?.cancelTouch()
+            clearControlFeedback()
             glass.setActive(false)
         }
     }
 
     fun dispatchTouch(event: MotionEvent, dispatchNative: (MotionEvent) -> Boolean): Boolean {
-        if (!closed && active && selection != null) return selection.dispatchTouch(event, dispatchNative)
+        if (closed || !active) return dispatchNative(event)
+        if (selection != null) return selection.dispatchTouch(event, dispatchNative)
+        val action = event.actionMasked
+        val x = event.rawX
+        val y = event.rawY
         val result = dispatchNative(event)
-        if (!closed) glass.observeTouch(event.actionMasked, event.rawX, event.rawY)
+        if (closed || !active || !bar.isShown || !effects.press) return result
+        if (action == MotionEvent.ACTION_DOWN) {
+            clearControlFeedback()
+            if (!bar.getGlobalVisibleRect(visibleBar)) return result
+            bar.getLocationOnScreen(barLocation)
+            if (x < barLocation[0] || y < barLocation[1] || x >= barLocation[0] + bar.width || y >= barLocation[1] + bar.height) {
+                return result
+            }
+            val target = findControl(bar, x, y)
+            if (target != null) {
+                feedback = GlassActionFeedback(target)
+                target.getLocationOnScreen(parentLocation)
+                val left = (parentLocation[0] - barLocation[0]).toFloat()
+                val top = (parentLocation[1] - barLocation[1]).toFloat()
+                glass.motion.setControlBounds(RectF(left, top, left + target.width, top + target.height))
+            }
+        }
+        glass.observeTouch(action, x, y)
+        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL || action == MotionEvent.ACTION_POINTER_DOWN) {
+            feedback?.released = true
+            updateControlFeedback(glass.motion.progress)
+        }
         return result
+    }
+
+    private fun findControl(view: View, x: Float, y: Float): View? {
+        if (!view.isShown || !view.isEnabled || view.alpha <= 0f) return null
+        if (view is ViewGroup) {
+            for (i in view.childCount - 1 downTo 0) findControl(view.getChildAt(i), x, y)?.let { return it }
+        }
+        if (view === bar || !view.isClickable || !view.hasOnClickListeners()) return null
+        view.getLocationOnScreen(parentLocation)
+        val extra = ((bar.dp(48) - view.height) / 2).coerceAtLeast(0)
+        return view.takeIf {
+            x >= parentLocation[0] && x < parentLocation[0] + view.width &&
+                y >= parentLocation[1] - extra && y < parentLocation[1] + view.height + extra
+        }
+    }
+
+    private fun updateControlFeedback(progress: Float) {
+        val current = feedback ?: return
+        if (!current.view.isShown || !current.view.isEnabled || (current.released && progress <= 0.001f)) {
+            clearControlFeedback()
+        } else current.scale(progress)
+    }
+
+    private fun clearControlFeedback() {
+        feedback?.close()
+        feedback = null
+        glass.motion.setControlBounds(null)
     }
 
     private fun refreshLayout() {
@@ -167,42 +246,19 @@ internal class GlassBarSession(
         applying = true
         try {
             applyAppearance()
-            height.update { original -> max(original.coerceAtLeast(0), bar.dp(64)) }
-            val root = parent.rootView
-            root.getLocationOnScreen(rootLocation)
-            parent.getLocationOnScreen(parentLocation)
-            val parentBottom = parentLocation[1] + parent.height - parent.paddingBottom
-            val rootBottom = rootLocation[1] + root.height
-            root.getWindowVisibleDisplayFrame(visibleFrame)
-            val frameBottom = visibleFrame.bottom.takeIf { it > rootLocation[1] } ?: rootBottom
-            val viewportBottom = min(GlassGeometry.viewportBottom(parentBottom, rootBottom), frameBottom)
-            val windowBottom = if (Build.VERSION.SDK_INT >= 30) {
-                runCatching { bar.context.getSystemService(WindowManager::class.java)?.currentWindowMetrics?.bounds?.bottom }
-                    .getOrNull() ?: rootBottom
-            } else rootBottom
-            val insets = parent.rootWindowInsets
-            val navigation = if (Build.VERSION.SDK_INT >= 30) {
-                insets?.getInsets(WindowInsets.Type.navigationBars() or WindowInsets.Type.displayCutout())?.bottom ?: 0
+            sizing.update(dimensions)
+            val layout = previewLayout
+            if (layout != null) {
+                // A settings card has its own viewport, independent of the dialog and IME.
+                layout(dimensions, sizing.minimumWidth())
             } else {
-                @Suppress("DEPRECATION")
-                insets?.stableInsetBottom ?: 0
+                safeArea.update(dimensions, sizing.minimumWidth())
+                reserve.set(0)
+                correctBottomPosition()
+                bar.getLocationOnScreen(barLocation)
+                content.update(barLocation[1], safeArea.viewportBottom, bar.isShown)
+                reportGeometry(safeArea.viewportBottom, safeArea.navigationInset)
             }
-            val consumed = GlassGeometry.consumedBottom(windowBottom, rootBottom, viewportBottom)
-            bottom.update { original ->
-                GlassGeometry.bottomMargin(original, navigation, consumed, bar.dp(12), parentBottom - viewportBottom)
-            }
-            val available = (parent.width - parent.paddingLeft - parent.paddingRight).coerceAtLeast(0)
-            if (available > 0) {
-                val requested = if (binding.kind == GlassBarKind.MAIN) (available * 0.80f).roundToInt() else available - bar.dp(32)
-                val side = GlassGeometry.widthSideMargin(available, minimumWidth(), 0, min(requested, bar.dp(560)))
-                sides.first.update { max(it, side) }
-                sides.second.update { max(it, side) }
-            }
-            reserve.set(0)
-            correctBottomPosition()
-            bar.getLocationOnScreen(barLocation)
-            content.update(barLocation[1], viewportBottom, bar.isShown)
-            reportGeometry(viewportBottom, navigation)
             mirrorBar()
         } catch (error: Exception) {
             failure(error)
@@ -211,23 +267,10 @@ internal class GlassBarSession(
         }
     }
 
-    private fun minimumWidth(): Int {
-        val tabs = binding.tabs
-        if (tabs != null) {
-            val visible = (0 until tabs.childCount).map(tabs::getChildAt).filter { it.visibility != View.GONE }
-            val column = visible.filterIsInstance<TextView>().maxOfOrNull {
-                max(bar.dp(52), it.paint.measureText(it.text.toString()).roundToInt() + bar.dp(20))
-            } ?: bar.dp(52)
-            return visible.size * column + bar.paddingLeft + bar.paddingRight
-        }
-        val actions = if (binding.kind == GlassBarKind.CATALOG) {
-            (0 until bar.childCount).count { bar.getChildAt(it) is ViewGroup && bar.getChildAt(it).visibility != View.GONE }
-        } else 3
-        return actions * bar.dp(if (binding.kind == GlassBarKind.CATALOG) 96 else 72)
-    }
-
-    private fun applyAppearance() {
-        val key = HostSkinResolver.currentSkinKey(bar.context)
+    private fun applyAppearance(checkSkin: Boolean = true) {
+        val key = if (checkSkin || skinKey == null || bar.background != null) {
+            HostSkinResolver.currentSkinKey(bar.context)
+        } else skinKey
         if (skinKey != key || bar.background != null) {
             skinKey = key
             val palette = HostSkinPalette.from(bar.context)
@@ -248,22 +291,41 @@ internal class GlassBarSession(
 
     private fun mirrorBar() {
         correctBottomPosition()
-        glass.visibility = if (bar.visibility == View.VISIBLE) View.VISIBLE else View.INVISIBLE
-        // A ViewPager page can be VISIBLE while completely outside the viewport.
-        glass.setActive(active && bar.isShown && bar.alpha > 0f && bar.getGlobalVisibleRect(visibleBar))
+        val visibility = if (bar.visibility == View.VISIBLE) View.VISIBLE else View.INVISIBLE
+        glass.visibility = visibility
+        front?.visibility = visibility
+        val visible = active && bar.isShown && bar.alpha > 0f && bar.getGlobalVisibleRect(visibleBar)
+        glass.setActive(visible)
+        if (!visible && feedback != null) clearControlFeedback()
         if (bar.width <= 0 || bar.height <= 0) return
-        val width = bar.width + 2 * glass.halo
-        val height = bar.height + 2 * glass.halo
-        if (glass.layoutParams.width != width || glass.layoutParams.height != height) {
-            glass.layoutParams = glass.layoutParams.apply { this.width = width; this.height = height }
+        if (selection != null) {
+            val inset = bar.dp(4)
+            glass.motion.setSelectionViewport(parent.paddingLeft - bar.x + inset,
+                parent.width - parent.paddingRight - bar.x - inset)
         }
-        glass.translationX = bar.x - glass.left - glass.halo
-        glass.translationY = bar.y - glass.top - glass.halo
-        glass.elevation = bar.elevation
-        glass.translationZ = bar.translationZ
-        glass.alpha = bar.alpha
         glass.configure(bar.width, bar.height, effects, night)
+        mirrorLayer(glass)
+        front?.let(::mirrorLayer)
         selection?.update()
+    }
+
+    private fun mirrorLayer(layer: View) {
+        val params = layer.layoutParams as RelativeLayout.LayoutParams
+        val halo = glass.halo
+        val width = bar.width + 2 * halo
+        val height = bar.height + 2 * halo
+        if (params.width != width || params.height != height || params.leftMargin != -halo) {
+            params.width = width
+            params.height = height
+            // RelativeLayout 测量子项时会扣除边距，给外扩阴影和胶囊留足空间。
+            params.setMargins(-halo, -halo, -halo, -halo)
+            layer.layoutParams = params
+        }
+        layer.translationX = bar.x - layer.left - halo
+        layer.translationY = bar.y - layer.top - halo
+        layer.elevation = bar.elevation
+        layer.translationZ = bar.translationZ
+        layer.alpha = bar.alpha
     }
 
     private fun correctBottomPosition() {
@@ -297,17 +359,43 @@ internal class GlassBarSession(
     private fun release() {
         if (closed) return
         closed = true
-        observer?.takeIf { it.isAlive }?.let {
-            it.removeOnGlobalLayoutListener(layoutListener)
-            it.removeOnPreDrawListener(drawListener)
+        observer?.let { previous ->
+            val current = if (previous.isAlive) previous else parent.viewTreeObserver
+            current.removeOnGlobalLayoutListener(layoutListener)
+            current.removeOnPreDrawListener(drawListener)
         }
         observer = null
+        previewLayout = null
         bar.removeOnAttachStateChangeListener(detachListener)
         selection?.close()
+        clearControlFeedback()
         glass.close()
+        sizing.close()
         content.close()
         ownership.close()
     }
 
     private companion object { const val TAG = "CWMHook.GlassBars" }
+}
+
+/** 详情、目录只缩放实际命中的控件，保留宿主原本的变换和点击。 */
+private class GlassActionFeedback(val view: View) : AutoCloseable {
+    private val scaleX = OwnedProperty({ view.scaleX }, { view.scaleX = it })
+    private val scaleY = OwnedProperty({ view.scaleY }, { view.scaleY = it })
+    private val clip = (view.parent as? ViewGroup)?.let { parent ->
+        OwnedProperty({ parent.clipChildren }, { parent.clipChildren = it }).apply { set(false) }
+    }
+    var released = false
+
+    fun scale(progress: Float) {
+        val factor = 1f + 0.02f * progress
+        scaleX.update { it * factor }
+        scaleY.update { it * factor }
+    }
+
+    override fun close() {
+        scaleX.close()
+        scaleY.close()
+        clip?.close()
+    }
 }

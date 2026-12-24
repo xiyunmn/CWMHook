@@ -10,11 +10,14 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.PorterDuff
+import android.graphics.PorterDuffColorFilter
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
+import android.os.Handler
+import android.os.Looper
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
@@ -37,6 +40,8 @@ import com.xiyunmn.cwmhook.core.hostui.HostSkinPalette
 import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
 import com.xiyunmn.cwmhook.core.runtime.HookDiagnostics
 import com.xiyunmn.cwmhook.feature.statusbar.ImmersiveStatusBarFeature
+import com.xiyunmn.cwmhook.feature.statusbar.StatusBarBookDetailHeroController.ExpandedHeroDrawable
+import com.xiyunmn.cwmhook.feature.statusbar.StatusBarWindowController
 import com.xiyunmn.cwmhook.host.CiweiMaoClasses
 import com.xiyunmn.cwmhook.host.CiweiMaoIds
 import com.xiyunmn.cwmhook.host.CiweiMaoPackages
@@ -65,6 +70,14 @@ object BookDetailEnhanceFeature {
 
     private val pages = WeakHashMap<Activity, PageSession>()
     private var scrollBinding: StatusBarHost.DetailScrollBinding? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val refreshSkin = Runnable {
+        if (XposedCompat.isRetiring()) return@Runnable
+        pages.values.toList().forEach { page ->
+            runCatching { page.refreshTopBar() }
+                .onFailure { ModuleFileLogger.w(TAG, "Failed to refresh detail top bar skin", it) }
+        }
+    }
 
     internal fun topBarBackdropFor(activity: Activity): GlassTopBarBackdrop? =
         pages[activity]?.currentBackdrop()
@@ -80,6 +93,15 @@ object BookDetailEnhanceFeature {
         val topLayoutClass = XposedCompat.findClassOrNull(CiweiMaoClasses.BOOK_INFO_TOP_LAYOUT, classLoader)
 
         if (detailClass != null) {
+            // 宿主在 onLoadSuccess 中把换肤完成回调投递到主线程，等它应用完控件颜色再读取。
+            val listener = XposedCompat.findClassOrNull(StatusBarHost.SKIN_LOAD_LISTENER, classLoader)
+            val loaded = runCatching { listener?.getDeclaredMethod("onLoadSuccess", String::class.java) }.getOrNull()
+            if (loaded != null && loaded.returnType == Void.TYPE) {
+                XposedCompat.hookAfter(module, loaded, "$TAG.skin.loaded") {
+                    mainHandler.removeCallbacks(refreshSkin)
+                    mainHandler.post(refreshSkin)
+                }
+            }
             scrollBinding = runCatching { StatusBarHost.DetailScrollBinding(detailClass) }.getOrNull()
             runCatching { detailClass.getDeclaredMethod("onResume") }.getOrNull()?.let { resume ->
                 HookDiagnostics.resolved("书籍详情增强")
@@ -187,6 +209,7 @@ object BookDetailEnhanceFeature {
     }
 
     fun prepareForHotReload() {
+        mainHandler.removeCallbacks(refreshSkin)
         pages.keys.toList().forEach { activity ->
             runCatching { release(activity) }
                 .onFailure { ModuleFileLogger.w(TAG, "Failed to restore book detail enhancements", it) }
@@ -217,7 +240,7 @@ object BookDetailEnhanceFeature {
         var current = context
         var depth = 0
         while (current != null && depth++ < 10) {
-            if (current is Activity) return current
+            if (current is Activity) return current.takeUnless { it.isFinishing || it.isDestroyed }
             current = (current as? android.content.ContextWrapper)?.baseContext
         }
         return null
@@ -231,13 +254,14 @@ object BookDetailEnhanceFeature {
         private var hostDimOverlayRef: WeakReference<View>? = null
         private var hostDimOriginalVisibility: Int? = null
         private var rawHeroBitmap: Bitmap? = null
-        private var appliedHeroSource: Bitmap? = null
+        private var lastBlurGeneration = 0
         private var originalHeroBackground: Drawable? = null
         private var enhancedHeroDrawable: BookDetailHeroBlur.EnhancedHeroDrawable? = null
+        private var fallbackBitmap: WeakReference<Bitmap>? = null
+        private var fallbackColor = Color.TRANSPARENT
         private var heroLayoutListener: View.OnLayoutChangeListener? = null
-        private var topBarBackdrop: GlassTopBarBackdrop? = null
-        private var blurActive = false
-        private var lastScrollY = 0
+        private var topBar: TopBar? = null
+        private var statusBarInset = 0
         private var lastBlurW = 0
         private var lastBlurH = 0
 
@@ -247,19 +271,25 @@ object BookDetailEnhanceFeature {
         private var impressionTags: List<String> = emptyList()
         private var classicTagSection: View? = null
 
-        fun currentBackdrop(): GlassTopBarBackdrop? = if (blurActive) topBarBackdrop else null
+        fun currentBackdrop(): GlassTopBarBackdrop? = topBar?.backdrop
 
         fun bindTopLayout(topView: View) {
             val mainLay = findViewByName(topView, "mainlay") as? ViewGroup ?: return
-            if (mainLayRef?.get() !== mainLay) {
-                detachHeroLayoutListener()
-                mainLayRef = WeakReference(mainLay)
-                val dimCandidate = (0 until mainLay.childCount).map(mainLay::getChildAt).firstOrNull { child ->
-                    child.javaClass == View::class.java &&
-                        (child.background as? ColorDrawable)?.color == 0x99000000.toInt()
+            bindHeroLayout(mainLay)
+        }
+
+        private fun bindHeroLayout(mainLay: ViewGroup) {
+            if (mainLayRef?.get() === mainLay) return
+            releaseHero()
+            fallbackBitmap = null
+            mainLayRef = WeakReference(mainLay)
+            hostDimOverlayRef = null
+            for (index in 0 until mainLay.childCount) {
+                val child = mainLay.getChildAt(index)
+                if (child.javaClass == View::class.java && (child.background as? ColorDrawable)?.color == 0x99000000.toInt()) {
+                    hostDimOverlayRef = WeakReference(child)
+                    break
                 }
-                hostDimOverlayRef = dimCandidate?.let(::WeakReference)
-                attachHeroLayoutListener(mainLay)
             }
         }
 
@@ -336,33 +366,63 @@ object BookDetailEnhanceFeature {
 
         fun applyEnhancedHero(targetView: View, sourceBitmap: Bitmap): Boolean {
             if (sourceBitmap.isRecycled || sourceBitmap.width <= 0 || sourceBitmap.height <= 0) return false
-            if (targetView is ViewGroup && mainLayRef?.get() !== targetView) {
-                mainLayRef = WeakReference(targetView)
+            if (targetView is ViewGroup) {
+                bindHeroLayout(targetView)
                 attachHeroLayoutListener(targetView)
             }
-            rawHeroBitmap = sourceBitmap
+            if (topBar == null) statusBarInset = statusBarHeight()
             if (targetView.width <= 0 || targetView.height <= 0) {
+                rawHeroBitmap = sourceBitmap
                 return true
             }
             return renderHeroDrawable(targetView, sourceBitmap)
         }
 
-        private fun renderHeroDrawable(targetView: View, sourceBitmap: Bitmap): Boolean {
-            if (sourceBitmap.isRecycled || targetView.width <= 0 || targetView.height <= 0) return false
-            val inset = if (StatusBarConfigStore.readLocal(activity).enabled) statusBarHeight() else 0
-            val built = BookDetailHeroBlur.build(
-                resources = activity.resources,
-                source = sourceBitmap,
-                targetWidth = targetView.width,
-                targetHeight = targetView.height,
-                statusBarInset = inset,
-            ) ?: return false
+        private fun Drawable?.heroBitmap(): Bitmap? = when (this) {
+            is BitmapDrawable -> bitmap
+            is ExpandedHeroDrawable -> bitmap
+            else -> null
+        }
 
-            if (originalHeroBackground == null && targetView.background !is BookDetailHeroBlur.EnhancedHeroDrawable) {
-                originalHeroBackground = targetView.background
+        private fun updateHero(view: View) {
+            if (view.width <= 0 || view.height <= 0) return
+            // 缓存命中时宿主可能在测量前直接设置封面，状态栏随后也可能包装该背景。
+            val background = view.background.heroBitmap()
+            val source = background?.takeUnless { it === enhancedHeroDrawable?.bitmap } ?: rawHeroBitmap ?: return
+            renderHeroDrawable(view, source)
+        }
+
+        private fun renderHeroDrawable(targetView: View, sourceBitmap: Bitmap): Boolean {
+            if (sourceBitmap.isRecycled) return false
+            val previous = enhancedHeroDrawable
+            val ownsBackground = previous != null && targetView.background.heroBitmap() === previous.bitmap
+            if (ownsBackground && rawHeroBitmap === sourceBitmap && lastBlurGeneration == sourceBitmap.generationId &&
+                lastBlurW == targetView.width && lastBlurH == targetView.height && previous.statusBarInset == statusBarInset
+            ) return true
+
+            val built = if (sourceBitmap === fallbackBitmap?.get()) {
+                // 同一页面重新启用时复用留在宿主背景上的小图，避免反复模糊、压暗。
+                BookDetailHeroBlur.EnhancedHeroDrawable(activity.resources, sourceBitmap, fallbackColor, statusBarInset)
+            } else {
+                BookDetailHeroBlur.build(
+                    resources = activity.resources,
+                    source = sourceBitmap,
+                    targetWidth = targetView.width,
+                    targetHeight = targetView.height,
+                    statusBarInset = statusBarInset,
+                ) ?: return false
+            }
+
+            if (!ownsBackground) {
+                // 状态栏重新捕获后会更换包装对象，恢复时只交还可被宿主独立使用的底图。
+                originalHeroBackground = when (val background = targetView.background) {
+                    is ExpandedHeroDrawable -> BitmapDrawable(targetView.resources, background.bitmap)
+                    else -> background
+                }
             }
             enhancedHeroDrawable = built
-            appliedHeroSource = sourceBitmap
+            rawHeroBitmap = sourceBitmap
+            lastBlurGeneration = sourceBitmap.generationId
             lastBlurW = targetView.width
             lastBlurH = targetView.height
             targetView.background = built
@@ -373,99 +433,148 @@ object BookDetailEnhanceFeature {
         }
 
         private fun enableBlurMode() {
-            val titleLayout = findViewByName(activity.window.decorView, "titleLayout") as? ViewGroup ?: return
-            val scrollView = findViewByName(activity.window.decorView, CiweiMaoIds.BOOK_DETAIL_SCROLL) ?: return
+            val decor = activity.window.decorView
+            val titleLayout = findViewByName(decor, "titleLayout") as? ViewGroup ?: return
+            val scrollView = findViewByName(decor, CiweiMaoIds.BOOK_DETAIL_SCROLL) ?: return
             val parent = titleLayout.parent as? ViewGroup ?: return
-
-            if (topBarBackdrop == null || topBarBackdrop?.parent !== parent) {
-                removeTopBarBackdrop()
-                val view = GlassTopBarBackdrop(activity, scrollView) { error ->
-                    ModuleFileLogger.w(TAG, "Detail top bar live blur fallback", error)
-                }.apply {
-                    tag = TOP_BAR_BLUR_TAG
-                    onBackdropUpdated = { ImmersiveStatusBarFeature.invalidateDetailHeader(activity) }
-                }
-                val lp = copyTitleLayoutParams(titleLayout)
-                val titleIndex = parent.indexOfChild(titleLayout).coerceAtLeast(0)
-                parent.addView(view, titleIndex, lp)
-                topBarBackdrop = view
+            val current = topBar
+            if (current == null || current.titleLayout !== titleLayout || current.scrollView !== scrollView ||
+                current.backdrop.parent !== parent
+            ) {
+                current?.close()
+                val bar = TopBar(titleLayout, scrollView)
+                topBar = bar
+                parent.addView(bar.backdrop, parent.indexOfChild(titleLayout), copyTitleLayoutParams(titleLayout))
             }
-            blurActive = true
-
-            // 仅在尚未处理或尺寸变化时生成增强头图，避免重复对状态栏已包装的 ExpandedHeroDrawable 二次模糊
+            refreshTopBar()
             mainLayRef?.get()?.let { mainLay ->
-                val raw = rawHeroBitmap ?: (mainLay.background as? BitmapDrawable)
-                    ?.takeIf { it !is BookDetailHeroBlur.EnhancedHeroDrawable }
-                    ?.bitmap
-                if (raw != null && mainLay.width > 0 && mainLay.height > 0 &&
-                    (appliedHeroSource !== raw || lastBlurW != mainLay.width || lastBlurH != mainLay.height)
-                ) {
-                    rawHeroBitmap = raw
-                    renderHeroDrawable(mainLay, raw)
-                }
+                attachHeroLayoutListener(mainLay)
+                updateHero(mainLay)
             }
-            onHostScrolled(scrollView.scrollY)
         }
 
         private fun disableBlurMode() {
-            if (!blurActive && topBarBackdrop == null && enhancedHeroDrawable == null) return
-            blurActive = false
-            removeTopBarBackdrop()
-            restoreHostFlatDim()
-            mainLayRef?.get()?.let { mainLay ->
-                if (originalHeroBackground != null) {
-                    mainLay.background = originalHeroBackground
-                }
-            }
-            enhancedHeroDrawable = null
-            appliedHeroSource = null
-            restoreTopBarViews()
+            val bar = topBar
+            topBar = null
+            bar?.close()
+            releaseHero()
+        }
+
+        fun refreshTopBar() {
+            val bar = topBar ?: return
+            if (activity.isFinishing || activity.isDestroyed) return
+            bar.refreshPalette()
+            refreshStatusBarInset()
+            bar.applyScroll(bar.scrollView.scrollY)
         }
 
         fun onHostScrolled(scrollY: Int) {
-            lastScrollY = scrollY
-            if (!blurActive || activity.isFinishing || activity.isDestroyed) return
+            val bar = topBar ?: return
+            if (activity.isFinishing || activity.isDestroyed) return
+            bar.applyScroll(scrollY)
+        }
 
-            val titleLayout = findViewByName(activity.window.decorView, "titleLayout") ?: return
-            val titleTv = findViewByName(titleLayout, "titleTv") as? TextView
-            val leftIv = findViewByName(titleLayout, "leftIv") as? ImageView
-            val rightIv = findViewByName(titleLayout, "rightIv") as? ImageView
-            val divider = findDividerView()
-
-            val palette = HostSkinPalette.from(activity)
-            val progress = BookDetailScrollProgress.compute(activity, scrollY)
-
-            titleLayout.setBackgroundColor(Color.TRANSPARENT)
-            divider?.visibility = View.GONE
-
-            topBarBackdrop?.apply {
-                if (layoutParams.height != titleLayout.height && titleLayout.height > 0) {
-                    layoutParams = layoutParams.also { it.height = titleLayout.height }
+        private inner class TopBar(val titleLayout: ViewGroup, val scrollView: View) {
+            private val title = findViewByName(titleLayout, "titleTv") as? TextView
+            private val left = findViewByName(titleLayout, "leftIv") as? ImageView
+            private val right = findViewByName(titleLayout, "rightIv") as? ImageView
+            private val divider = findDividerView()
+            private val titleOffset = dp(8).toFloat()
+            private var titleColor = Color.WHITE
+            private var titleBackground = Color.TRANSPARENT
+            private var lastScrollY = Int.MIN_VALUE
+            private var lastProgress = -1f
+            private var iconColor = Color.TRANSPARENT
+            private var iconFilter: PorterDuffColorFilter? = null
+            val backdrop = GlassTopBarBackdrop(activity, scrollView) { error ->
+                ModuleFileLogger.w(TAG, "Detail top bar live blur fallback", error)
+            }.apply {
+                tag = TOP_BAR_BLUR_TAG
+                onBackdropUpdated = { ImmersiveStatusBarFeature.invalidateDetailHeader(activity) }
+                setOnApplyWindowInsetsListener { _, insets ->
+                    refreshStatusBarInset()
+                    insets
                 }
-                syncBackdropStatusBarExtension()
-                setPalette(palette.titleBackground, palette.divider, palette.night)
-                setProgress(progress)
             }
-
-            // 书名在头图封面与副标题基本滚出后再平滑浮现（t >= 0.65），避免与封面文字重叠
-            if (titleTv != null) {
-                val titleProgress = ((progress - 0.65f) / 0.35f).coerceIn(0f, 1f)
-                if (titleProgress <= 0.01f) {
-                    titleTv.visibility = View.INVISIBLE
-                    titleTv.alpha = 0f
-                    titleTv.translationY = dp(8).toFloat()
-                } else {
-                    titleTv.visibility = View.VISIBLE
-                    titleTv.alpha = titleProgress
-                    titleTv.translationY = (1f - titleProgress) * dp(8)
-                    titleTv.setTextColor(palette.titleText)
+            private val titleLayoutListener = View.OnLayoutChangeListener { _, _, top, _, bottom, _, _, _, _ ->
+                val height = bottom - top
+                if (height > 0 && backdrop.layoutParams.height != height) {
+                    backdrop.layoutParams = backdrop.layoutParams.also { it.height = height }
                 }
             }
 
-            val iconColor = blendArgb(Color.WHITE, palette.titleText, progress)
-            leftIv?.setColorFilter(iconColor, PorterDuff.Mode.SRC_IN)
-            rightIv?.setColorFilter(iconColor, PorterDuff.Mode.SRC_IN)
-            ImmersiveStatusBarFeature.invalidateDetailHeader(activity)
+            init {
+                titleLayout.addOnLayoutChangeListener(titleLayoutListener)
+            }
+
+            fun refreshPalette() {
+                val palette = HostSkinPalette.from(activity)
+                titleColor = palette.titleText
+                titleBackground = palette.titleBackground
+                lastProgress = -1f
+                backdrop.setPalette(palette.titleBackground, palette.divider, palette.night)
+            }
+
+            fun applyScroll(scrollY: Int) {
+                if (lastScrollY != scrollY || lastProgress < 0f) {
+                    lastScrollY = scrollY
+                    val progress = BookDetailScrollProgress.compute(activity, scrollY)
+                    if (progress != lastProgress) {
+                        lastProgress = progress
+                        applyTransition(progress)
+                    }
+                }
+                // 371 在 computeScroll 中反复写回背景、书名和分隔线，同一 scrollY 也需校正宿主改动。
+                if ((titleLayout.background as? ColorDrawable)?.color != Color.TRANSPARENT) {
+                    titleLayout.setBackgroundColor(Color.TRANSPARENT)
+                }
+                // 保留宿主已设的 GONE，避免每帧跨过 GONE 边界触发 requestLayout。
+                if (divider?.visibility == View.VISIBLE) divider.visibility = View.INVISIBLE
+                title?.let {
+                    if (it.alpha > 0f) {
+                        if (it.visibility != View.VISIBLE) it.visibility = View.VISIBLE
+                        if (it.currentTextColor != titleColor) it.setTextColor(titleColor)
+                    } else if (it.visibility == View.VISIBLE) {
+                        it.visibility = View.INVISIBLE
+                    }
+                }
+                if (left != null && left.colorFilter !== iconFilter) left.colorFilter = iconFilter
+                if (right != null && right.colorFilter !== iconFilter) right.colorFilter = iconFilter
+            }
+
+            private fun applyTransition(progress: Float) {
+                backdrop.setProgress(progress)
+                title?.let {
+                    val fraction = ((progress - 0.65f) / 0.35f).coerceIn(0f, 1f)
+                    val alpha = if (fraction <= 0.01f) 0f else fraction
+                    if (it.alpha != alpha) it.alpha = alpha
+                    val offset = (1f - alpha) * titleOffset
+                    if (it.translationY != offset) it.translationY = offset
+                }
+                val color = blendArgb(Color.WHITE, titleColor, progress)
+                if (iconFilter == null || iconColor != color) {
+                    iconColor = color
+                    iconFilter = PorterDuffColorFilter(color, PorterDuff.Mode.SRC_IN)
+                }
+            }
+
+            fun close() {
+                titleLayout.removeOnLayoutChangeListener(titleLayoutListener)
+                backdrop.setOnApplyWindowInsetsListener(null)
+                backdrop.close()
+                (backdrop.parent as? ViewGroup)?.removeView(backdrop)
+                if (left?.colorFilter === iconFilter) left?.clearColorFilter()
+                if (right?.colorFilter === iconFilter) right?.clearColorFilter()
+                val collapsed = scrollView.scrollY >= dp(48)
+                val hostVisibility = if (collapsed) View.VISIBLE else View.GONE
+                divider?.visibility = hostVisibility
+                title?.apply {
+                    alpha = 1f
+                    translationY = 0f
+                    visibility = hostVisibility
+                }
+                titleLayout.setBackgroundColor(if (collapsed) titleBackground else Color.TRANSPARENT)
+            }
         }
 
         /** 按旧版书籍详情页的位置（目录正下方）与样式（作品标签 + 更多 > + 多行圆角描边胶囊）渲染旧版标签入口。 */
@@ -673,30 +782,32 @@ object BookDetailEnhanceFeature {
         }
 
         private fun attachHeroLayoutListener(mainLay: View) {
-            val listener = View.OnLayoutChangeListener { view, left, top, right, bottom, _, _, _, _ ->
-                if (XposedCompat.isRetiring() || !blurActive) return@OnLayoutChangeListener
-                val w = right - left
-                val h = bottom - top
-                if (w <= 0 || h <= 0) return@OnLayoutChangeListener
-                val bg = view.background
-                val candidateBitmap = rawHeroBitmap ?: (bg as? BitmapDrawable)
-                    ?.takeIf { it !is BookDetailHeroBlur.EnhancedHeroDrawable }
-                    ?.bitmap
-                if (candidateBitmap != null &&
-                    (appliedHeroSource !== candidateBitmap || w != lastBlurW || h != lastBlurH)
-                ) {
-                    rawHeroBitmap = candidateBitmap
-                    renderHeroDrawable(view, candidateBitmap)
-                }
+            if (heroLayoutListener != null) return
+            val listener = View.OnLayoutChangeListener { view, _, _, _, _, _, _, _, _ ->
+                if (!XposedCompat.isRetiring() && topBar != null) updateHero(view)
             }
             heroLayoutListener = listener
             mainLay.addOnLayoutChangeListener(listener)
         }
 
-        private fun detachHeroLayoutListener() {
-            val listener = heroLayoutListener ?: return
-            mainLayRef?.get()?.removeOnLayoutChangeListener(listener)
+        private fun releaseHero() {
+            val mainLay = mainLayRef?.get()
+            heroLayoutListener?.let { mainLay?.removeOnLayoutChangeListener(it) }
             heroLayoutListener = null
+            restoreHostFlatDim()
+            val hero = enhancedHeroDrawable
+            if (mainLay != null && hero != null && mainLay.background.heroBitmap() === hero.bitmap) {
+                // 首图拦截时宿主可能尚无背景，保留已显示的小图并解除对模块 Drawable 的引用。
+                mainLay.background = originalHeroBackground ?: run {
+                    fallbackBitmap = WeakReference(hero.bitmap)
+                    fallbackColor = hero.atmosphereColor
+                    BitmapDrawable(mainLay.resources, hero.bitmap)
+                }
+            }
+            enhancedHeroDrawable = null
+            originalHeroBackground = null
+            rawHeroBitmap = null
+            syncBackdropStatusBarExtension()
         }
 
         private fun hideHostFlatDim() {
@@ -706,47 +817,25 @@ object BookDetailEnhanceFeature {
         }
 
         private fun restoreHostFlatDim() {
-            val dim = hostDimOverlayRef?.get() ?: return
             val orig = hostDimOriginalVisibility ?: return
-            dim.visibility = orig
+            hostDimOverlayRef?.get()?.visibility = orig
             hostDimOriginalVisibility = null
         }
 
-        private fun removeTopBarBackdrop() {
-            topBarBackdrop?.let { view ->
-                view.close()
-                (view.parent as? ViewGroup)?.removeView(view)
+        private fun refreshStatusBarInset() {
+            val inset = statusBarHeight()
+            if (inset != statusBarInset) {
+                statusBarInset = inset
+                // Insets 分发期间只同步切片高度，按新尺寸生成头图和通知状态栏留到布局后。
+                if (enhancedHeroDrawable != null) mainLayRef?.get()?.requestLayout()
             }
-            topBarBackdrop = null
-        }
-
-        private fun restoreTopBarViews() {
-            val titleLayout = findViewByName(activity.window.decorView, "titleLayout") ?: return
-            val titleTv = findViewByName(titleLayout, "titleTv") as? TextView
-            val leftIv = findViewByName(titleLayout, "leftIv") as? ImageView
-            val rightIv = findViewByName(titleLayout, "rightIv") as? ImageView
-            leftIv?.clearColorFilter()
-            rightIv?.clearColorFilter()
-            titleTv?.apply {
-                alpha = 1f
-                translationY = 0f
-                val threshold = dp(48)
-                visibility = if (lastScrollY >= threshold) View.VISIBLE else View.GONE
-            }
-            if (lastScrollY >= dp(48)) {
-                titleLayout.setBackgroundColor(HostSkinPalette.from(activity).titleBackground)
-            } else {
-                titleLayout.setBackgroundColor(Color.TRANSPARENT)
-            }
+            syncBackdropStatusBarExtension()
         }
 
         private fun syncBackdropStatusBarExtension() {
-            val backdrop = topBarBackdrop ?: return
-            val statusBarOn = StatusBarConfigStore.readLocal(activity).enabled
-            val extH = if (statusBarOn) statusBarHeight() else 0
             val hero = enhancedHeroDrawable
-            backdrop.setStatusBarExtension(
-                heightPx = extH,
+            topBar?.backdrop?.setStatusBarExtension(
+                heightPx = statusBarInset,
                 heroAtmosphereColor = hero?.atmosphereColor ?: Color.TRANSPARENT,
                 heroBackdrop = hero,
             )
@@ -774,13 +863,8 @@ object BookDetailEnhanceFeature {
         }
 
         private fun statusBarHeight(): Int {
-            if (android.os.Build.VERSION.SDK_INT >= 30) {
-                val top = activity.window.decorView.rootWindowInsets
-                    ?.getInsetsIgnoringVisibility(android.view.WindowInsets.Type.statusBars())?.top ?: 0
-                if (top > 0) return top
-            }
-            val resId = activity.resources.getIdentifier("status_bar_height", "dimen", "android")
-            return if (resId > 0) activity.resources.getDimensionPixelSize(resId) else 0
+            if (!StatusBarConfigStore.readLocal(activity).enabled) return 0
+            return StatusBarWindowController.statusBarHeight(activity.window.decorView)
         }
 
         private fun blendArgb(start: Int, end: Int, fraction: Float): Int {
@@ -795,12 +879,8 @@ object BookDetailEnhanceFeature {
         private fun dp(value: Int): Int = (value * activity.resources.displayMetrics.density).roundToInt()
 
         fun close() {
-            detachHeroLayoutListener()
             disableBlurMode()
             removeClassicTagSection()
-            rawHeroBitmap = null
-            appliedHeroSource = null
-            originalHeroBackground = null
             mainLayRef = null
             hostDimOverlayRef = null
         }

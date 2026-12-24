@@ -1,163 +1,156 @@
 package com.xiyunmn.cwmhook.feature.shelfsearch
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
 import android.app.Activity
+import android.app.Dialog
 import android.graphics.Color
+import android.graphics.Outline
+import android.graphics.Rect
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.text.Editable
 import android.text.InputType
-import android.text.SpannableStringBuilder
-import android.text.Spanned
 import android.text.TextUtils
 import android.text.TextWatcher
-import android.text.style.ForegroundColorSpan
-import android.text.style.StyleSpan
-import android.util.TypedValue
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.view.ViewOutlineProvider
+import android.view.Window
+import android.view.WindowManager
+import android.view.animation.PathInterpolator
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.BaseAdapter
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.GridView
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.LinearLayout.LayoutParams
 import android.widget.ListView
 import android.widget.TextView
 import com.xiyunmn.cwmhook.core.hostui.HostActionUi
 import com.xiyunmn.cwmhook.core.hostui.HostSkinPalette
 import com.xiyunmn.cwmhook.host.bookshelf.ShelfGroup
-import java.util.Locale
 import kotlin.math.roundToInt
 
+/** 复用书架标题与推荐区，搜索框和结果列表占用原筛选行以下的空间。 */
 internal class ShelfSearchPanel(
     private val activity: Activity,
     private val colors: HostSkinPalette,
-    refresh: () -> Unit,
-    close: () -> Unit,
-    private val detail: (String) -> Unit,
+    private val refresh: () -> Unit,
+    private val close: () -> Unit,
+    detail: (String) -> Unit,
+    private val more: (ShelfMatch, ShelfGroup) -> Unit,
 ) {
-    private enum class Mode { BOOKS, GROUPS, TAGS }
-
-    private var mode = Mode.BOOKS
     private var snapshot: ShelfSnapshot? = null
-    private var results = emptyList<ShelfMatch>()
     private val groups = linkedSetOf<ShelfGroup>()
     private val tags = linkedSetOf<String>()
-
-    private val surfaceFill = if (colors.night) 0xFF2B2B2B.toInt() else 0xFFF3F4F6.toInt()
-    private val surfaceStroke = if (colors.night) 0xFF404040.toInt() else 0xFFE5E7EB.toInt()
-    private val chipActiveFill = HostActionUi.withAlpha(colors.accent, if (colors.night) 0x34 else 0x1A)
-    private val chipActiveStroke = HostActionUi.withAlpha(colors.accent, if (colors.night) 0x80 else 0x55)
-    private val rippleColor = HostActionUi.withAlpha(colors.primaryText, 0x1E)
-
+    private var sheet: Dialog? = null
+    private var entrance: ValueAnimator? = null
+    private val surface = if (colors.night) 0xFF28292B.toInt() else 0xFFF4F5F6.toInt()
+    private val ripple = HostActionUi.withAlpha(colors.primaryText, 0x1E)
     private val query = EditText(activity).apply {
         background = null
-        hint = "搜索书名或作者"
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+        setPadding(0, 0, 0, 0)
+        hint = "搜书名、作者"
+        textSize = 15.5f
         inputType = InputType.TYPE_CLASS_TEXT
-        imeOptions = EditorInfo.IME_ACTION_SEARCH
         setSingleLine()
+        imeOptions = EditorInfo.IME_ACTION_SEARCH or EditorInfo.IME_FLAG_NO_EXTRACT_UI
         setTextColor(colors.primaryText)
         setHintTextColor(colors.tertiaryText)
         includeFontPadding = false
     }
-    private val clearQueryButton = ImageView(activity).apply {
-        setImageDrawable(HostActionUi.closeDrawable(colors.secondaryText, dp(14)))
+    private val clear = ImageView(activity).apply {
+        contentDescription = "清空关键词"
+        setImageDrawable(HostActionUi.closeDrawable(colors.secondaryText, px(15)))
         scaleType = ImageView.ScaleType.CENTER
-        background = HostActionUi.ripplePillDrawable(Color.TRANSPARENT, rippleColor, dp(16).toFloat())
-        contentDescription = "清空搜索"
         visibility = View.GONE
         setOnClickListener { query.text.clear() }
     }
-    private val groupButton = filterChip("全部分组 ▾") { toggle(Mode.GROUPS) }
-    private val tagButton = filterChip("标签交集 ▾") { toggle(Mode.TAGS) }
-    private val resetButton = filterChip("重置") {
-        groups.clear()
-        tags.clear()
-        mode = Mode.BOOKS
-        query.text.clear()
-        render()
-    }.apply { visibility = View.GONE }
-    private val status = label(12.5f, colors.secondaryText).apply {
-        setPadding(dp(2), dp(8), dp(2), dp(6))
+    private val magnifier = ImageView(activity).apply {
+        setImageDrawable(HostActionUi.searchDrawable(colors.secondaryText, px(15)))
+        scaleType = ImageView.ScaleType.CENTER
     }
-    private val rows = Rows()
+    private val search = LinearLayout(activity).apply {
+        gravity = Gravity.CENTER_VERTICAL
+        setPaddingRelative(px(13), 0, px(2), 0)
+        background = HostActionUi.pillDrawable(surface, radiusPx = px(22).toFloat())
+        addView(magnifier, LayoutParams(px(18), px(22)).apply { marginEnd = px(8) })
+        addView(query, LayoutParams(0, MATCH_PARENT, 1f))
+        addView(clear, px(38), MATCH_PARENT)
+    }
+    private val groupButton = filterButton("全部分组") { chooseGroups() }
+    private val tagButton = filterButton("标签") { chooseTags() }
+    private val count = label(13f, colors.secondaryText).apply {
+        gravity = Gravity.END or Gravity.CENTER_VERTICAL
+        setSingleLine()
+        setOnClickListener { refresh() }
+    }
+    private val rows = ShelfSearchResults(activity, colors, detail, ::showMenu)
     private val list = ListView(activity).apply {
         adapter = rows
-        dividerHeight = 0
+        divider = null
         clipToPadding = false
-        setPadding(0, dp(2), 0, dp(8))
         setSelector(android.R.color.transparent)
-        setOnItemClickListener { _, _, position, _ -> select(position) }
+        setRecyclerListener(rows::recycle)
     }
-
-    val root = LinearLayout(activity).apply {
+    private val info = label(14f, colors.secondaryText).apply {
+        gravity = Gravity.CENTER
+        setPadding(px(16), px(22), px(16), px(12))
+    }
+    private val retry = label(14f, colors.accentText).apply {
+        gravity = Gravity.CENTER
+        minimumHeight = px(44)
+    }
+    private val empty = LinearLayout(activity).apply {
         orientation = LinearLayout.VERTICAL
-        setPadding(dp(16), dp(10), dp(16), dp(10))
-
-        // 顶部柔和拖手提示条
-        addView(View(activity).apply {
-            background = HostActionUi.pillDrawable(
-                fillColor = HostActionUi.withAlpha(colors.secondaryText, 0x40),
-                radiusPx = dp(2).toFloat(),
-            )
-        }, LinearLayout.LayoutParams(dp(36), dp(4)).apply {
-            gravity = Gravity.CENTER_HORIZONTAL
-            bottomMargin = dp(10)
-        })
-
-        // 标题行
+        gravity = Gravity.CENTER_HORIZONTAL
+        addView(info, MATCH_PARENT, WRAP_CONTENT)
+        addView(retry, MATCH_PARENT, WRAP_CONTENT)
+    }
+    val root: LinearLayout = object : LinearLayout(activity) {
+        override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+            if (event.keyCode != KeyEvent.KEYCODE_BACK) return super.dispatchKeyEvent(event)
+            if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) close()
+            return true
+        }
+    }.apply {
+        orientation = LinearLayout.VERTICAL
+        isClickable = true
+        tag = "cwmhook_shelf_search_panel"
+        setBackgroundColor(colors.rowBackground)
+        outlineProvider = null
         addView(LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            addView(label(18f, colors.primaryText).apply {
-                text = "书架搜索"
-                typeface = Typeface.DEFAULT_BOLD
-            }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-            addView(iconAction(HostActionUi.refreshDrawable(colors.secondaryText, dp(18)), "刷新书架", refresh))
-            addView(iconAction(HostActionUi.closeDrawable(colors.secondaryText, dp(18)), "关闭", close).apply {
-                (layoutParams as? LinearLayout.LayoutParams)?.marginStart = dp(4)
-            })
-        }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
-            bottomMargin = dp(12)
-        })
-
-        // 圆角胶囊搜索框
+            setPadding(px(14), px(9), px(10), 0)
+            addView(search, LayoutParams(0, px(38), 1f))
+            addView(label(15f, colors.accentText).apply {
+                text = "取消"
+                gravity = Gravity.CENTER
+                setPadding(px(12), 0, px(5), 0)
+                setOnClickListener { close() }
+            }, WRAP_CONTENT, px(42))
+        }, MATCH_PARENT, WRAP_CONTENT)
         addView(LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = HostActionUi.pillDrawable(surfaceFill, surfaceStroke, dp(1).coerceAtLeast(1), dp(12).toFloat())
-            setPaddingRelative(dp(12), 0, dp(6), 0)
-            addView(ImageView(activity).apply {
-                setImageDrawable(HostActionUi.searchDrawable(colors.secondaryText, dp(16)))
-                scaleType = ImageView.ScaleType.CENTER
-            }, LinearLayout.LayoutParams(dp(20), dp(20)).apply { marginEnd = dp(8) })
-            addView(query, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f))
-            addView(clearQueryButton, LinearLayout.LayoutParams(dp(30), dp(30)))
-        }, LinearLayout.LayoutParams(MATCH_PARENT, dp(42)))
-
-        // 横向筛选胶囊行
-        addView(LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            addView(groupButton, LinearLayout.LayoutParams(WRAP_CONTENT, dp(32)))
-            addView(tagButton, LinearLayout.LayoutParams(WRAP_CONTENT, dp(32)).apply {
-                marginStart = dp(8)
-            })
-            addView(View(activity), LinearLayout.LayoutParams(0, 1, 1f))
-            addView(resetButton, LinearLayout.LayoutParams(WRAP_CONTENT, dp(32)))
-        }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
-            topMargin = dp(10)
-        })
-
-        addView(status, MATCH_PARENT, WRAP_CONTENT)
-        addView(View(activity).apply {
-            setBackgroundColor(colors.divider)
-        }, MATCH_PARENT, dp(1).coerceAtLeast(1))
-        addView(list, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+            setPadding(px(14), px(7), px(15), px(10))
+            addView(groupButton, WRAP_CONTENT, px(32))
+            addView(tagButton, LayoutParams(WRAP_CONTENT, px(32)).apply { marginStart = px(8) })
+            addView(count, LayoutParams(0, px(32), 1f))
+        }, MATCH_PARENT, WRAP_CONTENT)
+        addView(View(activity).apply { setBackgroundColor(colors.divider) }, MATCH_PARENT, 1)
+        addView(FrameLayout(activity).apply {
+            addView(list, MATCH_PARENT, MATCH_PARENT)
+            addView(empty, MATCH_PARENT, WRAP_CONTENT)
+        }, LayoutParams(MATCH_PARENT, 0, 1f))
     }
 
     init {
@@ -165,354 +158,343 @@ internal class ShelfSearchPanel(
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
             override fun afterTextChanged(s: Editable?) {
-                clearQueryButton.visibility = if (s.isNullOrEmpty()) View.GONE else View.VISIBLE
-                mode = Mode.BOOKS
+                clear.visibility = if (s.isNullOrEmpty()) View.GONE else View.VISIBLE
                 render()
             }
         })
-        query.setOnEditorActionListener { _, actionId, _ ->
-            if (actionId == EditorInfo.IME_ACTION_SEARCH) {
-                hideKeyboard()
-                true
-            } else {
-                false
+        query.setOnEditorActionListener { _, action, _ ->
+            if (action != EditorInfo.IME_ACTION_SEARCH) return@setOnEditorActionListener false
+            hideKeyboard()
+            true
+        }
+        root.addOnLayoutChangeListener { _, left, _, right, _, oldLeft, _, oldRight, _ ->
+            if (right - left != oldRight - oldLeft) {
+                val limit = ((right - left - px(122)) / 2).coerceAtLeast(px(64))
+                groupButton.maxWidth = limit
+                tagButton.maxWidth = limit
             }
         }
     }
 
-    fun message(text: String) {
-        snapshot = null
-        results = emptyList()
-        mode = Mode.BOOKS
-        groupButton.isEnabled = false
-        tagButton.visibility = View.GONE
-        resetButton.visibility = View.GONE
-        status.text = text
-        rows.notifyDataSetChanged()
+    /** 从实际入口展开圆角轮廓，图标和文字保持原始比例。 */
+    fun revealFrom(button: View?) {
+        if (button == null || button.width == 0 || search.width == 0 || !ValueAnimator.areAnimatorsEnabled()) return
+        val location = IntArray(2)
+        button.getLocationInWindow(location)
+        val left = location[0]
+        val centerY = location[1] + button.height / 2f
+        search.getLocationInWindow(location)
+        val startLeft = (left - location[0]).coerceIn(0, (search.width - button.width).coerceAtLeast(0))
+        val startRight = (search.width - startLeft - button.width).coerceAtLeast(0)
+        val startInset = ((search.height - button.height) / 2).coerceAtLeast(0)
+        val shiftY = (centerY - location[1] - search.height / 2f).coerceIn(-search.top.toFloat(), 0f)
+        val clip = Rect()
+        search.outlineProvider = object : ViewOutlineProvider() {
+            override fun getOutline(view: View, outline: Outline) {
+                outline.setRoundRect(clip, clip.height() / 2f)
+            }
+        }
+        search.clipToOutline = true
+        entrance = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 300L
+            interpolator = PathInterpolator(0.25f, 0f, 0.2f, 1f)
+            addUpdateListener { animation ->
+                val progress = animation.animatedFraction
+                val remaining = 1f - progress
+                val inset = (startInset * remaining).roundToInt()
+                val x = startLeft * remaining
+                clip.set(x.roundToInt(), inset, search.width - (startRight * remaining).roundToInt(), search.height - inset)
+                search.invalidateOutline()
+                search.translationY = shiftY * remaining
+                magnifier.translationX = x
+                query.translationX = x
+                root.alpha = (progress * 1.6f).coerceAtMost(1f)
+                query.alpha = (2f * progress - 1f).coerceAtLeast(0f)
+                // 快速读完的书架直接呈现结果，避免短暂闪过加载提示。
+                empty.alpha = (1f - 6f * remaining).coerceAtLeast(0f)
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    search.clipToOutline = false
+                    search.outlineProvider = ViewOutlineProvider.BACKGROUND
+                    entrance = null
+                }
+            })
+        }
+        entrance?.start()
     }
 
-    fun show(data: ShelfSnapshot) {
-        snapshot = data
-        groups.retainAll(data.groups.toSet())
-        tags.retainAll(data.tags.toSet())
-        groupButton.isEnabled = data.groups.isNotEmpty()
-        tagButton.visibility = if (data.tags.isNotEmpty()) View.VISIBLE else View.GONE
-        tagButton.isEnabled = data.tags.isNotEmpty()
-        render()
-    }
-
-    private fun toggle(filter: Mode) {
-        hideKeyboard()
-        mode = if (mode == filter) Mode.BOOKS else filter
-        render()
+    fun focus() {
+        if (!query.isShown || !query.requestFocus()) return
+        activity.getSystemService(InputMethodManager::class.java)?.showSoftInput(query, InputMethodManager.SHOW_IMPLICIT)
     }
 
     private fun hideKeyboard() {
-        activity.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(query.windowToken, 0)
-    }
-
-    private fun select(position: Int) {
-        val data = snapshot ?: return
-        when (mode) {
-            Mode.BOOKS -> {
-                results.getOrNull(position)?.let { detail(it.book.bookId) }
-                return
-            }
-            Mode.GROUPS -> data.groups.getOrNull(position)?.let { if (!groups.add(it)) groups.remove(it) }
-            Mode.TAGS -> data.tags.getOrNull(position)?.let { if (!tags.add(it)) tags.remove(it) }
+        if (query.hasFocus()) {
+            activity.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(query.windowToken, 0)
         }
-        render(scrollToTop = false)
     }
 
-    private fun render(scrollToTop: Boolean = true) {
+    fun dispose() {
+        entrance?.cancel()
+        dismissSheet()
+        hideKeyboard()
+        query.clearFocus()
+        for (i in 0 until list.childCount) rows.recycle(list.getChildAt(i))
+        list.adapter = null
+        snapshot = null
+    }
+
+    fun message(text: String, canRetry: Boolean = false) {
+        dismissSheet()
+        snapshot = null
+        rows.submit(emptyList(), "")
+        groupButton.isEnabled = false
+        tagButton.visibility = View.GONE
+        count.text = ""
+        count.isEnabled = false
+        showMessage(text, if (canRetry) "重新加载" else null, refresh)
+    }
+
+    private fun showMessage(text: String, action: String? = null, onClick: () -> Unit = {}) {
+        empty.visibility = View.VISIBLE
+        info.text = text
+        retry.visibility = if (action == null) View.GONE else View.VISIBLE
+        retry.text = action
+        retry.setOnClickListener { onClick() }
+    }
+
+    fun show(data: ShelfSnapshot) {
+        if (snapshot == data) return
+        val updating = snapshot != null
+        if (updating) dismissSheet()
+        snapshot = data
+        val selectedIds = groups.mapTo(hashSetOf()) { it.id }
+        groups.clear()
+        data.groups.filterTo(groups) { it.id in selectedIds }
+        tags.retainAll(data.tags.toSet())
+        groupButton.isEnabled = data.groups.isNotEmpty()
+        tagButton.visibility = if (data.tags.isEmpty()) View.GONE else View.VISIBLE
+        count.isEnabled = true
+        render(keepPosition = updating)
+    }
+
+    private fun render(keepPosition: Boolean = false) {
         val data = snapshot ?: return
         val keyword = query.text.toString().trim()
-        results = data.matches.filter { it.matches(keyword, groups, tags) }
-
-        val groupActive = mode == Mode.GROUPS || groups.isNotEmpty()
-        groupButton.text = when {
-            mode == Mode.GROUPS -> "完成 (${groups.size})"
-            groups.isEmpty() -> "全部分组 ▾"
-            groups.size == 1 -> "${groups.first().name} ▾"
+        val results = data.matches.filter { it.matches(keyword, groups, tags) }
+        val first = list.firstVisiblePosition
+        val top = if (keepPosition) list.getChildAt(0)?.top else null
+        if (rows.submit(results, keyword) && results.isNotEmpty()) {
+            if (top == null) list.setSelection(0)
+            else list.setSelectionFromTop(first.coerceIn(0, results.lastIndex), top - list.paddingTop)
+        }
+        groupButton.text = when (groups.size) {
+            0 -> "全部分组 ▾"
+            1 -> groups.first().name + " ▾"
             else -> "${groups.size} 个分组 ▾"
         }
-        styleChip(groupButton, active = groupActive)
-
-        val tagActive = mode == Mode.TAGS || tags.isNotEmpty()
-        tagButton.text = when {
-            mode == Mode.TAGS -> "完成 (${tags.size})"
-            tags.isEmpty() -> "标签交集 ▾"
-            tags.size == 1 -> "${tags.first()} ▾"
+        tagButton.text = when (tags.size) {
+            0 -> "标签 ▾"
+            1 -> tags.first() + " ▾"
             else -> "${tags.size} 个标签 ▾"
         }
-        styleChip(tagButton, active = tagActive)
-
-        val hasFilter = keyword.isNotEmpty() || groups.isNotEmpty() || tags.isNotEmpty()
-        resetButton.visibility = if (hasFilter) View.VISIBLE else View.GONE
-        styleChip(resetButton, active = false)
-
-        val total = data.matches.size
-        status.text = when {
-            mode == Mode.GROUPS -> "选择书架分组（多选为并集）· 匹配 ${results.size} / $total 本"
-            mode == Mode.TAGS -> "选择书籍标签（多选为交集）· 匹配 ${results.size} / $total 本"
-            data.groups.isEmpty() -> "本机暂无分组，请先同步书架"
-            total == 0 -> "已同步到本机的书架中暂无书籍"
-            results.isEmpty() -> "未找到匹配的书籍，试试更换关键词或重置筛选"
-            else -> buildString {
-                if (hasFilter) {
-                    append("找到 ${results.size} / $total 本")
-                } else {
-                    append("本机已同步书架 · 共 $total 本")
-                }
-                if (data.tags.isNotEmpty() && data.withoutTags > 0) {
-                    append("（${data.withoutTags} 本无本地标签）")
-                }
-            }
-        }
-        rows.notifyDataSetChanged()
-        if (scrollToTop) list.setSelection(0)
-    }
-
-    private inner class Rows : BaseAdapter() {
-        override fun getCount(): Int = when (mode) {
-            Mode.BOOKS -> results.size
-            Mode.GROUPS -> snapshot?.groups?.size ?: 0
-            Mode.TAGS -> snapshot?.tags?.size ?: 0
-        }
-
-        override fun getItem(position: Int): Any = when (mode) {
-            Mode.BOOKS -> results[position]
-            Mode.GROUPS -> checkNotNull(snapshot).groups[position]
-            Mode.TAGS -> checkNotNull(snapshot).tags[position]
-        }
-
-        override fun getItemId(position: Int) = position.toLong()
-
-        override fun getViewTypeCount(): Int = 2
-
-        override fun getItemViewType(position: Int): Int = if (mode == Mode.BOOKS) 0 else 1
-
-        override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
-            val item = getItem(position)
-            return if (item is ShelfMatch) {
-                bindBookRow(item, convertView)
-            } else {
-                bindOptionRow(item, convertView)
+        styleChoice(groupButton, groups.isNotEmpty())
+        styleChoice(tagButton, tags.isNotEmpty())
+        count.text = "共 ${results.size} 本"
+        count.contentDescription = count.text.toString() + "，点击刷新书架"
+        when {
+            results.isNotEmpty() -> empty.visibility = View.GONE
+            data.matches.isEmpty() -> showMessage("本机书架暂无书籍", "刷新书架", refresh)
+            else -> showMessage("没有符合条件的书", "清空搜索和筛选") {
+                groups.clear()
+                tags.clear()
+                if (query.text.isEmpty()) render() else query.text.clear()
             }
         }
     }
 
-    private fun bindBookRow(match: ShelfMatch, convertView: View?): View {
-        val holder = (convertView?.tag as? BookHolder) ?: createBookHolder()
+    private fun chooseGroups() {
+        val data = snapshot ?: return
         val keyword = query.text.toString().trim()
-        holder.title.text = highlightMatch(match.book.title, keyword, colors.accentText)
-
-        val author = match.book.author?.takeIf { it.isNotBlank() } ?: "未知作者"
-        val words = formatWordCount(match.book.totalWordCount)
-        val meta = if (words != null) "$author · $words" else author
-        holder.meta.text = highlightMatch(meta, keyword, colors.accentText)
-
-        val chapter = match.book.lastReadChapter
-        if (chapter != null) {
-            holder.chapter.visibility = View.VISIBLE
-            holder.chapter.text = "上次读到：$chapter"
-        } else {
-            holder.chapter.visibility = View.GONE
+        choose("选择分组", "显示所选分组中的书", data.groups, groups, { it.name }) {
+            book, picked -> book.matches(keyword, picked, tags)
         }
-
-        holder.badges.removeAllViews()
-        val groupBadges = match.groups.take(3)
-        for (g in groupBadges) {
-            holder.badges.addView(smallBadge(g.name, accent = false))
-        }
-        for (t in match.tags.take(3)) {
-            holder.badges.addView(smallBadge("#$t", accent = true))
-        }
-        holder.badges.visibility = if (holder.badges.childCount > 0) View.VISIBLE else View.GONE
-        return holder.root
     }
 
-    private fun bindOptionRow(item: Any, convertView: View?): View {
-        val holder = (convertView?.tag as? OptionHolder) ?: createOptionHolder()
-        val selected = (item is ShelfGroup && item in groups) || (item is String && item in tags)
-        val title = if (item is ShelfGroup) item.name else item.toString()
-        holder.label.text = title
-        holder.label.setTextColor(if (selected) colors.accentText else colors.primaryText)
-        holder.label.typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-        holder.check.text = if (selected) "✓" else ""
-        holder.check.setTextColor(colors.accentText)
-        holder.card.background = HostActionUi.ripplePillDrawable(
-            fillColor = if (selected) chipActiveFill else Color.TRANSPARENT,
-            rippleColor = rippleColor,
-            radiusPx = dp(10).toFloat(),
-            strokeColor = if (selected) chipActiveStroke else Color.TRANSPARENT,
-            strokeWidthPx = if (selected) dp(1).coerceAtLeast(1) else 0,
-        )
-        return holder.root
+    private fun chooseTags() {
+        val data = snapshot ?: return
+        val note = if (data.withoutTags > 0) "，${data.withoutTags} 本书缺少本地标签" else ""
+        val keyword = query.text.toString().trim()
+        choose("选择标签", "只显示同时包含所选标签的书" + note, data.tags, tags, { it }) {
+            book, picked -> book.matches(keyword, groups, picked)
+        }
     }
 
-    private class BookHolder(
-        val root: LinearLayout,
-        val title: TextView,
-        val meta: TextView,
-        val chapter: TextView,
-        val badges: LinearLayout,
-    )
-
-    private fun createBookHolder(): BookHolder {
-        val title = label(15.5f, colors.primaryText).apply {
-            typeface = Typeface.DEFAULT_BOLD
-            maxLines = 2
-            ellipsize = TextUtils.TruncateAt.END
-        }
-        val meta = label(12.5f, colors.secondaryText).apply {
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-        }
-        val chapter = label(12f, colors.tertiaryText).apply {
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-        }
-        val badges = LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        val content = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            background = HostActionUi.ripplePillDrawable(Color.TRANSPARENT, rippleColor, dp(10).toFloat())
-            setPadding(dp(6), dp(10), dp(6), dp(10))
-            addView(title, MATCH_PARENT, WRAP_CONTENT)
-            addView(meta, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(3) })
-            addView(chapter, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(2) })
-            addView(badges, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(6) })
-        }
-        val root = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            addView(content, MATCH_PARENT, WRAP_CONTENT)
-            addView(View(activity).apply {
-                setBackgroundColor(HostActionUi.withAlpha(colors.divider, 0xB0))
-            }, LinearLayout.LayoutParams(MATCH_PARENT, dp(1).coerceAtLeast(1)).apply {
-                marginStart = dp(6)
-                marginEnd = dp(6)
-            })
-        }
-        val holder = BookHolder(root, title, meta, chapter, badges)
-        root.tag = holder
-        return holder
-    }
-
-    private class OptionHolder(
-        val root: FrameLayout,
-        val card: LinearLayout,
-        val label: TextView,
-        val check: TextView,
-    )
-
-    private fun createOptionHolder(): OptionHolder {
-        val label = label(15f, colors.primaryText).apply {
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-        }
-        val check = label(15f, colors.accentText).apply {
-            typeface = Typeface.DEFAULT_BOLD
+    private fun <T : Any> choose(
+        title: String, summary: String, choices: List<T>, selected: MutableSet<T>,
+        name: (T) -> String, matches: (ShelfMatch, Set<T>) -> Boolean,
+    ) {
+        val data = snapshot ?: return
+        if (choices.isEmpty()) return
+        val pending = LinkedHashSet(selected)
+        val apply = label(14f, colors.buttonText).apply {
             gravity = Gravity.CENTER
+            background = HostActionUi.ripplePillDrawable(colors.accent, ripple, px(13).toFloat())
+            setOnClickListener {
+                if (snapshot !== data) return@setOnClickListener
+                selected.clear()
+                selected.addAll(pending)
+                dismissSheet()
+                render()
+            }
         }
-        val card = LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(12), dp(11), dp(12), dp(11))
-            addView(label, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-            addView(check, LinearLayout.LayoutParams(dp(22), WRAP_CONTENT))
+        val options = object : BaseAdapter() {
+            override fun getCount() = choices.size
+            override fun getItemId(position: Int) = position.toLong()
+            override fun getItem(position: Int) = choices[position]
+            override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+                val item = choices[position]
+                val cell = convertView as? TextView ?: label(13f, colors.primaryText).apply {
+                    gravity = Gravity.CENTER
+                    maxLines = 2
+                    ellipsize = TextUtils.TruncateAt.END
+                    height = px(40)
+                    setPadding(px(6), 0, px(6), 0)
+                }
+                cell.text = name(item)
+                styleChoice(cell, item in pending)
+                return cell
+            }
         }
-        val root = FrameLayout(activity).apply {
-            setPadding(0, dp(3), 0, dp(3))
-            addView(card, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        fun changed() {
+            options.notifyDataSetChanged()
+            val size = data.matches.count { matches(it, pending) }
+            apply.text = "查看 $size 本"
         }
-        val holder = OptionHolder(root, card, label, check)
-        root.tag = holder
-        return holder
+        val content = sheetContent(title, summary)
+        val width = activity.window.decorView.width
+        val columns = ((width - px(24)) / px(100)).coerceIn(2, 6)
+        val wanted = ((choices.size + columns - 1) / columns) * px(48)
+        val maxHeight = (activity.window.decorView.height * 0.45f).toInt().coerceAtLeast(px(48))
+        content.addView(GridView(activity).apply {
+            numColumns = columns
+            verticalSpacing = px(8)
+            horizontalSpacing = px(8)
+            adapter = options
+            setSelector(android.R.color.transparent)
+            setOnItemClickListener { _, _, position, _ ->
+                val item = choices[position]
+                if (!pending.add(item)) pending.remove(item)
+                changed()
+            }
+        }, MATCH_PARENT, minOf(wanted, maxHeight))
+        content.addView(LinearLayout(activity).apply {
+            addView(label(14f, colors.primaryText).apply {
+                text = "重置"
+                gravity = Gravity.CENTER
+                background = HostActionUi.ripplePillDrawable(surface, ripple, px(13).toFloat())
+                setOnClickListener {
+                    pending.clear()
+                    changed()
+                }
+            }, LayoutParams(0, px(44), 1f).apply { marginEnd = px(10) })
+            addView(apply, LayoutParams(0, px(44), 1.5f))
+        }, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = px(12) })
+        changed()
+        showSheet(content)
     }
 
-    private fun smallBadge(text: String, accent: Boolean): TextView = label(11f, if (accent) colors.accentText else colors.secondaryText).apply {
-        this.text = text
-        maxLines = 1
-        ellipsize = TextUtils.TruncateAt.END
-        background = HostActionUi.pillDrawable(
-            fillColor = if (accent) chipActiveFill else surfaceFill,
-            radiusPx = dp(6).toFloat(),
-        )
-        setPadding(dp(7), dp(2), dp(7), dp(2))
-        layoutParams = LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
-            marginEnd = dp(6)
+    private fun showMenu(item: ShelfMatch) {
+        hideKeyboard()
+        val sources = item.groups.filter { groups.isEmpty() || it in groups }
+        if (sources.size == 1) {
+            more(item, sources.single())
+            return
         }
+        // 搜索按书籍合并结果。多组同时命中时必须先确定操作的来源分组。
+        if (sources.isEmpty()) return
+        val content = sheetContent("选择所在分组", item.book.title)
+        for (group in sources) {
+            content.addView(label(15f, colors.primaryText).apply {
+                text = group.name
+                gravity = Gravity.CENTER_VERTICAL
+                setOnClickListener {
+                    dismissSheet()
+                    more(item, group)
+                }
+            }, MATCH_PARENT, px(48))
+        }
+        showSheet(content)
     }
 
-    private fun filterChip(text: String, onClick: () -> Unit): TextView = label(12.5f, colors.primaryText).apply {
-        this.text = text
+    private fun sheetContent(title: String, summary: String) = LinearLayout(activity).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(px(16), px(18), px(16), px(18))
+        addView(label(17f, colors.primaryText).apply {
+            text = title
+            typeface = Typeface.DEFAULT_BOLD
+        }, MATCH_PARENT, WRAP_CONTENT)
+        addView(label(13f, colors.secondaryText).apply {
+            text = summary
+            setPadding(0, px(6), 0, px(14))
+        }, MATCH_PARENT, WRAP_CONTENT)
+    }
+
+    private fun showSheet(content: View) {
+        hideKeyboard()
+        dismissSheet()
+        val dialog = Dialog(activity, android.R.style.Theme_Material_Dialog_NoActionBar).apply {
+            requestWindowFeature(Window.FEATURE_NO_TITLE)
+            setContentView(content)
+            setCanceledOnTouchOutside(true)
+            window?.apply {
+                setGravity(Gravity.BOTTOM)
+                setDimAmount(0.26f)
+                setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
+                setBackgroundDrawable(GradientDrawable().apply {
+                    val r = px(20).toFloat()
+                    cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
+                    setColor(this@ShelfSearchPanel.colors.rowBackground)
+                })
+                setLayout(MATCH_PARENT, WRAP_CONTENT)
+            }
+        }
+        sheet = dialog
+        dialog.setOnDismissListener { if (sheet === dialog) sheet = null }
+        dialog.show()
+    }
+
+    private fun dismissSheet() {
+        val current = sheet ?: return
+        sheet = null
+        current.setOnDismissListener(null)
+        if (current.isShowing) current.dismiss()
+    }
+
+    private fun filterButton(title: String, click: () -> Unit) = label(13f, colors.primaryText).apply {
+        text = "$title ▾"
         gravity = Gravity.CENTER
         setSingleLine()
         ellipsize = TextUtils.TruncateAt.END
-        maxWidth = dp(132)
-        setPadding(dp(12), 0, dp(12), 0)
-        isClickable = true
-        isFocusable = true
-        styleChip(this, active = false)
-        setOnClickListener { onClick() }
+        setPadding(px(11), 0, px(11), 0)
+        setOnClickListener { click() }
+        styleChoice(this, false)
     }
 
-    private fun styleChip(chip: TextView, active: Boolean) {
-        chip.setTextColor(if (active) colors.accentText else colors.primaryText)
-        chip.typeface = if (active) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-        chip.background = HostActionUi.ripplePillDrawable(
-            fillColor = if (active) chipActiveFill else surfaceFill,
-            rippleColor = rippleColor,
-            radiusPx = dp(16).toFloat(),
-            strokeColor = if (active) chipActiveStroke else surfaceStroke,
-            strokeWidthPx = dp(1).coerceAtLeast(1),
-        )
+    private fun styleChoice(view: TextView, selected: Boolean) {
+        val fill = if (selected) HostActionUi.withAlpha(colors.accent, 0x22) else surface
+        val edge = if (selected) HostActionUi.withAlpha(colors.accent, 0x90) else colors.divider
+        view.isSelected = selected
+        view.setTextColor(if (selected) colors.accentText else colors.primaryText)
+        view.background = HostActionUi.ripplePillDrawable(fill, ripple, px(20).toFloat(), edge, 1)
     }
 
-    private fun iconAction(drawable: HostActionUi.TintableGlyphDrawable, desc: String, onClick: () -> Unit): FrameLayout =
-        FrameLayout(activity).apply {
-            contentDescription = desc
-            isClickable = true
-            isFocusable = true
-            background = HostActionUi.ripplePillDrawable(surfaceFill, rippleColor, dp(17).toFloat())
-            addView(ImageView(activity).apply {
-                setImageDrawable(drawable)
-                scaleType = ImageView.ScaleType.CENTER
-            }, FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER))
-            setOnClickListener { onClick() }
-            layoutParams = LinearLayout.LayoutParams(dp(34), dp(34))
-        }
-
-    private fun highlightMatch(text: String, keyword: String, color: Int): CharSequence {
-        if (keyword.isEmpty()) return text
-        val lowerText = text.lowercase(Locale.ROOT)
-        val lowerKey = keyword.lowercase(Locale.ROOT)
-        var start = lowerText.indexOf(lowerKey)
-        if (start < 0) return text
-        val builder = SpannableStringBuilder(text)
-        while (start >= 0) {
-            val end = (start + keyword.length).coerceAtMost(text.length)
-            builder.setSpan(ForegroundColorSpan(color), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-            builder.setSpan(StyleSpan(Typeface.BOLD), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-            start = lowerText.indexOf(lowerKey, end)
-        }
-        return builder
-    }
-
-    private fun formatWordCount(words: Long): String? = when {
-        words <= 0L -> null
-        words >= 10_000L -> String.format(Locale.US, "%.1f万字", words / 10_000.0)
-        else -> "${words}字"
-    }
-
-    private fun label(sizeSp: Float, color: Int): TextView = TextView(activity).apply {
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, sizeSp)
+    private fun label(size: Float, color: Int) = TextView(activity).apply {
+        textSize = size
         setTextColor(color)
         includeFontPadding = false
     }
 
-    private fun dp(value: Int): Int = (value * activity.resources.displayMetrics.density).roundToInt()
+    private fun px(dp: Int) = (dp * activity.resources.displayMetrics.density).roundToInt()
 }

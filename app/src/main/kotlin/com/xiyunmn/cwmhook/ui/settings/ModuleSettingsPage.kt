@@ -12,30 +12,28 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import com.xiyunmn.cwmhook.BuildConfig
 import com.xiyunmn.cwmhook.config.bottomtab.BottomTabConfigStore
 import com.xiyunmn.cwmhook.config.chapterbackup.ChapterBackupConfigStore
-import com.xiyunmn.cwmhook.config.readerbg.ReaderBackgroundConfigStore
 import com.xiyunmn.cwmhook.config.readerbg.ReaderBgNightPolicy
-import com.xiyunmn.cwmhook.config.readerbg.ReaderBgPreset
-import com.xiyunmn.cwmhook.config.readerbg.ReaderBgType
 import com.xiyunmn.cwmhook.config.readerfont.ReaderFontConfigStore
 import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
 import com.xiyunmn.cwmhook.core.runtime.HookDiagnostics
 import com.xiyunmn.cwmhook.core.runtime.ModuleViewTaskRegistry
 import com.xiyunmn.cwmhook.feature.chapterbackup.ChapterBackupDestination
-import com.xiyunmn.cwmhook.feature.readerbg.ReaderBackgroundRenderer
+import com.xiyunmn.cwmhook.feature.readerbg.ReaderBackgroundImporter
 import com.xiyunmn.cwmhook.host.CiweiMaoPaths
 import com.xiyunmn.cwmhook.ui.bottomtab.BottomTabPanelState
 import com.xiyunmn.cwmhook.ui.common.PanelTheme
-import com.xiyunmn.cwmhook.ui.common.blendColor
+import com.xiyunmn.cwmhook.ui.common.SettingsScrollView
 import com.xiyunmn.cwmhook.ui.common.dp
 import com.xiyunmn.cwmhook.ui.icons.IconType
 import com.xiyunmn.cwmhook.ui.icons.InlineIconView
-import com.xiyunmn.cwmhook.ui.readerbg.ReaderBackgroundEditorDialog
+import com.xiyunmn.cwmhook.ui.readerbg.BackgroundEditorState
+import com.xiyunmn.cwmhook.ui.readerbg.ReaderBackgroundEditor
+import com.xiyunmn.cwmhook.ui.readerbg.ReaderBackgroundLibrary
 import java.io.File
 
 internal class ModuleSettingsPage(
@@ -48,8 +46,6 @@ internal class ModuleSettingsPage(
     restoreState: RestoreState? = null,
     private val onManualAutoSignIn: () -> Unit,
     private val onImportReaderFonts: () -> Unit,
-    private val onImportReaderBackground: (Boolean, (ReaderBgPreset) -> Unit) -> Unit,
-    private val onDeleteReaderBackground: (String) -> Boolean,
     private val onChooseChapterBackupDirectory: () -> Unit,
     private val onExportCachedChapters: () -> Unit,
     private val onUnlockHiddenFeatures: () -> Boolean,
@@ -62,23 +58,23 @@ internal class ModuleSettingsPage(
     private var closing = false
     private var hiddenFeaturesUnlocked = hiddenFeaturesUnlocked
     private var bottomTabState = BottomTabPanelState.from(draft.bottomTab)
-    private var currentPage = restoreState?.pageName?.toPage() ?: Page.Overview
-    private val pageScrollY = restoreState?.scrollPositions
-        ?.mapKeys { it.key.toPage() }
-        ?.toMutableMap()
-        ?: mutableMapOf()
+    private val entryPage = restoreState?.entryPage ?: Page.Overview
+    private var currentPage = restoreState?.page ?: entryPage
+    private val pageScrollY = restoreState?.scrollPositions?.toMutableMap() ?: mutableMapOf()
     private var actionRowIndex = 0
     private var versionTapCount = 0
-    private var editingBgNightSlot = false
+    private val menu = SettingsMenu(theme)
+    private var editor: ReaderBackgroundEditor? = null
     private val hostVersion by lazy { hostVersionName() }
     private var hasRenderedPage = false
 
     private lateinit var titleText: TextView
     private lateinit var navBackSlot: FrameLayout
     private lateinit var navRightSlot: FrameLayout
-    private lateinit var scrollView: ScrollView
+    private lateinit var scrollView: SettingsScrollView
     private lateinit var content: LinearLayout
     private lateinit var rows: ModuleSettingsRows
+    private var glassHeader: LinearLayout? = null
 
     init {
         orientation = VERTICAL
@@ -86,6 +82,7 @@ internal class ModuleSettingsPage(
         setBackgroundColor(theme.panelBackground)
         buildShell()
         render(currentPage)
+        session.backgroundEdit?.let(::showBackgroundEditor)
     }
 
     override fun onAttachedToWindow() {
@@ -97,6 +94,7 @@ internal class ModuleSettingsPage(
     }
 
     override fun onDetachedFromWindow() {
+        menu.dismiss()
         if (session.page === this) session.page = null
         super.onDetachedFromWindow()
     }
@@ -106,43 +104,48 @@ internal class ModuleSettingsPage(
 
     override fun handleBack(): Boolean {
         if (session.saving || closing) return true
-        if (currentPage == Page.ReaderFontManager) {
-            render(Page.ReaderFont)
+        editor?.let {
+            it.handleBack()
             return true
         }
-        if (currentPage != Page.Overview) {
-            render(Page.Overview)
+        if (currentPage != entryPage) {
+            render(entryPage)
             return true
         }
+        closing = true
+        discardTemporaryBackgrounds()
         onClose("back")
         return true
     }
 
     override fun captureRestoreState(): Any {
         syncChapterBackupPathFromStore()
+        rememberCurrentScroll()
+        editor?.rememberScroll()
         return RestoreState(
             session = session,
-            pageName = currentPage.name,
-            scrollPositions = captureScrollPositions(),
+            entryPage = entryPage,
+            page = currentPage,
+            scrollPositions = pageScrollY.toMap(),
         )
     }
 
     private fun buildShell() {
-        addView(createTitleBar(), LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(activity, 54)))
-        scrollView = ScrollView(activity).apply {
+        addView(createTitleBar(), LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(activity, 46)))
+        scrollView = SettingsScrollView(activity).apply {
             isFillViewport = false
             overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
             setBackgroundColor(theme.panelBackground)
         }
         content = LinearLayout(activity).apply {
             orientation = VERTICAL
-            setPadding(0, dp(activity, 4), 0, dp(activity, 16))
+            setPadding(0, 0, 0, dp(activity, 8))
         }
         rows = ModuleSettingsRows(activity, theme, content)
         scrollView.addView(content, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         addView(scrollView, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         addView(separator(), LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1))
-        addView(createFooter(), LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(activity, 60)))
+        addView(createFooter(), LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
     }
 
     private fun createTitleBar(): LinearLayout {
@@ -153,6 +156,7 @@ internal class ModuleSettingsPage(
             setBackgroundColor(theme.panelBackground)
             setPadding(dp(activity, 6), 0, dp(activity, 6), 0)
             navBackSlot = FrameLayout(activity).apply {
+                contentDescription = "返回"
                 isClickable = true
                 addView(
                     InlineIconView(activity, IconType.BACK, theme.text),
@@ -173,40 +177,28 @@ internal class ModuleSettingsPage(
             }
             addView(titleText, LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
             navRightSlot = FrameLayout(activity).apply {
+                contentDescription = "更多设置"
                 isClickable = true
                 addView(
-                    InlineIconView(activity, IconType.OVERFLOW_MORE, theme.subText),
+                    InlineIconView(activity, IconType.OVERFLOW_MORE, theme.text),
                     FrameLayout.LayoutParams(dp(activity, 22), dp(activity, 22), Gravity.CENTER),
                 )
                 setOnClickListener {
                     performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
-                    showOverviewMenu(this)
+                    menu.show(this, listOf("恢复默认设置" to ::confirmResetDrafts))
                 }
             }
             addView(navRightSlot, LayoutParams(sideWidth, ViewGroup.LayoutParams.MATCH_PARENT))
         }
     }
 
-    private fun showOverviewMenu(anchor: View) {
-        val menu = android.widget.PopupMenu(activity, anchor)
-        menu.menu.add(0, 1, 0, "清空模块配置")
-        menu.setOnMenuItemClickListener { item ->
-            if (item.itemId == 1) {
-                confirmResetDrafts()
-                true
-            } else {
-                false
-            }
-        }
-        menu.show()
-    }
-
     private fun createFooter(): LinearLayout {
         return LinearLayout(activity).apply {
             orientation = HORIZONTAL
+            isBaselineAligned = false
             gravity = Gravity.CENTER_VERTICAL
             setBackgroundColor(theme.rowBackground)
-            setPadding(dp(activity, 12), dp(activity, 8), dp(activity, 12), dp(activity, 8))
+            setPadding(dp(activity, 12), dp(activity, 5), dp(activity, 12), dp(activity, 5))
             addView(
                 footerPill("保存并重启", primary = false) {
                     save(SettingsAction.Restart)
@@ -227,6 +219,8 @@ internal class ModuleSettingsPage(
     private fun footerPill(text: String, primary: Boolean, action: () -> Unit): TextView {
         return TextView(activity).apply {
             this.text = text
+            minHeight = dp(activity, 42)
+            setPadding(dp(activity, 4), dp(activity, 6), dp(activity, 4), dp(activity, 6))
             textSize = 14.5f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
@@ -245,13 +239,16 @@ internal class ModuleSettingsPage(
         }
     }
 
+    private fun pageTitle() = if (session.saving) "正在保存…" else currentPage.title
+
     private fun render(page: Page) {
         val previousPage = currentPage
         if (hasRenderedPage) {
             rememberCurrentScroll()
         }
         currentPage = page
-        titleText.text = if (session.saving) "正在保存…" else page.title
+        glassHeader?.let(::removeView)
+        glassHeader = null
         navBackSlot.visibility = if (page == Page.Overview) View.INVISIBLE else View.VISIBLE
         navRightSlot.visibility = if (page == Page.Overview) View.VISIBLE else View.INVISIBLE
         content.removeAllViews()
@@ -262,40 +259,20 @@ internal class ModuleSettingsPage(
             Page.Diagnostics -> renderDiagnostics()
             Page.ChapterBackup -> renderChapterBackupPage()
             Page.ReaderFont -> renderReaderFontPage()
-            Page.ReaderFontManager -> renderReaderFontManagerPage()
             Page.ReaderBackground -> renderReaderBackgroundPage()
             Page.StartupOptimize -> renderStartupOptimizePage()
             Page.StartupTab -> renderStartupTabPage()
             Page.BottomTab -> renderBottomTabPage()
             Page.GlassBars -> renderGlassBarsPage()
         }
-        restoreScroll(page, previousPage)
+        titleText.text = pageTitle()
+        scrollView.restorePosition(pageScrollY[page] ?: 0)
         animatePageTransition(previousPage, page)
         hasRenderedPage = true
     }
 
     private fun rememberCurrentScroll() {
-        if (::scrollView.isInitialized) {
-            pageScrollY[currentPage] = scrollView.scrollY
-        }
-    }
-
-    private fun restoreScroll(page: Page, previousPage: Page) {
-        val targetScrollY = pageScrollY[page] ?: 0
-        scrollView.scrollTo(0, 0)
-        ModuleViewTaskRegistry.post(scrollView) {
-            if (currentPage != page) return@post
-            val maxScrollY = (content.height - scrollView.height).coerceAtLeast(0)
-            scrollView.scrollTo(0, targetScrollY.coerceIn(0, maxScrollY))
-        }
-        if (page == previousPage) {
-            scrollView.scrollTo(0, targetScrollY)
-        }
-    }
-
-    private fun captureScrollPositions(): Map<String, Int> {
-        rememberCurrentScroll()
-        return pageScrollY.mapKeys { it.key.name }
+        pageScrollY[currentPage] = scrollView.savedPosition
     }
 
     private fun animatePageTransition(previousPage: Page, nextPage: Page) {
@@ -331,10 +308,13 @@ internal class ModuleSettingsPage(
             icon = IconType.STATUS_BAR,
         )
         addOverviewRow(
-            title = "液态玻璃悬浮底栏",
-            subtitle = "主界面、书籍详情、目录 · 已启用 ${draft.glassBars.enabledCount}/3 处",
-            enabled = null,
-            onToggle = null,
+            title = "悬浮底栏",
+            subtitle = if (draft.glassBars.active) "已启用 ${draft.glassBars.enabledCount}/3 处" else "主界面、详情和目录",
+            enabled = draft.glassBars.active,
+            onToggle = {
+                draft.glassBars = draft.glassBars.toggleAll()
+                render(Page.Overview)
+            },
             onOpen = { render(Page.GlassBars) },
             icon = IconType.GLASS_BAR,
         )
@@ -348,7 +328,7 @@ internal class ModuleSettingsPage(
         )
         addOverviewRow(
             title = "书籍详情模糊顶栏",
-            subtitle = "等比模糊封面头图，下滑时状态栏与顶栏一体磨砂渐变",
+            subtitle = "滚动时，顶栏与状态栏同步模糊",
             enabled = draft.libraryTools.bookDetailBlur,
             onToggle = {
                 draft.libraryTools = draft.libraryTools.copy(bookDetailBlur = !draft.libraryTools.bookDetailBlur)
@@ -372,7 +352,7 @@ internal class ModuleSettingsPage(
         )
         addOverviewRow(
             title = "标签内搜索",
-            subtitle = "在标签页原位按关键词查找作品",
+            subtitle = "在当前标签内搜索作品",
             enabled = draft.libraryTools.tagSearch,
             onToggle = {
                 draft.libraryTools = draft.libraryTools.copy(tagSearch = !draft.libraryTools.tagSearch)
@@ -383,7 +363,7 @@ internal class ModuleSettingsPage(
         )
         addOverviewRow(
             title = "详情页旧版标签入口",
-            subtitle = "目录下方按旧版样式恢复作品标签，并保留新版入口",
+            subtitle = "在目录下方显示作品标签",
             enabled = draft.libraryTools.classicBookDetailTags,
             onToggle = {
                 draft.libraryTools = draft.libraryTools.copy(
@@ -410,7 +390,7 @@ internal class ModuleSettingsPage(
 
         addSectionTitle("阅读体验")
         addOverviewRow(
-            title = "阅读背景自定义",
+            title = "阅读背景",
             subtitle = readerBackgroundSummary(),
             enabled = draft.readerBackground.enabled,
             onToggle = {
@@ -599,7 +579,7 @@ internal class ModuleSettingsPage(
     private fun renderReaderFontPage() {
         addActionRow(
             title = "导入字体文件",
-            subtitle = "选择 .ttf / .otf / .ttc 文件并复制到宿主私有目录",
+            subtitle = "支持 TTF、OTF、TTC，可多选",
             icon = IconType.FONT_IMPORT,
         ) {
             if (!draft.readerFont.enabled) {
@@ -608,22 +588,12 @@ internal class ModuleSettingsPage(
             }
             save(SettingsAction.ImportFonts)
         }
-        addActionRow(
-            title = "管理本地字体",
-            subtitle = readerFontManageSummary(),
-            icon = IconType.FONT_MANAGE,
-        ) {
-            render(Page.ReaderFontManager)
-        }
-    }
-
-    private fun renderReaderFontManagerPage() {
-        addInfoRow("拖拽排序", "长按左侧拖拽柄后上下移动，点击右侧按钮删除。")
         val paths = readerFontPaths().toMutableList()
         if (paths.isEmpty()) {
-            addInfoRow("暂无本地字体", "请先返回上一页导入字体文件。")
+            addInfoRow("暂无本地字体", "导入后可在这里选择、排序和删除字体")
             return
         }
+        addSectionTitle("本地字体（" + paths.size + "） · 长按左侧拖动排序")
         val container = LinearLayout(activity).apply {
             orientation = VERTICAL
         }
@@ -635,362 +605,59 @@ internal class ModuleSettingsPage(
             onSelect = { path -> selectReaderFont(path) },
             onOrderChanged = { ordered -> save(SettingsAction.ReorderFonts(ordered)) },
             onDelete = { path -> save(SettingsAction.DeleteFont(path)) },
-            onRenderRequested = { if (!session.saving) render(Page.ReaderFontManager) },
+            onRenderRequested = { if (!session.saving) render(Page.ReaderFont) },
         )
         paths.forEach { path ->
             container.addView(fontRows.createRow(path, container), fontRows.rowParams())
         }
-        content.addView(container, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        rows.addCardContent(container)
     }
 
     private fun renderReaderBackgroundPage() {
-        val bgConfig = draft.readerBackground
-        addSectionTitle("总控与日夜策略")
+        val config = draft.readerBackground
         addOverviewRow(
-            title = "启用自定义阅读背景",
-            subtitle = "支持翻页 1–5 与连续滚动全部模式；阅读页内也可点「自定义」实时速选",
-            enabled = bgConfig.enabled,
+            title = "自定义背景",
+            subtitle = "",
+            enabled = config.enabled,
             onToggle = {
-                draft.readerBackground = bgConfig.copy(enabled = !bgConfig.enabled)
+                draft.readerBackground = config.copy(enabled = !config.enabled)
                 render(Page.ReaderBackground)
             },
             onOpen = null,
             icon = IconType.PALETTE,
         )
+        ReaderBackgroundLibrary(activity, theme, menu, session, ::showBackgroundEditor) {
+            render(Page.ReaderBackground)
+        }.populate(content, rows)
+    }
 
-        // 夜间策略三段切换
-        val policyBar = LinearLayout(activity).apply {
-            orientation = VERTICAL
-            setPadding(dp(activity, 14), dp(activity, 10), dp(activity, 14), dp(activity, 12))
-            addView(TextView(activity).apply {
-                text = "夜间模式策略"
-                textSize = 13f
-                typeface = Typeface.DEFAULT_BOLD
-                setTextColor(theme.subText)
-            }, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(activity, 8)
-            })
-            val row = LinearLayout(activity).apply { orientation = HORIZONTAL }
-            ReaderBgNightPolicy.entries.forEachIndexed { idx, policy ->
-                val selected = bgConfig.nightPolicy == policy
-                row.addView(TextView(activity).apply {
-                    text = policy.label
-                    gravity = Gravity.CENTER
-                    textSize = 12f
-                    typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-                    setTextColor(if (selected) theme.accent else theme.subText)
-                    setPadding(dp(activity, 4), dp(activity, 8), dp(activity, 4), dp(activity, 8))
-                    background = android.graphics.drawable.GradientDrawable().apply {
-                        cornerRadius = dp(activity, 9).toFloat()
-                        setColor(if (selected) blendColor(theme.accent, theme.rowBackground, 0.14f) else theme.panelBackground)
-                        setStroke(dp(activity, 1).coerceAtLeast(1), if (selected) theme.accent else theme.separator)
-                    }
-                    setOnClickListener {
-                        draft.readerBackground = bgConfig.copy(nightPolicy = policy)
-                        render(Page.ReaderBackground)
-                    }
-                }, LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    if (idx > 0) marginStart = dp(activity, 6)
-                })
+    internal fun showBackgroundEditor(state: BackgroundEditorState) {
+        if (editor != null || closing || session.saving) return
+        session.backgroundEdit = state
+        session.backgroundNightSlot = state.night
+        val edit = state.edit
+        for (index in 0 until childCount) getChildAt(index).visibility = GONE
+        val page = ReaderBackgroundEditor(activity, theme, edit, state.night) { result ->
+            val current = draft.readerBackground
+            if (result != null) {
+                draft.readerBackground = current.withPreset(result, state.night, state.otherForNew)
+                if (state.otherForNew != null) scrollView.scrollTo(0, 0)
+            } else if (current.customItems.none { it.imagePath == edit.original.imagePath }) {
+                ReaderBackgroundImporter.discardDraftImage(activity, edit.original.imagePath)
             }
-            addView(row, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            session.backgroundEdit = null
+            removeView(editor)
+            editor = null
+            for (index in 0 until childCount) getChildAt(index).visibility = VISIBLE
+            overlay.requestFocus()
+            render(Page.ReaderBackground)
         }
-        rows.addCardContent(policyBar)
+        editor = page
+        addView(page, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+    }
 
-        // 当前配置槽位切换（日间背景 | 夜间背景）+ 新建/导入双入口
-        val slotAndCreate = LinearLayout(activity).apply {
-            orientation = VERTICAL
-            setPadding(dp(activity, 14), dp(activity, 10), dp(activity, 14), dp(activity, 12))
-            val slotTabs = LinearLayout(activity).apply {
-                orientation = HORIZONTAL
-                fun slotBtn(label: String, night: Boolean) = TextView(activity).apply {
-                    val on = editingBgNightSlot == night
-                    text = label
-                    gravity = Gravity.CENTER
-                    textSize = 13.5f
-                    typeface = if (on) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-                    setTextColor(if (on) theme.buttonText else theme.text)
-                    setPadding(0, dp(activity, 9), 0, dp(activity, 9))
-                    background = android.graphics.drawable.GradientDrawable().apply {
-                        cornerRadius = dp(activity, 10).toFloat()
-                        setColor(if (on) theme.accent else theme.panelBackground)
-                        if (!on) setStroke(dp(activity, 1).coerceAtLeast(1), theme.separator)
-                    }
-                    setOnClickListener {
-                        if (editingBgNightSlot != night) {
-                            editingBgNightSlot = night
-                            render(Page.ReaderBackground)
-                        }
-                    }
-                }
-                addView(slotBtn("配置日间：${bgConfig.dayPreset().name}", false), LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    marginEnd = dp(activity, 8)
-                })
-                addView(slotBtn("配置夜间：${bgConfig.nightPreset().name}", true), LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            }
-            addView(slotTabs, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(activity, 10)
-            })
-
-            val actions = LinearLayout(activity).apply {
-                orientation = HORIZONTAL
-                addView(TextView(activity).apply {
-                    text = "+ 新建纯色背景"
-                    gravity = Gravity.CENTER
-                    textSize = 13.5f
-                    typeface = Typeface.DEFAULT_BOLD
-                    setTextColor(theme.accent)
-                    setPadding(0, dp(activity, 10), 0, dp(activity, 10))
-                    background = android.graphics.drawable.GradientDrawable().apply {
-                        cornerRadius = dp(activity, 10).toFloat()
-                        setColor(blendColor(theme.accent, theme.rowBackground, 0.14f))
-                        setStroke(dp(activity, 1).coerceAtLeast(1), blendColor(theme.accent, theme.rowBackground, 0.35f))
-                    }
-                    setOnClickListener {
-                        ReaderBackgroundEditorDialog(activity, theme).show(
-                            initial = null,
-                            forNightSlot = editingBgNightSlot,
-                        ) { created ->
-                            val next = draft.readerBackground
-                            draft.readerBackground = next.copy(
-                                enabled = true,
-                                dayActiveId = if (!editingBgNightSlot) created.id else next.dayActiveId,
-                                nightActiveId = if (editingBgNightSlot) created.id else next.nightActiveId,
-                                customItems = listOf(created) + next.customItems,
-                            )
-                            render(Page.ReaderBackground)
-                        }
-                    }
-                }, LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(activity, 8) })
-
-                addView(TextView(activity).apply {
-                    text = "+ 从相册导入图片"
-                    gravity = Gravity.CENTER
-                    textSize = 13.5f
-                    typeface = Typeface.DEFAULT_BOLD
-                    setTextColor(theme.text)
-                    setPadding(0, dp(activity, 10), 0, dp(activity, 10))
-                    background = android.graphics.drawable.GradientDrawable().apply {
-                        cornerRadius = dp(activity, 10).toFloat()
-                        setColor(theme.panelBackground)
-                        setStroke(dp(activity, 1).coerceAtLeast(1), theme.separator)
-                    }
-                    setOnClickListener {
-                        save(SettingsAction.ImportBackgroundImage)
-                    }
-                }, LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            }
-            addView(actions, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        }
-        rows.addCardContent(slotAndCreate)
-
-        val currentSlotLabel = if (editingBgNightSlot) "夜间" else "日间"
-        fun addPresetRow(preset: ReaderBgPreset, indexInCustom: Int?, customCount: Int) {
-            val isDay = preset.id == bgConfig.dayActiveId
-            val isNight = preset.id == bgConfig.nightActiveId
-            val selectedForCurrent = if (editingBgNightSlot) isNight else isDay
-
-            val row = LinearLayout(activity).apply {
-                orientation = HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(activity, 14), dp(activity, 12), dp(activity, 10), dp(activity, 12))
-                setBackgroundColor(if (selectedForCurrent) blendColor(theme.accent, theme.rowBackground, 0.08f) else theme.rowBackground)
-                isClickable = true
-                setOnClickListener {
-                    val cur = draft.readerBackground
-                    draft.readerBackground = cur.copy(
-                        enabled = true,
-                        dayActiveId = if (!editingBgNightSlot) preset.id else cur.dayActiveId,
-                        nightActiveId = if (editingBgNightSlot) preset.id else cur.nightActiveId,
-                    )
-                    toast("已将「${preset.name}」设为${currentSlotLabel}背景")
-                    render(Page.ReaderBackground)
-                }
-
-                // 左侧微型阅读预览块
-                val thumb = FrameLayout(activity).apply {
-                    clipToOutline = true
-                    background = android.graphics.drawable.GradientDrawable().apply {
-                        cornerRadius = dp(activity, 10).toFloat()
-                        setColor(preset.backgroundColor)
-                        setStroke(dp(activity, if (selectedForCurrent) 2 else 1).coerceAtLeast(1), if (selectedForCurrent) theme.accent else theme.separator)
-                    }
-                    if (preset.type == ReaderBgType.IMAGE) {
-                        ReaderBackgroundRenderer.decodeThumbnail(preset.imagePath, dp(activity, 76), preset.blurRadius)?.let { bmp ->
-                            addView(android.widget.ImageView(activity).apply {
-                                setImageDrawable(android.graphics.drawable.BitmapDrawable(activity.resources, bmp))
-                                scaleType = android.widget.ImageView.ScaleType.CENTER_CROP
-                            }, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-                        }
-                        addView(View(activity).apply {
-                            setBackgroundColor(android.graphics.Color.argb(
-                                preset.overlayAlpha,
-                                android.graphics.Color.red(preset.overlayColor),
-                                android.graphics.Color.green(preset.overlayColor),
-                                android.graphics.Color.blue(preset.overlayColor),
-                            ))
-                        }, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-                    }
-                    addView(TextView(activity).apply {
-                        text = "Aa"
-                        textSize = 14f
-                        typeface = Typeface.SERIF
-                        gravity = Gravity.CENTER
-                        setTextColor(preset.textColor)
-                    }, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-                }
-                addView(thumb, LayoutParams(dp(activity, 46), dp(activity, 52)))
-
-                val tags = buildList {
-                    if (isDay) add("日间")
-                    if (isNight) add("夜间")
-                }
-                val meta = LinearLayout(activity).apply {
-                    orientation = VERTICAL
-                    setPadding(dp(activity, 12), 0, dp(activity, 8), 0)
-                    addView(TextView(activity).apply {
-                        text = if (tags.isEmpty()) preset.name else "${preset.name}  [${tags.joinToString("/")}]"
-                        textSize = 15f
-                        typeface = Typeface.DEFAULT_BOLD
-                        setTextColor(if (selectedForCurrent) theme.accent else theme.text)
-                        maxLines = 1
-                        ellipsize = android.text.TextUtils.TruncateAt.END
-                    })
-                    addView(TextView(activity).apply {
-                        text = when {
-                            preset.type == ReaderBgType.IMAGE -> {
-                                val blurStr = if (preset.blurRadius > 0) " · 模糊 ${preset.blurRadius}" else ""
-                                "图片 · ${preset.scaleMode.label} · 遮罩 ${(preset.overlayAlpha * 100 / 255f).toInt()}%$blurStr"
-                            }
-                            preset.builtIn -> String.format(java.util.Locale.US, "内置护眼预设 · #%06X", 0xFFFFFF and preset.backgroundColor)
-                            else -> String.format(java.util.Locale.US, "纯色 · 底 #%06X · 字 #%06X", 0xFFFFFF and preset.backgroundColor, 0xFFFFFF and preset.textColor)
-                        }
-                        textSize = 12f
-                        setTextColor(theme.subText)
-                        setPadding(0, dp(activity, 4), 0, 0)
-                    })
-                }
-                addView(meta, LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-
-                if (indexInCustom != null) {
-                    // 排序（上移/下移）+ 编辑/重命名 + 删除（带二次确认）
-                    if (customCount > 1) {
-                        addView(TextView(activity).apply {
-                            text = "↑"
-                            textSize = 15f
-                            typeface = Typeface.DEFAULT_BOLD
-                            gravity = Gravity.CENTER
-                            setTextColor(if (indexInCustom > 0) theme.subText else theme.disabledIcon)
-                            setOnClickListener {
-                                if (indexInCustom > 0) {
-                                    val list = draft.readerBackground.customItems.toMutableList()
-                                    val moved = list.removeAt(indexInCustom)
-                                    list.add(indexInCustom - 1, moved)
-                                    draft.readerBackground = draft.readerBackground.copy(customItems = list)
-                                    render(Page.ReaderBackground)
-                                }
-                            }
-                        }, LayoutParams(dp(activity, 28), dp(activity, 34)))
-                        addView(TextView(activity).apply {
-                            text = "↓"
-                            textSize = 15f
-                            typeface = Typeface.DEFAULT_BOLD
-                            gravity = Gravity.CENTER
-                            setTextColor(if (indexInCustom < customCount - 1) theme.subText else theme.disabledIcon)
-                            setOnClickListener {
-                                if (indexInCustom < customCount - 1) {
-                                    val list = draft.readerBackground.customItems.toMutableList()
-                                    val moved = list.removeAt(indexInCustom)
-                                    list.add(indexInCustom + 1, moved)
-                                    draft.readerBackground = draft.readerBackground.copy(customItems = list)
-                                    render(Page.ReaderBackground)
-                                }
-                            }
-                        }, LayoutParams(dp(activity, 28), dp(activity, 34)))
-                    }
-                    addView(TextView(activity).apply {
-                        text = "编辑"
-                        textSize = 13f
-                        typeface = Typeface.DEFAULT_BOLD
-                        setTextColor(theme.accent)
-                        setPadding(dp(activity, 8), dp(activity, 6), dp(activity, 6), dp(activity, 6))
-                        setOnClickListener {
-                            ReaderBackgroundEditorDialog(activity, theme).show(preset, editingBgNightSlot) { edited ->
-                                val nextList = draft.readerBackground.customItems.map { if (it.id == edited.id) edited else it }
-                                draft.readerBackground = draft.readerBackground.copy(customItems = nextList)
-                                render(Page.ReaderBackground)
-                            }
-                        }
-                    })
-                    addView(FrameLayout(activity).apply {
-                        isClickable = true
-                        addView(
-                            InlineIconView(activity, IconType.DELETE, theme.subText),
-                            FrameLayout.LayoutParams(dp(activity, 24), dp(activity, 24), Gravity.CENTER),
-                        )
-                        setOnClickListener {
-                            ModuleSettingsConfirmDialog(activity, theme).show(
-                                title = "删除背景方案",
-                                message = "确定删除「${preset.name}」吗？${if (preset.type == ReaderBgType.IMAGE) "关联的私有图片副本也会一并清理。" else ""}",
-                                confirmText = "删除",
-                            ) {
-                                if (onDeleteReaderBackground(preset.id)) {
-                                    val reloaded = ReaderBackgroundConfigStore.readLocal(activity)
-                                    draft.readerBackground = reloaded
-                                    session.saved.readerBackground = reloaded
-                                    toast("已删除 ${preset.name}")
-                                    render(Page.ReaderBackground)
-                                }
-                            }
-                        }
-                    }, LayoutParams(dp(activity, 34), dp(activity, 36)))
-                } else {
-                    // 内置预设支持一键「复制」为自定义方案再二次微调
-                    addView(TextView(activity).apply {
-                        text = "复制"
-                        textSize = 12.5f
-                        typeface = Typeface.DEFAULT_BOLD
-                        setTextColor(theme.subText)
-                        setPadding(dp(activity, 8), dp(activity, 6), dp(activity, 8), dp(activity, 6))
-                        setOnClickListener {
-                            val clone = preset.copy(
-                                id = "custom_color_${System.currentTimeMillis()}",
-                                name = "${preset.name} 副本",
-                                builtIn = false,
-                            )
-                            ReaderBackgroundEditorDialog(activity, theme).show(clone, editingBgNightSlot, "复制并自定义") { created ->
-                                val cur = draft.readerBackground
-                                draft.readerBackground = cur.copy(
-                                    enabled = true,
-                                    dayActiveId = if (!editingBgNightSlot) created.id else cur.dayActiveId,
-                                    nightActiveId = if (editingBgNightSlot) created.id else cur.nightActiveId,
-                                    customItems = listOf(created) + cur.customItems,
-                                )
-                                render(Page.ReaderBackground)
-                            }
-                        }
-                    })
-                }
-            }
-            rows.addCardContent(row)
-        }
-
-        if (bgConfig.customItems.isNotEmpty()) {
-            addSectionTitle("我的自定义方案（点击设为${currentSlotLabel}背景）")
-            bgConfig.customItems.forEachIndexed { idx, preset ->
-                addPresetRow(preset, idx, bgConfig.customItems.size)
-            }
-        }
-
-        addSectionTitle("内置日间护眼预设")
-        com.xiyunmn.cwmhook.config.readerbg.ReaderBackgroundConfig.BUILT_IN_DAY_PRESETS.forEach { preset ->
-            addPresetRow(preset, null, 0)
-        }
-
-        addSectionTitle("内置夜间护眼预设")
-        com.xiyunmn.cwmhook.config.readerbg.ReaderBackgroundConfig.BUILT_IN_NIGHT_PRESETS.forEach { preset ->
-            addPresetRow(preset, null, 0)
-        }
+    private fun discardTemporaryBackgrounds() {
+        draft.readerBackground.customItems.forEach { ReaderBackgroundImporter.discardDraftImage(activity, it.imagePath) }
     }
 
     private fun renderStartupTabPage() {
@@ -1099,10 +766,14 @@ internal class ModuleSettingsPage(
     }
 
     private fun renderGlassBarsPage() {
-        ModuleSettingsGlassBarRows(rows, draft.glassBars) { next ->
-            draft.glassBars = next
-            render(Page.GlassBars)
-        }.render()
+        // 大屏上让材质滑条与预览同时可见。矮窗口保留整页滚动，避免挤掉操作区。
+        val header = if (resources.configuration.screenHeightDp >= 560) {
+            val container = LinearLayout(activity).apply { orientation = VERTICAL }
+            glassHeader = container
+            addView(container, indexOfChild(scrollView), LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            ModuleSettingsRows(activity, theme, container)
+        } else rows
+        ModuleSettingsGlassBarRows(activity, theme, rows, session) { render(Page.GlassBars) }.render(header)
     }
 
     private fun renderBottomTabPage() {
@@ -1144,7 +815,6 @@ internal class ModuleSettingsPage(
         icon: IconType? = null,
         extraActionIcon: IconType? = null,
         onExtraAction: (() -> Unit)? = null,
-        heightDp: Int? = null,
         subtitleMaxLines: Int = 2,
     ) {
         rows.addOverviewRow(
@@ -1156,7 +826,6 @@ internal class ModuleSettingsPage(
             icon,
             extraActionIcon,
             onExtraAction,
-            heightDp,
             subtitleMaxLines,
         )
     }
@@ -1211,8 +880,12 @@ internal class ModuleSettingsPage(
         session.pending = null
         val original = session.saved
         session.saved = result.saved
+        if (original.readerBackground != result.saved.readerBackground) {
+            draft.readerBackground = result.saved.readerBackground
+            if (currentPage == Page.ReaderBackground && result.failures.isNotEmpty()) render(currentPage)
+        }
         session.saving = false
-        titleText.text = currentPage.title
+        titleText.text = pageTitle()
         onApply(original, result.saved)
         if (result.failures.isNotEmpty()) {
             val failed = result.failures.joinToString("、")
@@ -1235,42 +908,7 @@ internal class ModuleSettingsPage(
                 onClose("save-restart")
                 ModuleViewTaskRegistry.post(activity.window.decorView, 250L) { onRestartHost() }
             }
-            SettingsAction.ImportFonts -> {
-                onImportReaderFonts()
-                scheduleReaderFontListRefresh()
-            }
-            SettingsAction.ImportBackgroundImage -> {
-                onImportReaderBackground(editingBgNightSlot) { imported ->
-                    val reloaded = ReaderBackgroundConfigStore.readLocal(activity)
-                    draft.readerBackground = reloaded
-                    session.saved.readerBackground = reloaded
-                    if (currentPage == Page.ReaderBackground || currentPage == Page.Overview) {
-                        render(currentPage)
-                    }
-                    // 导入照片后立即弹出命名与微调工坊，支持创建时直接命名与调遮罩/模糊
-                    ReaderBackgroundEditorDialog(activity, theme).show(
-                        initial = imported,
-                        forNightSlot = editingBgNightSlot,
-                        titleOverride = "命名并调整新背景",
-                    ) { edited ->
-                        val cur = ReaderBackgroundConfigStore.readLocal(activity)
-                        val updatedList = cur.customItems.map { if (it.id == edited.id) edited else it }
-                        val next = cur.copy(
-                            customItems = updatedList,
-                            version = if (cur.version == Int.MAX_VALUE) 1 else cur.version + 1,
-                        )
-                        if (ReaderBackgroundConfigStore.writeLocal(activity, next)) {
-                            val oldSaved = session.saved.copy()
-                            draft.readerBackground = next
-                            session.saved.readerBackground = next
-                            onApply(oldSaved, session.saved)
-                            if (currentPage == Page.ReaderBackground || currentPage == Page.Overview) {
-                                render(currentPage)
-                            }
-                        }
-                    }
-                }
-            }
+            SettingsAction.ImportFonts -> onImportReaderFonts()
             SettingsAction.ExportChapters -> onExportCachedChapters()
             SettingsAction.ClearDirectory -> {
                 draft.chapterBackup = draft.chapterBackup.copy(exportTreeUri = null)
@@ -1293,15 +931,16 @@ internal class ModuleSettingsPage(
 
     private fun confirmResetDrafts() {
         ModuleSettingsConfirmDialog(activity, theme).show(
-            title = "清空模块配置",
-            message = "将当前设置草稿恢复为默认值，保存并应用后生效。",
-            confirmText = "清空",
+            title = "恢复默认设置",
+            message = "保存后将重置模块设置，并删除自定义背景及其私有副本。相册原图会保留。",
+            confirmText = "恢复默认",
         ) {
             resetDrafts()
         }
     }
 
     private fun resetDrafts() {
+        discardTemporaryBackgrounds()
         session.draft = ModuleSettingsDraft()
         bottomTabState = BottomTabPanelState.from(draft.bottomTab)
         toast("已恢复默认草稿，保存后生效")
@@ -1310,12 +949,10 @@ internal class ModuleSettingsPage(
 
     private fun readerBackgroundSummary(): String {
         val bg = draft.readerBackground
-        if (!bg.enabled) return "支持日/夜双套纯色护眼配色与自定义图片背景"
-        return when (bg.nightPolicy) {
-            ReaderBgNightPolicy.SEPARATE_NIGHT -> "日：${bg.dayPreset().name} · 夜：${bg.nightPreset().name}"
-            ReaderBgNightPolicy.AUTO_PAUSE -> "日：${bg.dayPreset().name} · 夜间跟随宿主"
-            ReaderBgNightPolicy.ALWAYS -> "当前：${bg.dayPreset().name}（日夜共用）"
-        }
+        if (!bg.enabled) return "日间和夜间可分别设置"
+        if (bg.nightPolicy == ReaderBgNightPolicy.AUTO_PAUSE) return "夜间使用刺猬猫默认背景"
+        if (bg.dayPreset().id == bg.nightPreset().id) return "日间和夜间使用同一背景"
+        return "日间和夜间分别设置"
     }
 
     private fun bottomTabSummary(): String {
@@ -1381,15 +1018,8 @@ internal class ModuleSettingsPage(
         }
     }
 
-    private fun scheduleReaderFontListRefresh() {
-        listOf(800L, 1600L, 3200L, 6400L, 12000L).forEach { delay ->
-            ModuleViewTaskRegistry.post(overlay, delay) {
-                if (session.page !== this || session.saving) return@post
-                if (currentPage == Page.ReaderFont || currentPage == Page.ReaderFontManager) {
-                    render(currentPage)
-                }
-            }
-        }
+    internal fun onFontsImported() {
+        if (!closing && (currentPage == Page.ReaderFont || currentPage == Page.Overview)) render(currentPage)
     }
 
     private fun readerFontManageSummary(): String {
@@ -1416,7 +1046,7 @@ internal class ModuleSettingsPage(
             .putString("textType1", textType)
             .apply()
         toast("已选择 ${fontDisplayName(path)}")
-        render(Page.ReaderFontManager)
+        render(Page.ReaderFont)
     }
 
     private fun resetCurrentReaderFont() {
@@ -1500,21 +1130,21 @@ internal class ModuleSettingsPage(
 
     data class RestoreState(
         val session: ModuleSettingsSession,
-        val pageName: String,
-        val scrollPositions: Map<String, Int> = emptyMap(),
+        val entryPage: Page = Page.Overview,
+        val page: Page = entryPage,
+        val scrollPositions: Map<Page, Int> = emptyMap(),
     )
 
-    private enum class Page(val title: String) {
+    enum class Page(val title: String) {
         Overview("模块设置"),
         Diagnostics("功能安装诊断"),
         ChapterBackup("个人章节导出"),
         ReaderFont("阅读页字体自定义"),
-        ReaderFontManager("管理本地字体"),
-        ReaderBackground("阅读背景自定义"),
+        ReaderBackground("阅读背景"),
         StartupOptimize("启动加速"),
         StartupTab("启动默认 Tab"),
         BottomTab("底栏 Tab 自定义"),
-        GlassBars("液态玻璃悬浮底栏"),
+        GlassBars("悬浮底栏"),
     }
 
     private companion object {
@@ -1523,9 +1153,5 @@ internal class ModuleSettingsPage(
         private const val UNKNOWN_VERSION = "未知"
         private const val AUTHOR_URL = "https://github.com/xiyunmn"
         private const val REPOSITORY_URL = "https://github.com/xiyunmn/CWMHook"
-
-        private fun String.toPage(): Page {
-            return runCatching { Page.valueOf(this) }.getOrDefault(Page.Overview)
-        }
     }
 }

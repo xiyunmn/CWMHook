@@ -12,8 +12,15 @@ import kotlin.math.min
 internal class ModuleSettingsToggleIconView(
     context: Context,
     private val theme: PanelTheme,
-    private val checked: Boolean,
+    checked: Boolean,
 ) : View(context) {
+    var checked = checked
+        set(value) {
+            if (value == field) return
+            field = value
+            invalidate()
+        }
+
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND

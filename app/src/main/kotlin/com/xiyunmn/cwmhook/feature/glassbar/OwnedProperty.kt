@@ -10,8 +10,9 @@ internal class OwnedProperty<T>(private val read: () -> T, private val write: (T
         val previous = state
         val original = if (previous != null && previous.written == current) previous.original else current
         val desired = transform(original)
+        if (previous != null && previous.written == current && desired == current) return
         if (desired != current) write(desired)
-        state = State(original, desired)
+        state = if (desired == original) null else State(original, desired)
     }
 
     fun set(value: T) = update { value }

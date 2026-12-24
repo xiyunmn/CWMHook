@@ -9,17 +9,26 @@ class GlassSelectionMotionTest {
     @Test
     fun rapidTabChangesRetargetTheSameDropletAndStopRequestingFramesWhenSettled() {
         val motion = GlassSelectionMotion()
+        val interaction = GlassInteractionMotion()
+        fun frame() {
+            motion.advance(1f / 120f)
+            interaction.advance(1f / 120f, motion.velocity, !motion.running)
+        }
         motion.target(0.01f, 0.08f, 0.24f, 0.92f, true)
         assertFalse(motion.running)
-        motion.target(0.76f, 0.08f, 0.99f, 0.92f, true)
-        repeat(4) { motion.advance(1f / 120f) }
+        motion.target(0.76f, 0.08f, 0.99f, 0.92f, true, speed = 0.6f)
+        interaction.press(interactive = false)
+        interaction.release()
+        repeat(4) { frame() }
         assertTrue(motion.left in 0.01f..0.76f)
-        assertTrue(motion.stretch > 0f)
+        assertTrue(interaction.scaleX > 1f)
         motion.target(0.26f, 0.08f, 0.49f, 0.92f, true)
-        repeat(240) { motion.advance(1f / 60f) }
+        repeat(240) { frame() }
         assertEquals(0.26f, motion.left, 0f)
         assertEquals(0.49f, motion.right, 0f)
-        assertEquals(0f, motion.stretch, 0f)
+        assertEquals(1f, interaction.scaleX, 0f)
+        assertEquals(1f, interaction.scaleY, 0f)
+        assertFalse(interaction.running)
         assertFalse(motion.running)
     }
 

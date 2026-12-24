@@ -18,8 +18,9 @@ import android.view.WindowInsetsController
 import android.view.WindowManager
 
 internal sealed interface StatusBarSurface {
-    data class Solid(val color: Int, val reader: Boolean = false) : StatusBarSurface
+    data class Solid(val color: Int, val reader: Boolean = false, val readerTitle: View? = null) : StatusBarSurface
     data class Image(val drawable: Drawable, val lightIcons: Boolean = false) : StatusBarSurface
+    data class ReaderBody(val backdrop: StatusBarReaderBackdrop) : StatusBarSurface
     data class ReaderDrawer(
         val left: Int,
         val right: Int,
@@ -69,6 +70,9 @@ internal class StatusBarWindowController(private val window: Window) : AutoClose
     private var readerStatusBarsVisible = true
     private var readerOverlayOnly = false
     private var readerGeneration = 0L
+    private val titlePosition = IntArray(2)
+    var readerBackdrop: StatusBarReaderBackdrop? = null
+        private set
     private var closed = false
 
     private fun flag(bit: Int) = own(
@@ -81,8 +85,18 @@ internal class StatusBarWindowController(private val window: Window) : AutoClose
         cancelReaderExit()
         surface = next
         readerOverlayOnly = next is StatusBarSurface.ReaderDrawer || next is StatusBarSurface.LiveReaderDrawer
-        if (isReader(next)) installReaderObserver()
+        if (isReader(next) && readerBackdrop == null) installReaderObserver()
         present()
+    }
+
+    fun setReaderBackground(next: StatusBarReaderBackdrop?) {
+        if (closed || readerBackdrop === next) return
+        readerBackdrop = next
+        cancelReaderExit()
+        if (next == null) {
+            // Release the custom window values before the normal reader session takes over.
+            clearReaderSurface()
+        }
     }
 
     /** Called inside DrawerLayout.computeScroll: do not request another Window traversal here. */
@@ -110,11 +124,13 @@ internal class StatusBarWindowController(private val window: Window) : AutoClose
         if (!reader) {
             drawFlag.set(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
             translucentFlag.set(0)
+        }
+        if (!reader || readerBackdrop != null) {
             contrast?.set(false)
         }
         val solid = (current as? StatusBarSurface.Solid)?.color
         val combined = solid?.let { StatusBarComposition.over(mask, it) }
-        color.set(if (!reader || readerOverlayOnly) Color.TRANSPARENT else combined ?: Color.TRANSPARENT)
+        color.set(if (!reader || readerOverlayOnly || readerBackdrop != null) Color.TRANSPARENT else combined ?: Color.TRANSPARENT)
         updateIcons(current)
         val layer = overlay ?: SurfaceDrawable().also {
             overlay = it
@@ -123,34 +139,65 @@ internal class StatusBarWindowController(private val window: Window) : AutoClose
         }
         val drawable = when (current) {
             is StatusBarSurface.Image -> current.drawable
+            is StatusBarSurface.ReaderBody -> {
+                drawerDrawable.release()
+                current.backdrop
+            }
             is StatusBarSurface.ReaderDrawer -> drawerDrawable.apply { update(current) }
-            is StatusBarSurface.LiveReaderDrawer -> drawerDrawable.apply { bind(current.source) }
+            is StatusBarSurface.LiveReaderDrawer -> drawerDrawable.apply { bind(current.source, readerBackdrop, mask) }
             else -> { drawerDrawable.release(); null }
         }
-        layer.update(drawable, solid ?: Color.TRANSPARENT, mask)
+        // A custom drawer masks its two reserved areas separately, inside their own clips.
+        val drawerMasks = current is StatusBarSurface.LiveReaderDrawer && readerBackdrop != null
+        layer.update(drawable, solid ?: Color.TRANSPARENT, if (drawerMasks) Color.TRANSPARENT else mask)
         updateOverlayBounds()
     }
 
     private fun updateIcons(current: StatusBarSurface) {
         val reader = isReader(current)
         val combined = (current as? StatusBarSurface.Solid)?.color?.let { StatusBarComposition.over(mask, it) }
-        val catalogColor = when (current) {
-            is StatusBarSurface.ReaderDrawer -> current.catalogColor
-            is StatusBarSurface.LiveReaderDrawer -> current.source.frame()?.catalogColor
+        val drawer = when (current) {
+            is StatusBarSurface.ReaderDrawer -> current
+            is StatusBarSurface.LiveReaderDrawer -> current.source.frame()
             else -> null
         }
-        val iconColor = catalogColor?.let { StatusBarComposition.over(mask, it) } ?: combined
-        val light = when (current) {
-            is StatusBarSurface.Image -> current.lightIcons && Color.alpha(mask) < 120
-            else -> iconColor != null && Color.luminance(iconColor) > 0.55
+        val backdrop = readerBackdrop
+        val base = when {
+            drawer != null && backdrop != null &&
+                minOf(drawer.right, decor.width) - maxOf(drawer.left, 0) < decor.width / 2 ->
+                StatusBarComposition.over(drawer.scrim, backdrop.iconBackground)
+            drawer != null -> drawer.catalogColor
+            current is StatusBarSurface.ReaderBody -> current.backdrop.iconBackground
+            else -> null
         }
-        // ReaderActivity owns legacy systemUiVisibility and all fullscreen flags.
-        if (!reader) legacyIcons.set(if (light) View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR else 0)
-        modernIcons?.set(if (light) WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS else 0)
+        val iconColor = base?.let { StatusBarComposition.over(mask, it) } ?: combined
+        val darkIcons = when {
+            current is StatusBarSurface.Image -> current.lightIcons && Color.alpha(mask) < 120
+            iconColor == null -> false
+            // Pick the higher contrast of black and white for custom reader surfaces.
+            backdrop != null -> Color.luminance(iconColor) > 0.179f
+            else -> Color.luminance(iconColor) > 0.55f
+        }
+        // Change only the icon bit on legacy readers. Fullscreen and navigation stay host-owned.
+        if (!reader || (backdrop != null && Build.VERSION.SDK_INT < 30)) {
+            legacyIcons.set(if (darkIcons) View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR else 0)
+        }
+        modernIcons?.set(if (darkIcons) WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS else 0)
+    }
+
+    fun refreshReaderIcons() {
+        if (readerBackdrop == null) return
+        val current = surface ?: return
+        // cancelTop rewrites legacy systemUiVisibility after the title visibility callback.
+        if (current is StatusBarSurface.LiveReaderDrawer || Build.VERSION.SDK_INT < 30) updateIcons(current)
     }
 
     fun hideReader(backgroundColor: Int? = null) {
         if (closed || exitTask != null) return
+        readerBackdrop?.let {
+            render(StatusBarSurface.ReaderBody(it))
+            return
+        }
         val previousColor = when (val previous = surface) {
             is StatusBarSurface.Solid -> if (previous.reader) previous.color else return
             is StatusBarSurface.ReaderDrawer -> previous.bodyColor
@@ -225,6 +272,10 @@ internal class StatusBarWindowController(private val window: Window) : AutoClose
     private fun finishReaderExit(generation: Long) {
         if (generation != readerGeneration || exitTask == null || closed) return
         cancelReaderExit()
+        clearReaderSurface()
+    }
+
+    private fun clearReaderSurface() {
         surface = null
         readerOverlayOnly = false
         removeOverlay()
@@ -248,7 +299,19 @@ internal class StatusBarWindowController(private val window: Window) : AutoClose
     }
 
     private fun updateOverlayBounds() {
-        overlay?.setBounds(0, 0, decor.width, statusBarHeight(decor))
+        val height = when (val current = surface) {
+            is StatusBarSurface.ReaderBody -> current.backdrop.gap
+            is StatusBarSurface.LiveReaderDrawer -> maxOf(readerBackdrop?.gap ?: 0, statusBarHeight(decor))
+            is StatusBarSurface.Solid -> {
+                val title = current.readerTitle
+                if (title != null && title.isLaidOut && readerBackdrop != null) {
+                    title.getLocationInWindow(titlePosition)
+                    titlePosition[1].coerceIn(0, statusBarHeight(decor))
+                } else statusBarHeight(decor)
+            }
+            else -> statusBarHeight(decor)
+        }
+        overlay?.setBounds(0, 0, decor.width, height)
     }
 
     private fun removeReaderObserver() {
@@ -268,6 +331,7 @@ internal class StatusBarWindowController(private val window: Window) : AutoClose
         removeReaderObserver()
         removeOverlay()
         surface = null
+        readerBackdrop = null
         owned.asReversed().forEach { runCatching { it.close() } }
     }
 
@@ -312,25 +376,48 @@ internal class StatusBarWindowController(private val window: Window) : AutoClose
         private val paint = Paint()
         private var frame: StatusBarSurface.ReaderDrawer? = null
         private var source: StatusBarReaderDrawer? = null
+        private var backdrop: StatusBarReaderBackdrop? = null
+        private var overlayMask = Color.TRANSPARENT
         fun update(next: StatusBarSurface.ReaderDrawer) {
             if (source == null && frame == next) return
             source = null
+            backdrop = null
             frame = next
             invalidateSelf()
         }
-        fun bind(next: StatusBarReaderDrawer) {
-            if (source === next) return
+        fun bind(next: StatusBarReaderDrawer, background: StatusBarReaderBackdrop? = null, mask: Int = Color.TRANSPARENT) {
+            if (source === next && backdrop === background && overlayMask == mask) return
             source = next
+            backdrop = background
+            overlayMask = mask
             frame = null
             invalidateSelf()
         }
         fun release() {
             source = null
             frame = null
+            backdrop = null
         }
         override fun draw(canvas: Canvas) {
             val current = source?.frame() ?: frame ?: return
             val bottom = minOf(bounds.bottom, current.titleTop ?: bounds.bottom)
+            val background = backdrop
+            if (background != null) {
+                // The drawer and the page can have different top insets. Never cover a
+                // fullscreen title, or dim the part of the page already drawn by DrawerLayout.
+                val save = canvas.save()
+                canvas.clipRect(bounds.left, bounds.top, bounds.right, background.gap)
+                canvas.clipOutRect(current.left, bounds.top, current.right, bounds.bottom)
+                background.bounds = bounds
+                background.draw(canvas)
+                canvas.drawColor(current.scrim)
+                canvas.drawColor(overlayMask)
+                canvas.restoreToCount(save)
+                if (bottom <= bounds.top) return
+                paint.color = StatusBarComposition.over(overlayMask, current.catalogColor)
+                canvas.drawRect(current.left.toFloat(), bounds.top.toFloat(), current.right.toFloat(), bottom.toFloat(), paint)
+                return
+            }
             if (bottom <= bounds.top) return
             val save = canvas.save()
             canvas.clipRect(bounds.left, bounds.top, bounds.right, bottom)
@@ -346,7 +433,8 @@ internal class StatusBarWindowController(private val window: Window) : AutoClose
 
     companion object {
         private fun isReader(surface: StatusBarSurface): Boolean =
-            surface is StatusBarSurface.Solid && surface.reader || surface is StatusBarSurface.ReaderDrawer ||
+            surface is StatusBarSurface.Solid && surface.reader || surface is StatusBarSurface.ReaderBody ||
+                surface is StatusBarSurface.ReaderDrawer ||
                 surface is StatusBarSurface.LiveReaderDrawer
 
         fun statusBarHeight(view: View): Int {
