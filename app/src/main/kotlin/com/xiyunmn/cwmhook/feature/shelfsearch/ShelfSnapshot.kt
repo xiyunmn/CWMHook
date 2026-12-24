@@ -21,10 +21,11 @@ internal class ShelfSnapshot(val groups: List<ShelfGroup>, val matches: List<She
         fun read(host: ShelfHost, reader: String, stale: () -> Boolean): ShelfSnapshot? {
             if (stale() || host.currentReader() != reader) return null
             val groups = host.groups(reader)
+            val cachedTags = host.books.loadCachedTagsByBookId()
             val byId = linkedMapOf<String, ShelfMatch>()
             for (group in groups) {
                 if (stale() || host.currentReader() != reader) return null
-                for (book in host.books.inGroup(group.id)) {
+                for (book in host.books.inGroup(group.id, cachedTags)) {
                     val match = byId.getOrPut(book.bookId) { ShelfMatch(book) }
                     match.groups.add(group)
                     match.tags.addAll(book.tags)

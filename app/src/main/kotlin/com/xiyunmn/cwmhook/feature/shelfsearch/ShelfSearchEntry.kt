@@ -3,11 +3,14 @@ package com.xiyunmn.cwmhook.feature.shelfsearch
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
-import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.widget.ImageView
+import android.widget.LinearLayout
 import android.widget.RelativeLayout
 import android.widget.TextView
 import com.xiyunmn.cwmhook.config.library.LibraryToolsConfigStore
 import com.xiyunmn.cwmhook.core.XposedCompat
+import com.xiyunmn.cwmhook.core.hostui.HostActionUi
 import com.xiyunmn.cwmhook.core.hostui.followTitleColor
 import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
 import com.xiyunmn.cwmhook.host.bookshelf.ShelfTitle
@@ -17,7 +20,7 @@ internal class ShelfSearchEntry(
     val title: ShelfTitle,
     private val open: (ShelfTitle) -> Unit,
 ) : View.OnAttachStateChangeListener {
-    private var button: TextView? = null
+    private var button: View? = null
     private var previousLeftOf = 0
 
     fun bind() {
@@ -57,25 +60,49 @@ internal class ShelfSearchEntry(
         if (!title.bar.isAttachedToWindow || XposedCompat.isRetiring()) return
         if (button != null) return
         val menu = title.groupMenu.layoutParams as RelativeLayout.LayoutParams
-        val control = TextView(title.activity).apply {
-            followTitleColor(title.groupName)
+        val density = title.bar.resources.displayMetrics.density
+        fun dp(v: Int) = (v * density).roundToInt()
+
+        val iconDrawable = HostActionUi.searchDrawable(title.groupName.currentTextColor, dp(13))
+        val label = TextView(title.activity).apply {
+            text = "搜书架"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setSingleLine()
+            includeFontPadding = false
+        }
+        val control = LinearLayout(title.activity).apply {
             id = View.generateViewId()
             tag = "cwmhook_shelf_search"
-            text = "搜书架"
             contentDescription = "搜索本机书架"
+            orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
+            isClickable = true
             isFocusable = true
-            setSingleLine()
-            setAutoSizeTextTypeUniformWithConfiguration(11, 14, 1, TypedValue.COMPLEX_UNIT_SP)
-            val backgroundAttr = TypedValue()
-            if (context.theme.resolveAttribute(android.R.attr.selectableItemBackground, backgroundAttr, true)) {
-                setBackgroundResource(backgroundAttr.resourceId)
+            setPaddingRelative(dp(9), 0, dp(10), 0)
+            addView(ImageView(title.activity).apply {
+                setImageDrawable(iconDrawable)
+                scaleType = ImageView.ScaleType.CENTER
+            }, LinearLayout.LayoutParams(dp(14), dp(14)).apply {
+                marginEnd = dp(4)
+            })
+            addView(label, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+            followTitleColor(title.groupName) { color ->
+                iconDrawable.glyphColor = color
+                label.setTextColor(color)
+                background = HostActionUi.ripplePillDrawable(
+                    fillColor = HostActionUi.withAlpha(color, 0x10),
+                    rippleColor = HostActionUi.withAlpha(color, 0x24),
+                    radiusPx = dp(14).toFloat(),
+                    strokeColor = HostActionUi.withAlpha(color, 0x1E),
+                    strokeWidthPx = dp(1).coerceAtLeast(1),
+                )
             }
             setOnClickListener { open(title) }
         }
-        val width = (60 * title.bar.resources.displayMetrics.density).roundToInt()
-        title.bar.addView(control, RelativeLayout.LayoutParams(width, MATCH_PARENT).apply {
+        title.bar.addView(control, RelativeLayout.LayoutParams(WRAP_CONTENT, dp(28)).apply {
             addRule(RelativeLayout.LEFT_OF, title.globalSearch.id)
+            addRule(RelativeLayout.CENTER_VERTICAL)
+            marginEnd = dp(10)
         })
         button = control
         previousLeftOf = menu.getRule(RelativeLayout.LEFT_OF)

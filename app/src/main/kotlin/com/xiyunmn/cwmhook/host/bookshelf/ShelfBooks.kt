@@ -1,6 +1,7 @@
 package com.xiyunmn.cwmhook.host.bookshelf
 
 import com.xiyunmn.cwmhook.host.CiweiMaoClasses
+import org.json.JSONObject
 import java.lang.reflect.Method
 
 internal data class ShelfBook(
@@ -11,6 +12,8 @@ internal data class ShelfBook(
     val introduce: String?,
     val coverUrl: String?,
     val tags: Set<String>,
+    val totalWordCount: Long = 0L,
+    val lastReadChapter: String? = null,
 )
 
 /** 目录页也会直接传入 BookInfo。可选字段缺失不影响原有的章节导出。 */
@@ -29,18 +32,36 @@ internal class ShelfBookMapper(private val type: Class<*>) {
     private val cover = getter("getCover")
     private val tags = getter("getTag_list")
     private val tag = getter("getTag")
+    private val wordCount = getter("getTotal_word_count")
     private var tagName: Method? = null
 
     fun requireSearchFields() {
         check(id != null && name != null && author != null) { "Missing BookInfo ID, title or author" }
     }
 
-    fun read(info: Any, includeTags: Boolean = false): ShelfBook? {
+    fun read(
+        info: Any,
+        includeTags: Boolean = false,
+        fallbackTags: Set<String> = emptySet(),
+        lastReadChapter: String? = null,
+    ): ShelfBook? {
         val bookId = id.string(info)?.takeIf { it.isNotBlank() } ?: return null
+        val resolvedTags = if (includeTags) {
+            readTags(info).ifEmpty { fallbackTags }
+        } else {
+            emptySet()
+        }
+        val words = runCatching { (wordCount?.invoke(info) as? Number)?.toLong() ?: 0L }.getOrDefault(0L)
         return ShelfBook(
-            bookId, name.string(info) ?: bookId, author.string(info),
-            description.string(info), introduce.string(info), cover.string(info),
-            if (includeTags) readTags(info) else emptySet(),
+            bookId = bookId,
+            title = name.string(info) ?: bookId,
+            author = author.string(info),
+            description = description.string(info),
+            introduce = introduce.string(info),
+            coverUrl = cover.string(info),
+            tags = resolvedTags,
+            totalWordCount = words,
+            lastReadChapter = lastReadChapter?.trim()?.takeIf { it.isNotEmpty() },
         )
     }
 
@@ -62,11 +83,13 @@ internal class ShelfBookMapper(private val type: Class<*>) {
 }
 
 internal class ShelfBooks(loader: ClassLoader) {
-    private val factory = Class.forName(CiweiMaoClasses.DAO_FACTORY, false, loader)
-        .getMethod("getShelfBookInfoDao")
+    private val daoFactoryClass = Class.forName(CiweiMaoClasses.DAO_FACTORY, false, loader)
+    private val factory = daoFactoryClass.getMethod("getShelfBookInfoDao")
+    private val bookInfoDaoFactory = runCatching { daoFactoryClass.getMethod("getBookInfoDao") }.getOrNull()
     val daoType: Class<*> = factory.returnType
     val rowType: Class<*> = Class.forName(ShelfHost.SHELF_BOOK_INFO, false, loader)
     private val info = rowType.getMethod("getBook_info")
+    private val lastReadTitle = runCatching { rowType.getMethod("getLast_read_chapter_title") }.getOrNull()
     private val mapper = ShelfBookMapper(info.returnType)
     private val byShelf by lazy { daoType.getMethod("queryByAll", String::class.java) }
 
@@ -79,20 +102,75 @@ internal class ShelfBooks(loader: ClassLoader) {
     fun allForExport(): List<ShelfBook> {
         val dao = factory.invoke(null) ?: return emptyList()
         val rows = daoType.getMethod("queryAll").invoke(dao) as? List<*> ?: return emptyList()
-        return rows.mapNotNull { book(it, includeTags = false) }.distinctBy { it.bookId }
+        return rows.mapNotNull { book(it, includeTags = false, fallbackTagsByBookId = emptyMap()) }
+            .distinctBy { it.bookId }
     }
 
+    /** 读取本地 book_info 缓存中的标签（部分书籍在 shelf_book_info JSON 中不含标签，仅详情缓存有）。 */
+    fun loadCachedTagsByBookId(): Map<String, Set<String>> = runCatching {
+        val dao = bookInfoDaoFactory?.invoke(null) ?: return emptyMap()
+        val rows = dao.javaClass.getMethod("findAll").invoke(dao) as? List<*> ?: return emptyMap()
+        if (rows.isEmpty()) return emptyMap()
+        val map = HashMap<String, Set<String>>(rows.size)
+        var getId: Method? = null
+        var getJson: Method? = null
+        for (row in rows) {
+            if (row == null) continue
+            if (getId == null) {
+                getId = runCatching { row.javaClass.getMethod("getBookId") }.getOrNull()
+                getJson = runCatching { row.javaClass.getMethod("getBookInfo") }.getOrNull()
+            }
+            val bookId = runCatching { getId?.invoke(row) as? String }.getOrNull()?.trim() ?: continue
+            if (bookId.isEmpty()) continue
+            val json = runCatching { getJson?.invoke(row) as? String }.getOrNull() ?: continue
+            val parsed = parseTagsFromJson(json)
+            if (parsed.isNotEmpty()) map[bookId] = parsed
+        }
+        map
+    }.getOrDefault(emptyMap())
+
     // 371 的 queryByAll_all / queryByReadtime_all 会先 deleteSame，不能用于只读查询。
-    fun inGroup(shelfId: String): List<ShelfBook> {
+    fun inGroup(shelfId: String, fallbackTagsByBookId: Map<String, Set<String>> = emptyMap()): List<ShelfBook> {
         val dao = checkNotNull(factory.invoke(null)) { "Shelf book DAO unavailable" }
         val rows = byShelf.invoke(dao, shelfId) as? List<*> ?: error("queryByAll returned no list")
-        val books = rows.mapNotNull { book(it, includeTags = true) }
+        val books = rows.mapNotNull { book(it, includeTags = true, fallbackTagsByBookId = fallbackTagsByBookId) }
         check(rows.isEmpty() || books.isNotEmpty()) { "No readable BookInfo in group" }
         return books
     }
 
-    private fun book(row: Any?, includeTags: Boolean): ShelfBook? {
+    private fun book(
+        row: Any?,
+        includeTags: Boolean,
+        fallbackTagsByBookId: Map<String, Set<String>>,
+    ): ShelfBook? {
         val value = row?.let { info.invoke(it) } ?: return null
-        return mapper.read(value, includeTags)
+        val chapter = if (includeTags) {
+            runCatching { lastReadTitle?.invoke(row) as? String }.getOrNull()
+        } else {
+            null
+        }
+        val preliminary = mapper.read(value, includeTags = includeTags, lastReadChapter = chapter) ?: return null
+        if (!includeTags || preliminary.tags.isNotEmpty() || fallbackTagsByBookId.isEmpty()) return preliminary
+        val extra = fallbackTagsByBookId[preliminary.bookId].orEmpty()
+        return if (extra.isEmpty()) preliminary else preliminary.copy(tags = extra)
+    }
+
+    private fun parseTagsFromJson(raw: String): Set<String> {
+        if (!raw.contains("tag")) return emptySet()
+        return runCatching {
+            val obj = JSONObject(raw)
+            val result = linkedSetOf<String>()
+            val list = obj.optJSONArray("tag_list")
+            if (list != null) {
+                for (i in 0 until list.length()) {
+                    val name = list.optJSONObject(i)?.optString("tag_name")?.trim()
+                    if (!name.isNullOrEmpty()) result.add(name)
+                }
+            }
+            if (result.isEmpty()) {
+                obj.optString("tag").split(',').map { it.trim() }.filterTo(result) { it.isNotEmpty() }
+            }
+            result
+        }.getOrDefault(emptySet())
     }
 }

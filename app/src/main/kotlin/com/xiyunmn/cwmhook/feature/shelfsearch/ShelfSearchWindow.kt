@@ -40,13 +40,13 @@ internal class ShelfSearchWindow(
         dialog.window?.apply {
             setBackgroundDrawable(GradientDrawable().apply {
                 setColor(palette.rowBackground)
-                cornerRadius = 14 * activity.resources.displayMetrics.density
+                cornerRadius = 20 * activity.resources.displayMetrics.density
             })
             setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         }
         dialog.show()
         val decor = activity.window.decorView
-        dialog.window?.setLayout((decor.width * 0.94f).toInt(), (decor.height * 0.80f).toInt())
+        dialog.window?.setLayout((decor.width * 0.94f).toInt(), (decor.height * 0.82f).toInt())
         refresh()
     }
 
