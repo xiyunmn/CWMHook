@@ -26,17 +26,35 @@ internal fun parseVoiceJson(raw: String): Any {
     }
 }
 
-private fun checkDepth(input: String) {
+/** 先定位数组的项边界，再逐项校验深度和语法。字符串中的逗号属于模板。 */
+internal fun voiceItems(input: String): List<String> {
+    val raw = input.removePrefix("\uFEFF").trim()
+    if (!raw.startsWith('[') || !raw.endsWith(']')) return listOf(raw)
+    val items = mutableListOf<String>()
+    val content = raw.substring(1, raw.lastIndex)
+    if (content.isBlank()) return emptyList()
+    var start = 0
+    checkDepth(content) { index ->
+        if (items.size >= OnlineSource.MAX_COUNT) invalid("一次最多导入 100 个朗读源")
+        items.add(content.substring(start, index))
+        start = index + 1
+    }
+    items.add(content.substring(start))
+    return items
+}
+
+private fun checkDepth(input: String, separator: ((Int) -> Unit)? = null) {
     var depth = 0
     var quote: Char? = null
     var escape = false
-    for (c in input) {
+    for ((index, c) in input.withIndex()) {
         when {
             escape -> escape = false
             quote != null && c == '\\' -> escape = true
             quote != null -> if (c == quote) quote = null
             c == '"' || c == '\'' -> quote = c
-            c == '{' || c == '[' -> if (++depth > 24) invalid("JSON 嵌套超过 24 层")
+            c == ',' && depth == 0 -> separator?.invoke(index)
+            c == '{' || c == '[' -> if (++depth > 24 && separator == null) invalid("JSON 嵌套超过 24 层")
             c == '}' || c == ']' -> if (--depth < 0) invalid("JSON 括号不匹配")
         }
     }
@@ -58,10 +76,9 @@ internal fun parseOptions(raw: String): Any {
         val c = raw[index]
         if (!quoted && raw.startsWith("{{", index)) {
             val token = expression.matchAt(raw, index) ?: invalid("变量格式错误")
-            val code = token.groupValues[1].trim()
-            result.append('"')
-            if (code != "JSON.stringify(speakText)" && code != "speakText") result.append(NUMBER)
-            result.append(token.value).append('"')
+            val code = token.groupValues[1].filterNot(Char::isWhitespace)
+            val string = code == "JSON.stringify(speakText)" || code == "speakText" || code == "text"
+            result.append(JSONObject.quote(if (string) token.value else NUMBER + token.value))
             index = token.range.last + 1
             continue
         }
@@ -124,6 +141,7 @@ internal class SpeechTemplate(
             "speakSpeed/10", "speakSpeed/10.0" -> step / 10.0
             "(speakSpeed+5)/10+4" -> (step + 5) / 10.0 + 4
             "speakSpeed*20-400" -> step * 20.0 - 400
+            "speakSpeed*2" -> step * 2.0
             "speakSpeed*10" -> step * 10.0
             "(speakSpeed-10)*10", "speakSpeed*10-100" -> step * 10.0 - 100
             else -> invalid("不支持此变量或语速表达式，无法运行脚本")
@@ -178,20 +196,25 @@ internal class SpeechTemplate(
                 else -> rendered
             }
         }
-        else -> if (export && value is Number && !safeField.matches(field)) REDACTED else value
+        else -> if (export && value is Number && !safeNumericValue(field, value.toString())) REDACTED else value
     }
 
     private fun scrub(key: String, value: String): String {
         if (expression.matches(value)) return value
-        if (safeField.matches(key) && safeValue.matches(value)) return value
+        if (safeNumericValue(key, value)) return value
+        if ((key.equals("format", true) || key.equals("codec", true)) && value.lowercase() in audioFormats) return value
         return REDACTED
     }
+
+    private fun safeNumericValue(key: String, value: String) = safeNumber.matches(key) && numericValue.matches(value)
 
     companion object {
         const val REDACTED = "__REDACTED__"
         private val numericSlot = Regex(""""__cwm_number__(\{\{[^{}"]+\}\})"""")
-        fun restoreNumbers(raw: String): String = numericSlot.replace(raw) { it.groupValues[1] }
-        private val safeField = Regex("voice|lang|language|format|codec|volume|pitch|speed|rate|model|sample_rate", RegexOption.IGNORE_CASE)
-        private val safeValue = Regex("[A-Za-z0-9_.+-]{1,40}")
+        // Android 的 JSONObject 会转义斜杠，裸语速表达式需还原除号。
+        fun restoreNumbers(raw: String): String = numericSlot.replace(raw) { it.groupValues[1].replace("\\/", "/") }
+        private val safeNumber = Regex("volume|pitch|speed|rate|sample_rate", RegexOption.IGNORE_CASE)
+        private val numericValue = Regex("""[+-]?[0-9]{1,6}(?:\.[0-9]{1,4})?""")
+        private val audioFormats = setOf("mp3", "wav", "ogg", "opus", "aac", "flac", "m4a", "amr")
     }
 }

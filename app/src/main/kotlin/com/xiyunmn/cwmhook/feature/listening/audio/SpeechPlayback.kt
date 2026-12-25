@@ -50,10 +50,11 @@ internal class SpeechPlayback(
     private val onFailure: () -> Unit,
 ) {
     private var player: MediaPlayer? = null
-    private var paused = false
+    private var paused = true
+    private var rate = 1f
     private val update = Runnable { updateRange() }
 
-    fun prepare(file: File, playbackSpeed: Float) {
+    fun prepare(file: File, playbackSpeed: Float, engineFile: Boolean = false, onReady: ((Long) -> Unit)? = null) {
         try {
             val media = MediaPlayer()
             player = media
@@ -63,7 +64,24 @@ internal class SpeechPlayback(
                 true
             }
             media.setOnCompletionListener { if (isCurrent()) onDone() }
-            media.setOnPreparedListener { if (isCurrent()) start(it, playbackSpeed) }
+            media.setOnPreparedListener {
+                if (!isCurrent()) return@setOnPreparedListener
+                try {
+                    val duration = it.duration.toLong()
+                    // 系统引擎输出的 WAV 必须有有效时长，损坏的文件交回同一个引擎直接朗读。
+                    if (duration == 0L || engineFile && duration < 0L) return@setOnPreparedListener onFailure()
+                    if (onReady != null) {
+                        // 平台音频交给主线程判定是否仍可起播，准备完成本身不发声。
+                        onReady(duration)
+                    } else if (isCurrent()) {
+                        playAt(playbackSpeed)
+                        onStart(duration)
+                        updateRange()
+                    }
+                } catch (_: Exception) {
+                    if (isCurrent()) onFailure()
+                }
+            }
             FileInputStream(file).use { media.setDataSource(it.fd) }
             file.delete()
             media.prepareAsync()
@@ -72,23 +90,19 @@ internal class SpeechPlayback(
         }
     }
 
-    private fun start(media: MediaPlayer, playbackSpeed: Float) {
-        try {
-            val duration = media.duration
-            if (duration == 0) return onFailure()
-            if (!isCurrent()) return
-            if (playbackSpeed == 1f) {
-                media.start()
-            } else {
-                // Prepared 状态设置非零速度会直接开始播放。
-                media.playbackParams = PlaybackParams().setPitch(1f).setSpeed(playbackSpeed)
-            }
-            onStart(duration.toLong())
-            updateRange()
-        } catch (_: Exception) {
-            if (isCurrent()) onFailure()
+    /** 设置非零倍速会启动 Prepared 或 Paused 状态的播放器，仅在允许发声时调用。 */
+    fun playAt(speed: Float) {
+        val media = checkNotNull(player)
+        if (rate != speed) {
+            media.playbackParams = PlaybackParams().setPitch(1f).setSpeed(speed)
+            rate = speed
+        } else if (paused) {
+            media.start()
         }
+        paused = false
     }
+
+    fun positionMs(): Long = checkNotNull(player).currentPosition.toLong().coerceAtLeast(0L)
 
     /** 只由音频线程调用。快速切换可以合并，按播放器上一次实际执行的指令决定是否操作。 */
     fun setPaused(value: Boolean) {

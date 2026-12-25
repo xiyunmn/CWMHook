@@ -3,10 +3,9 @@ package com.xiyunmn.cwmhook.feature.listening
 import android.app.Activity
 import android.app.Dialog
 import android.content.res.ColorStateList
-import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Typeface
-import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.GradientDrawable.Orientation
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
@@ -22,7 +21,6 @@ import android.view.Window
 import android.view.WindowInsetsController
 import android.view.animation.AccelerateDecelerateInterpolator
 import android.widget.FrameLayout
-import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.LinearLayout.LayoutParams
 import android.widget.ScrollView
@@ -32,13 +30,12 @@ import com.xiyunmn.cwmhook.core.hostui.HostActionUi
 import com.xiyunmn.cwmhook.core.hostui.ScrollingSeekBar
 import com.xiyunmn.cwmhook.core.runtime.ModuleSystemBarFrame
 import com.xiyunmn.cwmhook.core.runtime.ModuleSystemBarWindows
-import com.xiyunmn.cwmhook.feature.bookdetail.BookDetailHeroBlur
 import com.xiyunmn.cwmhook.feature.statusbar.StatusBarSceneResolver
 import java.util.Locale
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-/** 背景只随书籍封面改变。朗读回调就地更新段落和进度，不重建布局。 */
+/** 居中封面与正文共用宿主日夜配色。播放回调仅更新文字和控制状态。 */
 internal class ListeningPlayer(
     val activity: Activity,
     private val session: ListeningSession,
@@ -49,7 +46,9 @@ internal class ListeningPlayer(
     private val onHere: () -> Unit,
     private val onDismiss: (ListeningPlayer) -> Unit,
 ) {
-    private val dialog = object : Dialog(activity, android.R.style.Theme_Material_NoActionBar) {
+    val theme = ListeningTheme(activity)
+    private val dialog = object : Dialog(activity, if (theme.night) android.R.style.Theme_Material_NoActionBar
+        else android.R.style.Theme_Material_Light_NoActionBar) {
         @Deprecated("Dialog back dispatch")
         override fun onBackPressed() = collapse()
 
@@ -62,19 +61,25 @@ internal class ListeningPlayer(
     }
     private val root = ModuleSystemBarFrame(activity)
     private val cover = ListeningCover(activity, session.book.bookTitle, 10)
-    private val art = ImageView(activity).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
+    private val status = label("", 13).apply {
+        gravity = Gravity.CENTER
+        setSingleLine()
+    }
     private val options = ListeningOptions(activity, session)
-    private val name = label("", 21, Color.WHITE).apply {
+    private val name = label("", 20, theme.text).apply {
+        gravity = Gravity.CENTER
         typeface = Typeface.DEFAULT_BOLD
         maxLines = 2
         ellipsize = TextUtils.TruncateAt.END
     }
-    private val book = label(session.book.bookTitle, 14).apply {
+    private val book = label(session.book.bookTitle, 13).apply {
+        gravity = Gravity.CENTER
         setSingleLine()
         ellipsize = TextUtils.TruncateAt.END
     }
-    private val line = label("", 16, Color.WHITE).apply {
-        gravity = Gravity.CENTER_VERTICAL
+    private val line = label("", 16, theme.link).apply {
+        gravity = Gravity.CENTER
+        setPadding(dp(5), 0, dp(5), 0)
         setLineSpacing(dp(3).toFloat(), 1f)
     }
     private val captionView = ScrollView(activity).apply {
@@ -84,27 +89,16 @@ internal class ListeningPlayer(
         setFadingEdgeLength(dp(9))
         addView(line, MATCH_PARENT, WRAP_CONTENT)
     }
-    private val spoken = ForegroundColorSpan(GOLD)
-    private val position = label("", 12, 0xff30240f.toInt()).apply {
-        gravity = Gravity.CENTER
-        setPadding(dp(10), 0, dp(10), 0)
-        setSingleLine()
-        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        background = HostActionUi.pillDrawable(GOLD, radiusPx = dp(14).toFloat())
-    }
+    private val spoken = ForegroundColorSpan(theme.link)
+    private val elapsed = timeLabel()
+    private val total = timeLabel()
     private val speed = label("", 12)
     private val timer = label("", 12)
-    private val source = label("", 14, Color.WHITE).apply {
-        gravity = Gravity.CENTER_VERTICAL
-        setSingleLine()
-        ellipsize = TextUtils.TruncateAt.END
-    }
-    private val play = ListeningIcon(activity, PlayerIcon.PAUSE, 0xff30240f.toInt(), 27)
-    private val fromHere = label("从这里读", 14, GOLD).apply {
+    private val voice = label("音色", 12)
+    private val play = ListeningIcon(activity, PlayerIcon.PAUSE, theme.onAccent, 27)
+    private val fromHere = label("从这里读", 14, theme.link).apply {
         gravity = Gravity.CENTER
-        setPadding(dp(13), 0, dp(13), 0)
-        background = rounded(0x25ffcf70, 13)
+        background = rounded(theme.soft, 18)
         setOnClickListener { collapse(onHere) }
     }
     private val slider = ScrollingSeekBar(activity)
@@ -113,25 +107,32 @@ internal class ListeningPlayer(
     private val previousPart = transport(PlayerIcon.BACK, "上一段") { session.stepParagraph(-1) }
     private val nextPart = transport(PlayerIcon.FORWARD, "下一段") { session.stepParagraph(1) }
     private var seeking: String? = null
+    private val updateTime = Runnable { refreshTimeline() }
     private var cancelledSeek = false
     private var closed = false
     private var closing = false
     private var showingHostStatus = false
 
     private fun dp(value: Int) = activity.listenDp(value)
-    private fun label(value: String, size: Int, color: Int = SECONDARY) = TextView(activity).apply {
+    private fun label(value: String, size: Int, color: Int = theme.sub) = TextView(activity).apply {
         text = value
         textSize = size.toFloat()
         includeFontPadding = false
         setTextColor(color)
     }
+    private fun timeLabel() = label("00:00", 12).apply {
+        typeface = Typeface.create("sans-serif", Typeface.NORMAL)
+        gravity = Gravity.CENTER
+        setSingleLine()
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
     private fun column() = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
     private fun row() = LinearLayout(activity).apply { gravity = Gravity.CENTER_VERTICAL }
-    private fun rounded(fill: Int, radius: Int) = HostActionUi.ripplePillDrawable(fill, 0x32ffffff, dp(radius).toFloat())
+    private fun rounded(fill: Int, radius: Int) = HostActionUi.ripplePillDrawable(fill, theme.ripple, dp(radius).toFloat())
     private fun square(dp: Int) = LayoutParams(this.dp(dp), this.dp(dp))
     private fun weight() = LayoutParams(0, WRAP_CONTENT, 1f)
 
-    fun show() {
+    fun show(animate: Boolean = true) {
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
         val window = checkNotNull(dialog.window)
         ModuleSystemBarWindows.mark(window)
@@ -145,13 +146,12 @@ internal class ListeningPlayer(
         val metrics = activity.resources.displayMetrics
         val landscape = metrics.widthPixels > metrics.heightPixels
         val short = activity.resources.configuration.screenHeightDp < 635
-        root.addView(art, MATCH_PARENT, MATCH_PARENT)
         root.addView(View(activity).apply {
-            background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                intArrayOf(BASE, 0x81111b22.toInt(), 0x8615191d.toInt(), 0xc610181c.toInt(), BASE))
+            background = GradientDrawable(Orientation.TOP_BOTTOM, intArrayOf(theme.top, theme.page, theme.page))
         }, MATCH_PARENT, MATCH_PARENT)
-        val body = column().apply { setPadding(dp(20), dp(5), dp(20), dp(if (short) 10 else 19)) }
+        val body = column().apply { setPadding(dp(16), dp(4), dp(16), dp(if (short) 9 else 18)) }
         val info = column().apply {
+            setPadding(dp(7), dp(6), dp(7), dp(if (short) 6 else 13))
             addView(name, MATCH_PARENT, WRAP_CONTENT)
             addView(book, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(5) })
         }
@@ -169,7 +169,7 @@ internal class ListeningPlayer(
                     }
                     MotionEvent.ACTION_MOVE -> if (tracking) {
                         val dy = event.rawY - downY
-                        if (dy > dp(200) && dy > kotlin.math.abs(event.rawX - downX)) collapse()
+                        if (dy > min(dp(130).toFloat(), height * .42f) && dy > kotlin.math.abs(event.rawX - downX)) collapse()
                     }
                     else -> tracking = false
                 }
@@ -178,7 +178,7 @@ internal class ListeningPlayer(
             // Glide 的目标尺寸取自布局参数，不能用 1×1 的临时尺寸发起请求。
             addView(cover, FrameLayout.LayoutParams(dp(156), dp(208), Gravity.CENTER))
             addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
-                val w = min(dp(248), min(v.width * .48f, (v.height - dp(24)) * .75f).roundToInt()).coerceAtLeast(1)
+                val w = min(dp(248), min(v.width * .47f, (v.height - dp(28)) * .75f).roundToInt()).coerceAtLeast(1)
                 if (cover.layoutParams.width != w) {
                     cover.layoutParams = FrameLayout.LayoutParams(w, w * 4 / 3, Gravity.CENTER)
                 }
@@ -191,8 +191,8 @@ internal class ListeningPlayer(
             val left = column().apply {
                 setPadding(0, 0, dp(20), 0)
                 addView(header(), MATCH_PARENT, dp(44))
-                addView(info, MATCH_PARENT, WRAP_CONTENT)
                 addView(poster, LayoutParams(MATCH_PARENT, 0, 1f))
+                addView(info, MATCH_PARENT, WRAP_CONTENT)
             }
             val horizontal = row().apply {
                 addView(left, LayoutParams(0, MATCH_PARENT, .83f))
@@ -201,12 +201,22 @@ internal class ListeningPlayer(
             body.addView(horizontal, LayoutParams(MATCH_PARENT, 0, 1f))
         } else {
             body.addView(header(), MATCH_PARENT, dp(44))
-            body.addView(info, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(7) })
             body.addView(poster, LayoutParams(MATCH_PARENT, 0, 1f))
+            body.addView(info, MATCH_PARENT, WRAP_CONTENT)
             body.addView(controls, MATCH_PARENT, WRAP_CONTENT)
         }
         root.addView(body, MATCH_PARENT, MATCH_PARENT)
-        root.translationY = metrics.heightPixels.toFloat()
+        if (animate) slideIn(metrics.heightPixels)
+        dialog.show()
+        root.configure(window, theme.top, theme.page)
+        syncStatusIcons()
+        cover.elevation = dp(9).toFloat()
+        cover.post { if (!closed) cover.load(session.book.coverUrl) }
+        update()
+    }
+
+    private fun slideIn(displayHeight: Int) {
+        root.translationY = displayHeight.toFloat()
         root.addOnLayoutChangeListener(object : View.OnLayoutChangeListener {
             override fun onLayoutChange(view: View, l: Int, t: Int, r: Int, b: Int, ol: Int, ot: Int, or: Int, ob: Int) {
                 if (b <= t) return
@@ -217,109 +227,87 @@ internal class ListeningPlayer(
                     .setInterpolator(AccelerateDecelerateInterpolator()).start()
             }
         })
-        dialog.show()
-        root.configure(window, BASE, BASE)
-        syncStatusIcons()
-        cover.onLoaded = { drawable ->
-            val image = (drawable as? BitmapDrawable)?.bitmap
-            if (image != null && !image.isRecycled && image.width > 1 && image.height > 1) backdrop(image)
-        }
-        cover.elevation = dp(7).toFloat()
-        cover.post { if (!closed) cover.load(session.book.coverUrl) }
-        update()
-    }
-
-    private fun backdrop(bitmap: Bitmap) {
-        // 复用详情页封面取色与降采样，只在封面到达时创建一张小底图。
-        val backdrop = runCatching {
-            if (bitmap.config == Bitmap.Config.HARDWARE) return@runCatching Bitmap.createScaledBitmap(bitmap, 8, 12, true)
-            BookDetailHeroBlur.build(activity.resources, bitmap, 72, 108, 0)?.bitmap
-        }.getOrNull()
-        if (backdrop != null) art.setImageBitmap(backdrop)
     }
 
     private fun header() = row().apply {
-        addView(ListeningIcon(activity, PlayerIcon.DOWN, Color.WHITE, 24).apply {
-            contentDescription = "收起听书页"
-            background = rounded(Color.TRANSPARENT, 24)
-            setOnClickListener { collapse() }
-        }, square(44).apply { marginStart = -dp(10) })
-        addView(View(activity), weight())
+        val side = dp(if (activity.resources.configuration.screenWidthDp < 330) 65 else 76)
+        addView(FrameLayout(activity).apply {
+            addView(ListeningIcon(activity, PlayerIcon.DOWN, theme.text, 23).apply {
+                contentDescription = "收起听书页"
+                background = rounded(Color.TRANSPARENT, 22)
+                setOnClickListener { collapse() }
+            }, FrameLayout.LayoutParams(dp(44), MATCH_PARENT, Gravity.START))
+        }, side, MATCH_PARENT)
+        addView(FrameLayout(activity).apply {
+            addView(status, MATCH_PARENT, MATCH_PARENT)
+            addView(fromHere, MATCH_PARENT, MATCH_PARENT)
+        }, LayoutParams(0, MATCH_PARENT, 1f))
         addView(label("结束朗读", 13).apply {
             gravity = Gravity.CENTER
-            setPadding(dp(10), 0, dp(10), 0)
-            background = rounded(0x13ffffff, 18)
+            background = rounded(Color.TRANSPARENT, 20)
             setOnClickListener { onStop() }
-        }, WRAP_CONTENT, dp(35))
+        }, side, MATCH_PARENT)
     }
 
     private fun shortcut(glyph: PlayerIcon, title: TextView, action: () -> Unit) = column().apply {
         gravity = Gravity.CENTER
         background = rounded(Color.TRANSPARENT, 12)
-        addView(ListeningIcon(activity, glyph, SECONDARY, 22), square(25))
+        addView(ListeningIcon(activity, glyph, theme.sub, 21), square(25))
         title.gravity = Gravity.CENTER
         title.setSingleLine()
-        addView(title, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(5) })
+        title.ellipsize = TextUtils.TruncateAt.END
+        addView(title, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(4) })
         setOnClickListener { action() }
     }
 
-    private fun transport(glyph: PlayerIcon, action: String, click: () -> Unit) = ListeningIcon(activity, glyph, Color.WHITE, 25).apply {
+    private fun transport(glyph: PlayerIcon, action: String, click: () -> Unit) = ListeningIcon(activity, glyph, theme.text, 24).apply {
         contentDescription = action
         background = rounded(Color.TRANSPARENT, 25)
         setOnClickListener { click() }
     }
 
     private fun controls(short: Boolean, compactLandscape: Boolean) = column().apply {
-        // 短竖屏给三行正文留足高度。横屏则让字幕使用控制键之外的空间，长段落可滚动。
         if (compactLandscape) addView(captionView, LayoutParams(MATCH_PARENT, 0, 1f))
-        else addView(captionView, MATCH_PARENT, dp(if (short) 68 else 78))
-        val buttons = row().apply {
-            addView(shortcut(PlayerIcon.CLOCK, timer, options::timer), weight())
-            addView(shortcut(PlayerIcon.SPEED, speed, options::speed), weight())
-            addView(shortcut(PlayerIcon.LIST, label("目录", 12), options::catalog), weight())
-            addView(shortcut(PlayerIcon.TEXT, label("回到原文", 12), onOriginal), weight())
-        }
-        addView(buttons, MATCH_PARENT, dp(if (short) 54 else 66))
+        else addView(captionView, MATCH_PARENT, dp(if (short) 66 else 82))
         configureSlider()
-        val timeline = FrameLayout(activity).apply {
-            addView(slider, MATCH_PARENT, MATCH_PARENT)
-            addView(position, FrameLayout.LayoutParams(WRAP_CONTENT, dp(23), Gravity.LEFT or Gravity.CENTER_VERTICAL))
-            addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> alignPosition() }
-        }
-        addView(timeline, MATCH_PARENT, dp(if (short) 40 else 48))
-        play.background = rounded(GOLD, 40)
+        addView(row().apply {
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
+            addView(elapsed, WRAP_CONTENT, MATCH_PARENT)
+            addView(slider, LayoutParams(0, MATCH_PARENT, 1f))
+            addView(total, WRAP_CONTENT, MATCH_PARENT)
+        }, MATCH_PARENT, dp(44))
+        play.background = rounded(theme.accent, 40)
         play.setOnClickListener { onToggle() }
-        val transport = row().apply {
+        addView(row().apply {
             val slot = { LayoutParams(0, dp(48), 1f) }
             addView(previous, slot())
             addView(previousPart, slot())
-            addView(play, square(if (short) 54 else 65).apply { marginStart = dp(6); marginEnd = dp(6) })
+            addView(play, square(if (short) 54 else 64).apply { marginStart = dp(5); marginEnd = dp(5) })
             addView(nextPart, slot())
             addView(next, slot())
-        }
-        addView(transport, MATCH_PARENT, WRAP_CONTENT)
-        val voices = row().apply {
-            val chip = row().apply {
-                background = rounded(0x20ffffff, 13)
-                setPadding(dp(13), 0, dp(11), 0)
-                addView(ListeningIcon(activity, PlayerIcon.VOICE, SECONDARY, 18), square(21))
-                addView(source, weight().apply { marginStart = dp(8) })
-                addView(ListeningIcon(activity, PlayerIcon.CHEVRON, SECONDARY, 16), square(18))
-                setOnClickListener { onVoice() }
-            }
-            addView(chip, LayoutParams(0, MATCH_PARENT, 1f))
-            addView(fromHere, LayoutParams(WRAP_CONTENT, MATCH_PARENT).apply { marginStart = dp(9) })
-        }
-        addView(voices, LayoutParams(MATCH_PARENT, dp(46)).apply { topMargin = dp(if (short) 10 else 21) })
+        }, MATCH_PARENT, WRAP_CONTENT)
+        addView(row().apply {
+            addView(shortcut(PlayerIcon.LIST, label("目录", 12), options::catalog), weight())
+            addView(shortcut(PlayerIcon.SPEED, speed, options::speed), weight())
+            addView(shortcut(PlayerIcon.VOICE, voice, onVoice), weight())
+            addView(shortcut(PlayerIcon.CLOCK, timer, options::timer), weight())
+            addView(shortcut(PlayerIcon.BOOK, label("回原文", 12), onOriginal), weight())
+        }, LayoutParams(MATCH_PARENT, dp(if (short) 54 else 62)).apply { topMargin = dp(if (short) 6 else 14) })
     }
 
     private fun configureSlider() = with(slider) {
         layoutDirection = View.LAYOUT_DIRECTION_LTR
-        progressTintList = ColorStateList.valueOf(GOLD)
-        thumb = null
-        thumbOffset = 0
+        progressTintList = ColorStateList.valueOf(theme.accent)
+        thumb = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(theme.accent)
+            setSize(dp(16), dp(16))
+            setStroke(dp(2), theme.page)
+        }
+        thumbOffset = dp(8)
+        setPadding(dp(13), 0, dp(13), 0)
         background = null
-        progressBackgroundTintList = ColorStateList.valueOf(0x75ffffff)
+        progressBackgroundTintList = ColorStateList.valueOf(HostActionUi.withAlpha(theme.text, 36))
         splitTrack = false
         setOnTouchListener { _, event ->
             when (event.actionMasked) {
@@ -333,60 +321,64 @@ internal class ListeningPlayer(
                 if (!user || cancelledSeek || closed) return
                 if (seeking == null) {
                     // 方向键和无障碍定位不经过触摸拖动。
-                    session.seek(value)
+                    session.seekTime(value.toLong())
                 } else if (seeking == session.chapter.id) {
                     showPosition(value)
-                    showCaption(session.captionAt(value), preview = true)
+                    showCaption(session.previewTime(value.toLong()), preview = true)
                 }
             }
             override fun onStartTrackingTouch(bar: SeekBar) {
                 seeking = session.chapter.id
-                position.alpha = .9f
+                elapsed.setTextColor(theme.link)
             }
             override fun onStopTrackingTouch(bar: SeekBar) {
                 val commit = !cancelledSeek && session.chapter.id == seeking
                 seeking = null
-                position.alpha = 1f
+                elapsed.setTextColor(theme.sub)
                 cancelledSeek = false
                 if (closed) return
-                if (commit && bar.progress != session.index) session.seek(bar.progress) else update()
+                if (commit) session.seekTime(bar.progress.toLong()) else update()
             }
         })
     }
 
-    private fun alignPosition() {
-        val half = position.width / 2
-        if (slider.paddingLeft != half) {
-            slider.setPadding(half, 0, half, 0)
-            // 系统进度条只在控件尺寸改变时计算轨道。换章后数字宽度也会改变可拖动距离。
-            slider.progressDrawable?.let { track ->
-                track.setBounds(0, track.bounds.top, (slider.width - 2 * half).coerceAtLeast(0), track.bounds.bottom)
-            }
+    private fun refreshTimeline() {
+        root.removeCallbacks(updateTime)
+        if (closed || closing || seeking != null) return
+        val duration = session.durationMs.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        slider.max = duration.coerceAtLeast(1)
+        slider.progress = session.positionMs.coerceAtMost(duration.toLong()).toInt()
+        slider.isEnabled = duration > 0
+        showPosition(slider.progress)
+        if (session.playing && duration > 0 && root.windowVisibility == View.VISIBLE) {
+            root.postDelayed(updateTime, 500L)
         }
-        position.translationX = (slider.width - position.width).coerceAtLeast(0) *
-            (slider.progress.toFloat() / slider.max.coerceAtLeast(1))
     }
 
-    private fun showPosition(index: Int) {
-        val total = session.count
-        val value = if (total > 0) "${index + 1} / $total" else "—"
-        if (position.text != value) {
-            position.minWidth = maxOf(dp(60), position.paint.measureText("$total / $total").roundToInt() + dp(20))
-            position.text = value
-            slider.contentDescription = "本章朗读进度，$value"
-        }
-        alignPosition()
+    private fun showPosition(positionMs: Int) {
+        val length = session.durationMs
+        val current = formatListeningTime(positionMs.toLong())
+        val duration = if (length > 0) formatListeningTime(length) else "--:--"
+        if (elapsed.text == current && total.text == duration) return
+        elapsed.text = current
+        total.text = duration
+        slider.contentDescription = "本章朗读进度，已播 $current，预计总时长 $duration"
     }
 
     private fun showCaption(message: String, preview: Boolean = false) {
+        if (message.isBlank()) return
         if (!TextUtils.equals(line.text, message)) {
+            val soften = !preview && line.text.isNotEmpty() && !closing
+            line.animate().cancel()
             line.setText(message, TextView.BufferType.SPANNABLE)
             captionView.scrollTo(0, 0)
+            line.alpha = if (soften) .74f else 1f
+            if (soften) line.animate().alpha(1f).setDuration(160L).start()
         }
         val text = line.text as? Spannable ?: return
         val part = session.part
         val accent = preview || session.error != null
-        val color = if (accent) GOLD else Color.WHITE
+        val color = if (accent || part == null || session.start == part.start && session.end == part.end) theme.link else theme.sub
         if (line.currentTextColor != color) line.setTextColor(color)
         if (accent || part == null) {
             text.removeSpan(spoken)
@@ -416,8 +408,18 @@ internal class ListeningPlayer(
         val title = session.chapter.title.ifBlank { "正在加载章节" }
         if (name.text != title) name.text = title
         val error = session.error
-        if (seeking == null) {
-            val message = error ?: if (session.loading) "正在读取章节…" else session.captionAt(session.index)
+        if (seeking == null && (!session.loading || line.text.isEmpty() || error != null)) {
+            val repair = error != null && session.voice.remote
+            if (repair != line.isClickable) {
+                if (repair) line.setOnClickListener { onVoice() } else line.setOnClickListener(null)
+                line.isClickable = repair
+            }
+            val message = when {
+                repair -> "$error · 检查朗读源 ›"
+                error != null -> error
+                session.loading -> "正在读取章节…"
+                else -> session.captionAt(session.index)
+            }
             showCaption(message)
         }
         play.icon = when {
@@ -430,18 +432,21 @@ internal class ListeningPlayer(
             PlayerIcon.PAUSE -> "暂停朗读"
             else -> "继续朗读"
         }
-        if (source.text != session.voice.label) source.text = session.voice.label
-        val rate = "语速 ${formatRate(session.speed)}"
+        val state = when {
+            error != null -> "朗读暂停"
+            session.loading -> "正在加载"
+            session.playing -> "正在朗读"
+            else -> "已暂停"
+        }
+        if (status.text != state) status.text = state
+        voice.contentDescription = "朗读音色，" + session.voice.label
+        val rate = formatRate(session.speed)
         if (speed.text != rate) speed.text = rate
         val remaining = session.timerLabel
         if (timer.text != remaining) timer.text = remaining
         fromHere.visibility = if (!session.following && StatusBarSceneResolver.reader(activity)) View.VISIBLE else View.GONE
-        if (seeking == null) {
-            slider.max = (session.count - 1).coerceAtLeast(1)
-            slider.progress = session.index
-            slider.isEnabled = session.count > 1
-            showPosition(session.index)
-        }
+        status.visibility = if (fromHere.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+        refreshTimeline()
         val at = session.chapterIndex
         previous.available(at > 0)
         next.available(at in 0 until session.chapters.lastIndex)
@@ -463,11 +468,12 @@ internal class ListeningPlayer(
         showingHostStatus = showingHost
         if (Build.VERSION.SDK_INT >= 30) {
             val mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
-            val appearance = if (showingHost) activity.window.insetsController?.systemBarsAppearance ?: 0 else 0
+            val appearance = if (showingHost) activity.window.insetsController?.systemBarsAppearance ?: 0
+                else if (theme.night) 0 else mask
             window.insetsController?.setSystemBarsAppearance(appearance and mask, mask)
         } else {
             val mask = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
-            val source = if (showingHost) activity.window.decorView.systemUiVisibility else 0
+            val source = if (showingHost) activity.window.decorView.systemUiVisibility else if (theme.night) 0 else mask
             val decor = window.decorView
             decor.systemUiVisibility = (decor.systemUiVisibility and mask.inv()) or (source and mask)
         }
@@ -499,20 +505,23 @@ internal class ListeningPlayer(
     private fun release() {
         if (closed) return
         closed = true
+        root.removeCallbacks(updateTime)
         root.animate().setUpdateListener(null)
         root.animate().cancel()
         options.dismiss()
-        art.setImageDrawable(null)
+        line.animate().cancel()
         cover.release()
         onDismiss(this)
     }
 
     private companion object {
         const val SLIDE_MS = 400L
-        const val BASE = 0xff141d22.toInt()
-        const val GOLD = PLAYER_GOLD
-        const val SECONDARY = 0xffd7dddf.toInt()
     }
 }
 
 internal fun formatRate(value: Float) = String.format(Locale.ROOT, "%.2f", value).trimEnd('0').trimEnd('.') + "×"
+
+private fun formatListeningTime(ms: Long): String {
+    val seconds = ms / 1_000L
+    return String.format(Locale.ROOT, "%02d:%02d", seconds / 60, seconds % 60)
+}

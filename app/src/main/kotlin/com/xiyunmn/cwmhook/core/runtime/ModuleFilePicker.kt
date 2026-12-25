@@ -20,6 +20,7 @@ internal object ModuleFilePicker {
         EXPORT_DIRECTORY(0x424B, "导出路径保存失败"),
         BACKGROUND(0x4247, "导入背景图片失败"),
         VOICE_IMPORT(0x5649, "导入朗读源失败"),
+        VOICE_REFERENCE(0x5652, "读取参考音频失败"),
         VOICE_EXPORT(0x5645, "导出朗读源失败"),
     }
 

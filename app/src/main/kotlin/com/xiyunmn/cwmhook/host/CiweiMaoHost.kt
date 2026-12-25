@@ -2,7 +2,6 @@ package com.xiyunmn.cwmhook.host
 
 object CiweiMaoPackages {
     const val NOVEL = "com.kuangxiangciweimao.novel"
-    const val SIGNING_CERT_SHA256 = "4b4dce168b2c442fa1ba9141b148eb0fee54cd918c85cffb9e18ff4a89608913"
     const val DEFAULT_PREF = "com.kuangxiangciweimao.novel_preferences"
 }
 

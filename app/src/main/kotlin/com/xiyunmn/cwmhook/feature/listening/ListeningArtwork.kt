@@ -2,22 +2,51 @@ package com.xiyunmn.cwmhook.feature.listening
 
 import android.content.Context
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
-import android.graphics.drawable.Drawable
 import android.view.View
 import android.widget.ImageView
 import com.xiyunmn.cwmhook.core.hostui.HostActionUi
+import com.xiyunmn.cwmhook.core.hostui.HostSkinPalette
 import com.xiyunmn.cwmhook.host.bookshelf.ShelfCoverLoader
 import kotlin.math.min
 import kotlin.math.roundToInt
 
 internal fun Context.listenDp(dp: Int): Int = (resources.displayMetrics.density * dp).roundToInt()
 
-internal const val PLAYER_PANEL = 0xff243035.toInt()
-internal const val PLAYER_TEXT = 0xffe3e8e9.toInt()
-internal const val PLAYER_GOLD = 0xffffd181.toInt()
+/** 宿主夜间资源只有一套，强调色仍取用户白天选择的皮肤。 */
+internal class ListeningTheme(context: Context) {
+    val host = HostSkinPalette.from(context)
+    val night = host.night
+    val skin = if (night) context.getSharedPreferences("settings", Context.MODE_PRIVATE)
+        .getString("skinType", "yellow") else host.skinKey
+    val surface = if (night) 0xff242726.toInt() else host.rowBackground
+    val page = if (night) 0xff181b1a.toInt() else host.rowBackground
+    val text = if (night) 0xffedf0ee.toInt() else host.primaryText
+    val sub = if (night) 0xffb2bbb6.toInt() else host.secondaryText
+    val accent = if (!night) host.accent else when (skin) {
+        "green" -> 0xff99d47c.toInt()
+        "pink" -> 0xfff398b9.toInt()
+        else -> 0xffffcf74.toInt()
+    }
+    val link = when {
+        night -> accent
+        skin == "green" -> 0xff34721e.toInt()
+        skin == "pink" -> 0xffaa315a.toInt()
+        else -> 0xff885405.toInt()
+    }
+    val onAccent = if (!night && skin in listOf("green", "pink")) Color.WHITE else HostSkinPalette.readableTextOn(accent)
+    val quiet = HostActionUi.withAlpha(text, if (night) 22 else 13)
+    val ripple = HostActionUi.withAlpha(text, 26)
+    val soft = HostActionUi.withAlpha(accent, if (night) 38 else 32)
+    val top = Color.rgb(
+        (Color.red(page) * 7 + Color.red(accent)) / 8,
+        (Color.green(page) * 7 + Color.green(accent)) / 8,
+        (Color.blue(page) * 7 + Color.blue(accent)) / 8,
+    )
+}
 
 internal class ListeningCover(context: Context, title: String, radius: Int) : ImageView(context) {
     private val loader = ShelfCoverLoader(context.classLoader)
@@ -26,7 +55,6 @@ internal class ListeningCover(context: Context, title: String, radius: Int) : Im
         color = 0xffeadbb7.toInt()
         textAlign = Paint.Align.CENTER
     }
-    var onLoaded: ((Drawable) -> Unit)? = null
 
     init {
         scaleType = ScaleType.CENTER_CROP
@@ -36,13 +64,7 @@ internal class ListeningCover(context: Context, title: String, radius: Int) : Im
 
     fun load(url: String?) = loader.bind(this, url)
 
-    override fun setImageDrawable(drawable: Drawable?) {
-        super.setImageDrawable(drawable)
-        if (drawable != null) onLoaded?.invoke(drawable)
-    }
-
     fun release() {
-        onLoaded = null
         loader.clear(this)
     }
 
@@ -56,6 +78,8 @@ internal class ListeningCover(context: Context, title: String, radius: Int) : Im
 
 internal enum class PlayerIcon {
     PLAY, PAUSE, EXIT, DOWN, PREVIOUS, NEXT, BACK, FORWARD, CLOCK, SPEED, LIST, TEXT, VOICE, CHEVRON, RETRY,
+    BOOK, HISTORY, FILE, CLIPBOARD, ADD, CHECK, AUDIO, HEADPHONES,
+    HEART, FAVORITE, OPTIONS, MANAGE, ARROW_BACK,
 }
 
 /** 宿主 View 由宿主 Resources 加载，使用同一组矢量笔画供胶囊和全屏页绘制。 */
@@ -100,6 +124,85 @@ internal class ListeningIcon(context: Context, icon: PlayerIcon, color: Int, siz
             canvas.scale(.57f, .57f, 12f, 12f)
         }
         when (icon) {
+            PlayerIcon.HEART, PlayerIcon.FAVORITE -> {
+                path.rewind()
+                path.moveTo(12f, 20.5f)
+                path.cubicTo(-6f, 9f, 6f, -1f, 12f, 6.5f)
+                path.cubicTo(18f, -1f, 30f, 9f, 12f, 20.5f)
+                if (icon == PlayerIcon.FAVORITE) ink.style = Paint.Style.FILL_AND_STROKE
+                canvas.drawPath(path, ink)
+            }
+            PlayerIcon.OPTIONS -> {
+                ink.style = Paint.Style.FILL
+                for (x in 5..19 step 7) canvas.drawCircle(x.toFloat(), 12f, 1.5f, ink)
+            }
+            PlayerIcon.MANAGE -> {
+                for (i in 0..1) {
+                    val y = 7f + i * 10f
+                    val x = if (i == 0) 15f else 9f
+                    canvas.drawLine(3f, y, x - 2.5f, y, ink)
+                    canvas.drawCircle(x, y, 2.5f, ink)
+                    canvas.drawLine(x + 2.5f, y, 21f, y, ink)
+                }
+            }
+            PlayerIcon.ARROW_BACK -> {
+                canvas.drawLine(14f, 4f, 6f, 12f, ink)
+                canvas.drawLine(6f, 12f, 14f, 20f, ink)
+            }
+            PlayerIcon.BOOK -> {
+                path.rewind()
+                path.moveTo(12f, 6f)
+                path.quadTo(7f, 3f, 2f, 5f)
+                path.lineTo(2f, 19f)
+                path.quadTo(7f, 17f, 12f, 20f)
+                path.quadTo(17f, 17f, 22f, 19f)
+                path.lineTo(22f, 5f)
+                path.quadTo(17f, 3f, 12f, 6f)
+                path.lineTo(12f, 20f)
+                canvas.drawPath(path, ink)
+            }
+            PlayerIcon.HISTORY -> {
+                rect.set(3f, 3f, 21f, 21f)
+                canvas.drawArc(rect, 200f, 310f, false, ink)
+                canvas.drawLine(3f, 4f, 3f, 10f, ink)
+                canvas.drawLine(3f, 10f, 8f, 10f, ink)
+                canvas.drawLine(12f, 7f, 12f, 12f, ink)
+                canvas.drawLine(12f, 12f, 15f, 14f, ink)
+            }
+            PlayerIcon.FILE, PlayerIcon.CLIPBOARD -> {
+                rect.set(4f, 4f, 20f, 22f)
+                canvas.drawRoundRect(rect, 2f, 2f, ink)
+                if (icon == PlayerIcon.CLIPBOARD) {
+                    rect.set(9f, 2f, 15f, 6f)
+                    canvas.drawRoundRect(rect, 1f, 1f, ink)
+                }
+                canvas.drawLine(8f, 11f, 16f, 11f, ink)
+                canvas.drawLine(8f, 16f, 13f, 16f, ink)
+            }
+            PlayerIcon.ADD -> {
+                canvas.drawLine(4f, 12f, 20f, 12f, ink)
+                canvas.drawLine(12f, 4f, 12f, 20f, ink)
+            }
+            PlayerIcon.CHECK -> {
+                canvas.drawCircle(12f, 12f, 9f, ink)
+                canvas.drawLine(8f, 12f, 11f, 15f, ink)
+                canvas.drawLine(11f, 15f, 16f, 9f, ink)
+            }
+            PlayerIcon.AUDIO -> {
+                for (i in -2..2) {
+                    val x = 12f + i * 4.5f
+                    val h = 9f - kotlin.math.abs(i) * 3f
+                    canvas.drawLine(x, 12f - h, x, 12f + h, ink)
+                }
+            }
+            PlayerIcon.HEADPHONES -> {
+                rect.set(3f, 3f, 21f, 21f)
+                canvas.drawArc(rect, 180f, 180f, false, ink)
+                for (x in listOf(3f, 16f)) {
+                    rect.set(x, 12f, x + 5f, 21f)
+                    canvas.drawRoundRect(rect, 2f, 2f, ink)
+                }
+            }
             PlayerIcon.PLAY -> triangle(canvas, 6.5f, 19.5f)
             PlayerIcon.PAUSE -> {
                 ink.strokeWidth = 4.2f

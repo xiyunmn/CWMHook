@@ -1,6 +1,7 @@
 package com.xiyunmn.cwmhook.feature.listening.reader
 
 import android.app.Activity
+import android.app.PendingIntent
 import android.content.Context
 import android.os.Looper
 import android.os.SystemClock
@@ -34,6 +35,7 @@ internal object ListeningReader {
     private var invoking: Any? = null
     private var gesture: Pair<String?, Int>? = null
     private var launchReady = false
+    private const val RETURN_TO_TEXT = "com.xiyunmn.cwmhook.listening.returnToText"
 
     fun install(
         module: XposedModule,
@@ -296,8 +298,28 @@ internal object ListeningReader {
             if (host.reader.isInstance(activity) && host.bookId(activity) == anchor.bookId &&
                 host.layout(activity, chapterId) === PageState.Locked
             ) return false
-            host.launch(activity, book, anchor.bookId, chapterId)
+            activity.startActivity(host.readerIntent(activity, book, anchor.bookId, chapterId) ?: return false)
+            true
         }.getOrDefault(false)
+    }
+
+    // 直接由系统打开宿主阅读器。与播放页复用已加载的书籍、章节和自动订阅保护。
+    fun notificationIntent(context: Context, anchor: ReaderAnchor, chapterId: String, token: String): PendingIntent? {
+        if (!launchReady || !enabled() || anchor.readerId != accountId()) return null
+        val book = books?.loaded(anchor, chapterId)?.book ?: return null
+        return runCatching {
+            val intent = pages?.readerIntent(context, book, anchor.bookId, chapterId) ?: return null
+            intent.putExtra(RETURN_TO_TEXT, token)
+            PendingIntent.getActivity(context, 0x43574d54, intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        }.getOrNull()
+    }
+
+    fun consumeReturn(activity: Activity, token: String): Boolean {
+        val intent = activity.intent ?: return false
+        if (intent.getStringExtra(RETURN_TO_TEXT) != token) return false
+        intent.removeExtra(RETURN_TO_TEXT)
+        return true
     }
 
     fun follow(

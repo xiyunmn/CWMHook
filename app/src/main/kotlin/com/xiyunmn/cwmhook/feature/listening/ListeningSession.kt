@@ -1,28 +1,37 @@
 package com.xiyunmn.cwmhook.feature.listening
 
 import android.content.Context
+import android.app.PendingIntent
+import android.graphics.Bitmap
+import android.view.ViewGroup
+import android.widget.ImageView
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import com.xiyunmn.cwmhook.core.XposedCompat
 import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
 import com.xiyunmn.cwmhook.core.runtime.ModuleLifetime
-import com.xiyunmn.cwmhook.feature.listening.playback.SpeechChannel
-import com.xiyunmn.cwmhook.feature.listening.playback.SpeechClient
+import com.xiyunmn.cwmhook.feature.listening.audio.SpeechWindow
+import com.xiyunmn.cwmhook.feature.listening.playback.ListeningPlayback
+import com.xiyunmn.cwmhook.feature.listening.playback.PlaybackCommand
 import com.xiyunmn.cwmhook.feature.listening.reader.ListeningReader
 import com.xiyunmn.cwmhook.feature.listening.reader.ReaderAnchor
 import com.xiyunmn.cwmhook.feature.listening.reader.ReaderChapter
 import com.xiyunmn.cwmhook.feature.listening.voice.ListeningVoice
 import com.xiyunmn.cwmhook.feature.listening.voice.ListeningVoices
+import com.xiyunmn.cwmhook.feature.listening.voice.ProviderHttp
 import com.xiyunmn.cwmhook.feature.listening.voice.VoiceStore
+import com.xiyunmn.cwmhook.feature.listening.voice.systemVoice
+import com.xiyunmn.cwmhook.host.bookshelf.ShelfCoverLoader
 import java.util.concurrent.Executors
+import java.util.UUID
 import java.util.concurrent.RejectedExecutionException
 
 /** 一本书对应一个会话。主线程串行处理媒体键、手动定位及播放回调，后台只取目录和分段。 */
 internal class ListeningSession(
     private val context: Context,
     val book: ReaderAnchor,
-    private val client: SpeechClient,
+    private val playback: ListeningPlayback,
     private val history: ListeningHistory,
     private val changed: () -> Unit,
     private val finished: (String?) -> Unit,
@@ -44,7 +53,32 @@ internal class ListeningSession(
     private var remainingChapters = 0
     private var selectedMinutes = 0
     private var naturalEnd = false
-    private val discardIdleAudio = Runnable { if (!playing && !loading) client.close() }
+    private var artwork: Bitmap? = null
+    val returnToken: String = UUID.randomUUID().toString()
+    private var original: PendingIntent? = null
+    private val artworkLoader = ShelfCoverLoader(context.classLoader)
+    private val artworkTarget = object : ImageView(context.applicationContext) {
+        override fun setImageBitmap(bitmap: Bitmap?) {
+            if (closed || bitmap == null || bitmap.isRecycled || artwork != null) return
+            // Glide 拥有原图，媒体会话需要一份可跨进程传递、不会随页面回收的静态图。
+            artwork = runCatching {
+                val longest = maxOf(bitmap.width, bitmap.height)
+                val media = if (longest <= 288) bitmap else Bitmap.createScaledBitmap(
+                    bitmap, (bitmap.width * 288 / longest).coerceAtLeast(1),
+                    (bitmap.height * 288 / longest).coerceAtLeast(1), true,
+                )
+                media.copy(Bitmap.Config.ARGB_8888, false)
+            }.getOrNull()
+            playback.setArtwork(artwork)
+        }
+    }.apply {
+        layoutParams = ViewGroup.LayoutParams(216, 288)
+        scaleType = ImageView.ScaleType.FIT_CENTER
+    }
+    private val discardIdleAudio = Runnable {
+        // 暂停的付费片段只在切换或结束会话时丢弃。
+        if (!playing && !loading && !playback.holdingPlatform) playback.close()
+    }
     var chapters: List<ReaderChapter> = listOf(ReaderChapter(book.chapterId, book.chapterTitle))
         private set
     var chapter: ReaderChapter = chapters.first()
@@ -74,11 +108,9 @@ internal class ListeningSession(
         return content.parts.getOrNull(position)?.let(content::text).orEmpty()
     }
     val chapterIndex: Int get() = chapters.indexOfFirst { it.id == chapter.id }
-    val progress: Float get() = when {
-        count == 0 -> 0f
-        naturalEnd -> 1f
-        else -> index.toFloat() / count
-    }
+    val durationMs get() = track?.timeline?.duration ?: 0L
+    val positionMs get() = if (naturalEnd) durationMs else track?.timeline?.position(SystemClock.elapsedRealtime()) ?: 0L
+    val progress: Float get() = positionMs.toFloat() / durationMs.coerceAtLeast(1L)
     val timerLabel: String get() = when {
         remainingChapters == 1 -> "章末停"
         remainingChapters > 1 -> "剩 $remainingChapters 章"
@@ -95,6 +127,7 @@ internal class ListeningSession(
     fun start(position: ListeningPosition) {
         if (closed) return
         main.postDelayed(checkAccount, 1500L)
+        artworkLoader.bindMediaCover(artworkTarget, book.coverUrl)
         readCatalog(position)
         load(ReaderChapter(position.chapter, position.title), position.offset)
     }
@@ -156,6 +189,9 @@ internal class ListeningSession(
         error = null
         naturalEnd = false
         chapter = target
+        original?.cancel()
+        original = null
+        playback.setOriginal(null)
         track = null
         started = false
         index = 0
@@ -165,7 +201,7 @@ internal class ListeningSession(
         loading = true
         if (playing) {
             if (!prepareChapter()) return
-        } else client.silence()
+        } else playback.silence()
         changed()
         val cancel = ListeningReader.load(context, book, target.id) callback@ { response ->
             if (request != generation || !sameAccount()) return@callback
@@ -179,6 +215,8 @@ internal class ListeningSession(
                 val loaded = result.getOrNull()
                 if (loaded == null || loaded.parts.isEmpty()) return@background fail("本章没有可朗读的文字")
                 chapter = ReaderChapter(target.id, content.title.ifBlank { target.title })
+                original = ListeningReader.notificationIntent(context, book, target.id, returnToken)
+                playback.setOriginal(original)
                 track = loaded
                 loading = false
                 select(loaded.indexAt(desiredOffset), desiredOffset)
@@ -189,16 +227,17 @@ internal class ListeningSession(
 
     private fun prepareChapter(): Boolean {
         main.removeCallbacks(discardIdleAudio)
-        if (!client.start()) {
-            fail(client.startError)
+        if (!playback.start()) {
+            fail(playback.startError)
             return false
         }
-        client.preparing(book.bookTitle, chapter.title)
+        playback.setArtwork(artwork)
+        playback.preparing(book.bookTitle, chapter.title)
         return !closed
     }
 
-    /** 应用精确的可见行或上次断点偏移。上下段与进度条选择的是完整片段。 */
-    private fun select(at: Int, offset: Int = 0) {
+    /** 阅读位置、断点和时间轴定位共用正文坐标。 */
+    private fun select(at: Int, offset: Int = 0, continuing: Boolean = false) {
         val selected = track?.parts?.getOrNull(at) ?: return
         index = at
         waitingForNext = false
@@ -208,8 +247,11 @@ internal class ListeningSession(
         start = offset.takeIf { it in selected.start until selected.end } ?: selected.start
         end = selected.end
         remember()
-        if (playing) speak() else {
-            client.silence()
+        if (playing) speak(continuing) else {
+            playback.silence()
+            val timeline = checkNotNull(track).timeline
+            timeline.locate(index, start)
+            playback.position(book.bookTitle, chapter.title, captionAt(index), timeline)
             changed()
         }
     }
@@ -218,22 +260,38 @@ internal class ListeningSession(
         if (part != null) history.save(book, ListeningPosition(chapter.id, chapter.title, start))
     }
 
-    private fun speak() {
+    private fun speak(continuing: Boolean = false) {
         if (!sameAccount()) return
         val current = part ?: return
         main.removeCallbacks(discardIdleAudio)
         pauseClock()
-        val selected = voice
-        if (selected.onlineJson != null && !store.allowed(selected)) return fail("请先在语音来源中确认在线服务")
-        if (!client.start()) return fail(client.startError)
+        val selected = if (voice.sampleUrl == null) voice else voice.copy(sampleUrl = null)
+        if (selected.remote && !store.allowed(selected)) return fail("请在音色库重新确认朗读服务")
+        if (!playback.start()) return fail(playback.startError)
+        playback.setOriginal(original)
+        playback.setArtwork(artwork)
         val text = captionAt(index)
         var from = (start - current.start).coerceIn(0, text.lastIndex)
         if (from > 0 && text[from].isLowSurrogate()) from--
         val base = current.start + from
+        val content = checkNotNull(track)
+        val timeline = content.timeline
+        // 只取这次载入并通过宿主授权的正文。跳转到相邻段也按重新定位处理。
+        val window = if (selected.profileId != null) {
+            val following = (index + 1..minOf(index + SpeechWindow.AHEAD, content.parts.lastIndex))
+                .map { content.text(content.parts[it]) }
+            val readerId = book.readerId
+            val grants = store
+            SpeechWindow(index, following, continuing) {
+                !XposedCompat.isRetiring() && ListeningReader.accountId() == readerId && grants.allowed(selected)
+            }
+        } else null
+        timeline.locate(index, base)
         val request = ++generation
         started = false
         changed()
-        client.speak(book.bookTitle, chapter.title, text.substring(from), selected, speed,
+        playback.speak(text.substring(from), selected, speed, book.bookTitle, chapter.title, timeline,
+            window = window,
             onRange = { first, last ->
                 if (generation == request && playing && first >= 0 && last > first && base + last <= current.end) {
                     started = true
@@ -249,13 +307,24 @@ internal class ListeningSession(
                 if (request == generation && sameAccount()) {
                     pauseClock()
                     when {
-                        reason != null -> fail(reason)
-                        index + 1 < count -> select(index + 1)
+                        reason != null -> handleSpeechError(selected, reason)
+                        index + 1 < count -> select(index + 1, continuing = true)
                         else -> nextChapter(natural = true)
                     }
                 }
             },
         )
+    }
+
+    private fun handleSpeechError(selected: ListeningVoice, reason: String) {
+        val disconnected = reason == ProviderHttp.TIMEOUT || reason == ProviderHttp.UNREACHABLE
+        if (disconnected && playing && !started && selected.profileId != null && store.matches(selected) &&
+            store.profile(selected.profileId)?.systemFallback == true
+        ) {
+            // 本次会话临时切换，保留本书原来的音色设置。试听和认证失败始终显示真实错误。
+            android.widget.Toast.makeText(context, "语音服务连接失败，已改用系统语音", android.widget.Toast.LENGTH_SHORT).show()
+            changeVoice(systemVoice)
+        } else fail(reason)
     }
 
     private fun nextChapter(natural: Boolean) {
@@ -304,8 +373,16 @@ internal class ListeningSession(
         }
     }
 
-    fun seek(at: Int) {
-        if (at in 0 until count) select(at)
+    fun previewTime(timeMs: Long): String {
+        val current = track ?: return ""
+        return captionAt(current.indexAt(current.timeline.offsetAt(timeMs)))
+    }
+
+    fun seekTime(timeMs: Long) {
+        val current = track ?: return
+        if (closed || !sameAccount()) return
+        val offset = current.timeline.offsetAt(timeMs)
+        select(current.indexAt(offset), offset)
     }
 
     fun browse() {
@@ -319,7 +396,7 @@ internal class ListeningSession(
 
     fun pause(interruption: Boolean = false) {
         playing = false
-        if (error != null) client.silence(error) else client.hold(interruption)
+        if (error != null) playback.silence(error) else playback.hold(interruption)
         pauseClock()
         main.removeCallbacks(discardIdleAudio)
         main.postDelayed(discardIdleAudio, 10 * 60_000L)
@@ -347,21 +424,32 @@ internal class ListeningSession(
                 changed()
             }
             naturalEnd -> select(0)
-            client.resumeHeld() -> changed()
-            else -> speak()
+            else -> when (playback.resumeHeld()) {
+                ListeningPlayback.Resume.NONE -> speak()
+                ListeningPlayback.Resume.ACCEPTED -> {
+                    if (started) resumeClock()
+                    changed()
+                }
+                ListeningPlayback.Resume.NO_FOCUS -> {
+                    playing = false
+                    error = "暂时无法使用音频，请稍后继续"
+                    main.postDelayed(discardIdleAudio, 10 * 60_000L)
+                    changed()
+                }
+            }
         }
     }
 
-    fun command(what: Int) {
+    fun command(what: PlaybackCommand) {
         when (what) {
-            SpeechChannel.PAUSE -> pause()
-            SpeechChannel.INTERRUPTED -> pause(interruption = true)
-            SpeechChannel.PLAY -> resume()
-            SpeechChannel.RESUMED -> if (playing) resumeClock()
-            SpeechChannel.REPLAY -> if (playing) speak()
-            SpeechChannel.STOP -> finished(null)
-            SpeechChannel.NEXT -> stepParagraph(1)
-            SpeechChannel.PREVIOUS -> stepParagraph(-1)
+            PlaybackCommand.PAUSE -> pause()
+            PlaybackCommand.INTERRUPTED -> pause(interruption = true)
+            PlaybackCommand.PLAY -> resume()
+            PlaybackCommand.STOP -> finished(null)
+            PlaybackCommand.NEXT -> stepParagraph(1)
+            PlaybackCommand.PREVIOUS -> stepParagraph(-1)
+            PlaybackCommand.PREVIOUS_CHAPTER -> stepChapter(-1)
+            PlaybackCommand.NEXT_CHAPTER -> stepChapter(1)
         }
     }
 
@@ -369,7 +457,10 @@ internal class ListeningSession(
         if (speed == rate || !rate.isFinite() || rate !in .5f..3f) return
         speed = rate
         history.speed = rate
-        restartOutput()
+        if (voice.profileId != null) {
+            playback.changeSpeed(rate, track?.timeline)
+            changed()
+        } else restartOutput()
     }
 
     fun changeVoice(selected: ListeningVoice) {
@@ -380,7 +471,7 @@ internal class ListeningSession(
 
     private fun restartOutput() {
         if (playing && track != null) speak() else {
-            client.silence()
+            playback.silence()
             changed()
         }
     }
@@ -389,16 +480,7 @@ internal class ListeningSession(
         loading = false
         error = reason
         pause()
-        ModuleFileLogger.w("CWMHook.Listening", "Playback suspended: $reason")
-    }
-
-    fun connectionLost(reason: String) {
-        if (closed) return
-        generation++
-        cancelLoad?.invoke()
-        cancelLoad = null
-        waitingForNext = false
-        fail(reason)
+        ModuleFileLogger.w("CWMHook.Listening", "Playback suspended")
     }
 
     private fun timeLeft(): Long = (remainingMs - if (timerStarted != 0L) {
@@ -444,8 +526,12 @@ internal class ListeningSession(
         main.removeCallbacks(timeout)
         main.removeCallbacks(discardIdleAudio)
         worker.shutdown()
+        original?.cancel()
+        original = null
+        artworkLoader.clear(artworkTarget)
+        artwork = null
         ListeningReader.clearFollow()
-        client.silence()
+        playback.silence()
         track = null
     }
 }

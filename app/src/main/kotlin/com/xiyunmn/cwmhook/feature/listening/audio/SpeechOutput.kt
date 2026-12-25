@@ -1,8 +1,6 @@
 package com.xiyunmn.cwmhook.feature.listening.audio
 
 import android.content.Context
-import android.content.Intent
-import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.os.Bundle
 import android.os.Handler
@@ -11,9 +9,12 @@ import android.os.Looper
 import android.os.SystemClock
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
-import com.xiyunmn.cwmhook.BuildConfig
+import com.xiyunmn.cwmhook.feature.listening.voice.DeviceEngine
 import com.xiyunmn.cwmhook.feature.listening.voice.ListeningVoice
 import com.xiyunmn.cwmhook.feature.listening.voice.OnlineSpeechRequest
+import com.xiyunmn.cwmhook.feature.listening.voice.ProviderApi
+import com.xiyunmn.cwmhook.feature.listening.voice.ProviderHttp
+import com.xiyunmn.cwmhook.feature.listening.voice.VoiceProblem
 import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
@@ -25,12 +26,15 @@ internal class SpeechOutput(context: Context) {
     private val thread = HandlerThread("CWMHook-Speech").apply { start() }
     private val audio = Handler(thread.looper)
     private val downloads = Executors.newSingleThreadExecutor { Thread(it, "CWMHook-SpeechDownload") }
+    private val throttle = PlatformSpeechQueue.Throttle()
+    private var queue: PlatformSpeechQueue? = null
     private val attributes = AudioAttributes.Builder()
         .setUsage(AudioAttributes.USAGE_MEDIA)
         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
         .build()
 
     @Volatile private var current: Segment? = null
+    val platform get() = current?.platform == true
     private var released = false
     private var engine: Engine? = null
     private var nextId = 0L
@@ -39,26 +43,49 @@ internal class SpeechOutput(context: Context) {
         text: String,
         voice: ListeningVoice,
         speed: Float,
+        window: SpeechWindow? = null,
+        onStart: (Long, Float) -> Unit,
         onRange: (Int, Int) -> Unit,
         onDone: () -> Unit,
         onError: (String) -> Unit,
     ) {
-        stop()
-        if (released) return onError("朗读服务已关闭")
+        if (window?.continuing != true || current != null || queue?.voice != voice) stop()
+        if (released) return onError("朗读已结束")
         if (text.isBlank()) return onError("当前片段没有可朗读的内容")
         if (!speed.isFinite()) return onError("朗读语速无效")
-        val segment = Segment(text, voice, speed.coerceIn(0.5f, 3f), onRange, onDone, onError)
+        if (window != null && queue == null) {
+            queue = PlatformSpeechQueue(app, audio, voice, window.allowed, throttle, ::temporaryFile)
+        }
+        val segment = Segment(text, voice, speed.coerceIn(0.5f, 3f), onStart, onRange, onDone, onError, queue)
         current = segment
-        segment.start()
+        segment.start(window)
     }
 
-    /** 仅已开始播放的文件音频可保留。返回 true 表示已受理，平台执行失败仍走本段 onError。 */
-    fun pause(): Boolean = current?.setPaused(true) == true
+    /** 平台语音从请求提交起即可暂停，其他来源仍只保留已开始播放的文件。 */
+    fun pause(): Boolean {
+        if (current?.setPaused(true) != true) return false
+        queue?.hold(true)
+        return true
+    }
+
+    fun changeSpeed(rate: Float) {
+        current?.changeSpeed(rate)
+    }
 
     /** 复用原音频和回调，恢复后重新报告当前文字范围。 */
-    fun resume(): Boolean = current?.setPaused(false) == true
+    fun resume(): Boolean {
+        if (current?.setPaused(false) != true) return false
+        queue?.hold(false)
+        return true
+    }
 
     fun stop() {
+        queue?.close()
+        queue = null
+        detachSegment()
+    }
+
+    private fun detachSegment() {
         val old = current ?: return
         current = null
         main.removeCallbacksAndMessages(null)
@@ -76,7 +103,8 @@ internal class SpeechOutput(context: Context) {
         }
     }
 
-    private class Engine(val tts: TextToSpeech, val packageName: String?, val voiceName: String?) {
+    private class Engine(val connection: DeviceEngine.Connection, val packageName: String?, val voiceName: String?) {
+        val tts get() = connection.tts
         var ready = false
         var directOnly = false
     }
@@ -84,34 +112,51 @@ internal class SpeechOutput(context: Context) {
     private fun closeEngine() {
         val old = engine ?: return
         engine = null
-        runCatching { old.tts.shutdown() }
+        old.connection.close()
     }
+
+    private fun temporaryFile(): File? = runCatching {
+        val directory = File(app.cacheDir, "cwmhook/speech")
+        directory.mkdirs()
+        clearPreviousRun(directory)
+        File.createTempFile("segment-", ".tmp", directory)
+    }.getOrNull()
 
     private inner class Segment(
         private val text: String,
         private val voice: ListeningVoice,
         private val speed: Float,
+        private val onStart: (Long, Float) -> Unit,
         private val onRange: (Int, Int) -> Unit,
         private val onDone: () -> Unit,
         private val onError: (String) -> Unit,
+        private val buffered: PlatformSpeechQueue?,
     ) {
         private var deadline: Runnable? = null
+        @Volatile private var timedOut = false
         @Volatile private var finished = false
         @Volatile private var control: Any? = null
         // 以下播放状态只在主线程读写。暂停期间保留最后一个有效范围和剩余播放超时。
         private var paused = false
         private var completedWhilePaused = false
+        private var heldError: String? = null
+        val platform = voice.profileId != null
+        private var localRate = if (voice.sampleUrl == null) speed else 1f
+        private var preparedDuration: Long? = null
         private var remainingMs = 0L
         private var playingSince = 0L
         private var rangeStart = 0
         private var rangeEnd = text.length
 
         private var file: File? = null
-        private var request: OnlineSpeechRequest? = null
+        private var cancelRequest: (() -> Unit)? = null
         private var downloadTask: Future<*>? = null
         private var player: SpeechPlayback? = null
         private var utterance: String? = null
         private var direct = false
+        private var directSynthesis = false
+        private var directStarted = false
+        @Volatile private var awaitingAudio: String? = null
         private var started = false
         private val markers = SpeechMarkers(text.length)
         private val fileTimeout = Runnable {
@@ -119,50 +164,84 @@ internal class SpeechOutput(context: Context) {
         }
         private val active get() = current === this && !finished
 
-        fun start() {
-            val config = voice.onlineJson
-            if (config != null) {
+        fun start(window: SpeechWindow?) {
+            if (buffered != null && window != null) {
+                // 队列对每次请求单独计时，等待限流解除期间不占用播放超时。
+                audio.post {
+                    if (active) buffered.take(window, text, onReady = { output ->
+                        if (active) {
+                            file = output
+                            play(output)
+                        } else output.delete()
+                    }, onError = { finish(it) })
+                }
+            } else if (voice.remote) {
                 watch(60_000L, "在线语音下载超时")
-                audio.post { if (active) download(config) }
+                audio.post { if (active) download() }
             } else {
                 watch(15_000L, "语音引擎初始化超时")
                 audio.post { if (active) initialize() }
             }
         }
 
+        fun changeSpeed(rate: Float) {
+            if (!platform || finished || rate == localRate) return
+            localRate = rate
+            if (!paused && preparedDuration != null) postControl(false)
+        }
+
         fun setPaused(value: Boolean): Boolean {
-            if (remainingMs == 0L) return false
+            if (!platform && remainingMs == 0L) return false
             if (paused == value) return paused
             if (finished) {
-                if (value) return false
+                if (value && !platform) return false
                 // 段末与暂停交错时，终结可能正在投递，也可能已暂存。续播只交付一次段末。
-                paused = false
-                if (!completedWhilePaused) return true
-                return main.post { if (current === this) complete(null) }
+                paused = value
+                if (value || !completedWhilePaused) return true
+                return main.post { if (current === this && !paused) complete(heldError) }
             }
+            if (platform && preparedDuration == null) {
+                // 下载和 prepareAsync 继续受原超时保护，尚无可操作的播放器。
+                paused = value
+                return true
+            }
+            return postControl(value)
+        }
+
+        private fun postControl(value: Boolean): Boolean {
             val previous = control
             val command = Any()
+            val rate = localRate
             control = command
-            if (!audio.post { applyControl(command, value) }) {
+            if (!audio.post { applyControl(command, value, rate) }) {
                 control = previous
                 return false
             }
             paused = value
-            if (value && playingSince != 0L) {
+            if (!platform && value && playingSince != 0L) {
                 val elapsed = SystemClock.uptimeMillis() - playingSince
                 remainingMs = (remainingMs - elapsed).coerceAtLeast(1L)
                 playingSince = 0L
             }
-            watch(5_000L, if (value) "暂停朗读超时" else "恢复朗读超时")
+            watch(5_000L, if (value) "暂停朗读超时" else "播放控制超时")
             return true
         }
 
-        private fun applyControl(command: Any, value: Boolean) {
+        private fun applyControl(command: Any, value: Boolean, rate: Float) {
             if (!active || control !== command) return
-            try {
-                checkNotNull(player).setPaused(value)
+            if (!value && buffered != null && !buffered.allowed()) return finish(PlatformSpeechQueue.DENIED)
+            val position = try {
+                val playback = checkNotNull(player)
+                if (platform && !value) {
+                    playback.playAt(rate)
+                    started = true
+                    playback.positionMs()
+                } else {
+                    playback.setPaused(value)
+                    0L
+                }
             } catch (_: Exception) {
-                return finish(if (value) "无法暂停朗读" else "无法恢复朗读")
+                return finish(if (value) "无法暂停朗读" else "无法播放，请检查语速或音频")
             }
             main.post {
                 if (current !== this || control !== command || finished) return@post
@@ -170,11 +249,19 @@ internal class SpeechOutput(context: Context) {
                 if (value) {
                     clearWatch()
                 } else {
-                    playingSince = SystemClock.uptimeMillis()
+                    val duration = preparedDuration
+                    if (duration != null) {
+                        val initial = remainingMs == 0L
+                        remainingMs = if (duration > 0) {
+                            ((duration - position).coerceAtLeast(0L) / rate.toDouble()).toLong() + 15_000L
+                        } else playbackBudget(rate)
+                        if (initial) onStart(duration.coerceAtLeast(0L), rate)
+                    } else playingSince = SystemClock.uptimeMillis()
                     watch(remainingMs, "朗读音频播放超时")
                     onRange(rangeStart, rangeEnd)
                 }
             }
+            if (!value) buffered?.started()
         }
 
         private fun clearWatch() {
@@ -187,8 +274,11 @@ internal class SpeechOutput(context: Context) {
             clearWatch()
             val timeout = Runnable {
                 if (current === this) {
-                    stop()
-                    onError(message)
+                    timedOut = true
+                    if (platform && paused) {
+                        finished = true
+                        holdResult(message)
+                    } else complete(message)
                 }
             }
             deadline = timeout
@@ -208,36 +298,44 @@ internal class SpeechOutput(context: Context) {
         private fun finish(error: String? = null) {
             if (!active) return
             finished = true
-            if (error != null && voice.onlineJson == null) engine?.ready = false
+            if (error != null && !voice.remote) engine?.ready = false
             main.post {
                 if (current !== this) return@post
-                if (paused && error == null) {
-                    clearWatch()
-                    completedWhilePaused = true
-                    audio.post { player?.release() }
+                if (paused && (platform || error == null)) {
+                    holdResult(error)
                 } else {
                     complete(error)
                 }
             }
         }
 
+        private fun holdResult(error: String?) {
+            clearWatch()
+            heldError = error
+            completedWhilePaused = true
+            audio.post { dispose() }
+        }
+
         private fun complete(error: String?) {
-            stop()
+            // 当前播放器到此结束。只有正文自然播完时下一段才能接管已合成的文件。
+            if (error == null && buffered != null) detachSegment() else stop()
             if (error == null) onDone() else onError(error)
         }
 
-        private fun download(config: String) {
+        private fun download() {
             val destination = createFile() ?: return finish("无法创建朗读缓存")
-            val source = OnlineSpeechRequest()
-            request = source
+            val http = if (voice.profileId != null) ProviderHttp() else null
+            val source = if (http == null) OnlineSpeechRequest() else null
+            cancelRequest = { http?.cancel(); source?.cancel() }
             downloadTask = downloads.submit {
                 if (current !== this) return@submit
                 try {
-                    val playbackSpeed = source.download(config, text, speed, destination)
+                    val playbackSpeed = if (http != null) ProviderApi.download(app, voice, text, 1f, destination, http)
+                    else checkNotNull(source).download(checkNotNull(voice.onlineJson), text, speed, destination)
                     if (current === this) audio.post { if (active) play(destination, playbackSpeed) }
                 } catch (failure: Exception) {
                     // 此接口约定只抛已脱敏的用户提示，不转发底层异常或请求参数。
-                    val message = failure.message ?: "在线语音下载失败"
+                    val message = (failure as? VoiceProblem)?.message ?: "在线语音下载失败，请检查服务配置"
                     if (current === this) audio.post { finish(message) }
                 } finally {
                     if (current !== this) destination.delete()
@@ -256,20 +354,15 @@ internal class SpeechOutput(context: Context) {
             }
             closeEngine()
             try {
-                // 指定引擎缺失时 Android 会尝试系统默认引擎，先按系统的服务条件确认包名。
-                if (pkg != null) {
-                    val intent = Intent(TextToSpeech.Engine.INTENT_ACTION_TTS_SERVICE).setPackage(pkg)
-                    val services = app.packageManager.queryIntentServices(intent, PackageManager.MATCH_DEFAULT_ONLY)
-                    if (services.singleOrNull()?.serviceInfo?.packageName != pkg) {
-                        return finish("找不到所选语音引擎，请检查安装状态")
-                    }
+                if (pkg != null && DeviceEngine.services(app, pkg).isEmpty()) {
+                    return finish("找不到所选语音应用，请检查安装状态和应用可见性")
                 }
                 if (!active) return
-                val tts = TextToSpeech(app, { status ->
+                val connection = DeviceEngine.Connection(app, pkg) { status ->
                     // 无可用引擎时，构造函数返回前就可能收到回调。
                     if (current === this) audio.post { if (active) initialized(status) }
-                }, pkg)
-                engine = Engine(tts, pkg, name)
+                }
+                engine = Engine(connection, pkg, name)
             } catch (_: Exception) {
                 finish("无法连接语音引擎")
             }
@@ -281,10 +374,15 @@ internal class SpeechOutput(context: Context) {
             try {
                 val tts = selected.tts
                 val name = selected.voiceName
+                // 应用默认音色由引擎决定，部分第三方引擎支持合成但没有语言或音色目录。
                 if (name != null) {
-                    val choice = tts.voices?.singleOrNull { it.name == name }
-                        ?: return finish("所选音色不可用，请重新选择")
-                    if (tts.setVoice(choice) != TextToSpeech.SUCCESS) return finish("语音引擎无法加载所选音色")
+                    DeviceEngine.problem(tts, selected.packageName)?.let { return finish(it) }
+                    val choice = DeviceEngine.voices(tts).firstOrNull { it.name == name }
+                        ?: return finish("所选音色不可用，请刷新音色库或选择应用默认音色")
+                    if (!active) return
+                    if (tts.setVoice(choice) != TextToSpeech.SUCCESS) {
+                        return finish("无法加载所选音色，请尝试应用默认音色")
+                    }
                 }
                 if (tts.setAudioAttributes(attributes) != TextToSpeech.SUCCESS) return finish("无法设置朗读音频属性")
                 selected.ready = true
@@ -297,6 +395,7 @@ internal class SpeechOutput(context: Context) {
         private fun submit(selected: Engine) {
             if (!active) return
             val tts = selected.tts
+            DeviceEngine.problem(tts, selected.packageName)?.let { return finish(it) }
             try {
                 if (tts.setSpeechRate(speed) != TextToSpeech.SUCCESS ||
                     tts.setOnUtteranceProgressListener(progress) != TextToSpeech.SUCCESS
@@ -321,8 +420,11 @@ internal class SpeechOutput(context: Context) {
         // 仅在还没有播放时回退一次。分配新 ID，防止文件合成迟到的回调结束直接朗读。
         private fun speakDirectly() {
             if (!active || direct || started) return
-            val tts = engine?.tts ?: return finish("语音引擎已断开")
+            val selected = engine ?: return finish("语音引擎已断开")
+            val tts = selected.tts
             stopUtterance()
+            if (!selected.ready) return finish("语音引擎未能停止上次合成，请重新连接")
+            DeviceEngine.problem(tts, selected.packageName)?.let { return finish(it) }
             player?.release()
             player = null
             file?.delete()
@@ -331,6 +433,7 @@ internal class SpeechOutput(context: Context) {
             direct = true
             val id = (++nextId).toString()
             utterance = id
+            awaitingAudio = id
             main.post { if (current === this) watch(30_000L, "语音引擎启动朗读超时") }
             val result = runCatching { tts.speak(text, TextToSpeech.QUEUE_FLUSH, Bundle(), id) }
             if (result.getOrNull() != TextToSpeech.SUCCESS) finish("语音引擎未接受朗读请求")
@@ -343,22 +446,34 @@ internal class SpeechOutput(context: Context) {
             }
 
             override fun onBeginSynthesis(id: String?, rate: Int, format: Int, channels: Int) = dispatch(id) {
-                markers.sampleRate = rate
+                if (direct) directSynthesis = true else markers.sampleRate = rate
             }
 
             override fun onStart(id: String?) = dispatch(id) {
-                if (direct && !started) playing(playbackBudget())
+                if (!direct || started) return@dispatch
+                directStarted = true
+                // 系统播放队列可能在引擎给出首块 PCM 之前就报告开始。此时仍受启动超时保护。
+                if (!directSynthesis || awaitingAudio == null) playing(playbackBudget())
+            }
+
+            override fun onAudioAvailable(id: String?, audio: ByteArray?) {
+                if (id == null || id != awaitingAudio || audio == null || audio.isEmpty()) return
+                dispatch(id) {
+                    awaitingAudio = null
+                    if (directStarted && !started) playing(playbackBudget())
+                }
             }
 
             override fun onRangeStart(id: String?, start: Int, end: Int, frame: Int) = dispatch(id) {
-                if (direct) report(start, end) else markers.add(start, end, frame)
+                if (!direct) markers.add(start, end, frame)
+                else if (started) report(start, end)
             }
 
             override fun onDone(id: String?) = dispatch(id) {
                 utterance = null
                 audio.removeCallbacks(fileTimeout)
                 if (direct) {
-                    if (!started) return@dispatch finish("语音引擎未开始播放")
+                    if (!started) return@dispatch finish("语音引擎未输出音频，请检查应用中的音色设置")
                     engine?.directOnly = true
                     finish()
                 } else {
@@ -395,22 +510,32 @@ internal class SpeechOutput(context: Context) {
                     } else {
                         playbackBudget()
                     }
-                    playing(budget)
+                    // 系统合成和部分在线源已在音频里应用语速，纯本地倍速则由播放器实现。
+                    playing(budget, (duration * speed.toDouble() / playbackSpeed).toLong())
                 },
                 onRange = ::report,
                 onDone = { if (started) finish() else finish("朗读音频未开始播放") },
                 onFailure = {
-                    if (!started && voice.onlineJson == null) speakDirectly()
+                    if (!started && !voice.remote) speakDirectly()
                     else finish("朗读音频无法播放，请检查语音来源")
                 },
             )
             player = playback
-            playback.prepare(output, playbackSpeed)
+            if (platform) {
+                playback.prepare(output, playbackSpeed) { duration ->
+                    main.post {
+                        if (!active) return@post
+                        preparedDuration = duration
+                        clearWatch()
+                        if (!paused) postControl(false)
+                    }
+                }
+            } else playback.prepare(output, playbackSpeed, engineFile = !voice.remote)
         }
 
-        private fun playbackBudget() = 20_000L + (text.length * 1000L / speed).toLong()
+        private fun playbackBudget(rate: Float = speed) = 20_000L + (text.length * 1000L / rate).toLong()
 
-        private fun playing(timeout: Long) {
+        private fun playing(timeout: Long, durationAtNormalSpeed: Long = 0L) {
             started = true
             val fileAudio = !direct
             main.post {
@@ -420,21 +545,16 @@ internal class SpeechOutput(context: Context) {
                     playingSince = SystemClock.uptimeMillis()
                 }
                 watch(timeout, "朗读音频播放超时")
+                onStart(durationAtNormalSpeed, speed)
             }
             report(0, text.length)
         }
 
-        private fun createFile(): File? = runCatching {
-            // 宿主缓存与模块原有的合成目录隔离，只清理由本播放器创建的片段。
-            val path = if (app.packageName == BuildConfig.APPLICATION_ID) "speech" else "cwmhook/speech"
-            val directory = File(app.cacheDir, path)
-            directory.mkdirs()
-            clearPreviousRun(directory)
-            File.createTempFile("segment-", ".tmp", directory).also { file = it }
-        }.getOrNull()
+        private fun createFile(): File? = temporaryFile()?.also { file = it }
 
         private fun stopUtterance() {
             audio.removeCallbacks(fileTimeout)
+            awaitingAudio = null
             if (utterance == null) return
             utterance = null
             val selected = engine ?: return
@@ -445,10 +565,11 @@ internal class SpeechOutput(context: Context) {
             player?.release()
             player = null
             downloadTask?.cancel(true)
-            runCatching { request?.cancel() }
+            runCatching { cancelRequest?.invoke() }
+            cancelRequest = null
             stopUtterance()
             runCatching { engine?.tts?.setOnUtteranceProgressListener(null) }
-            if (engine?.ready == false) closeEngine()
+            if (engine?.ready == false || timedOut && !voice.remote) closeEngine()
             file?.delete()
         }
     }

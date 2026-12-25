@@ -21,6 +21,8 @@ internal class OnlineSource private constructor(
     val domain: String,
     val json: String,
 ) {
+    val isLocal: Boolean get() = domain.startsWith("http://")
+
     fun voice(id: String) = ListeningVoice(id, name, onlineJson = json)
 
     fun exported(): JSONObject = Rule(parseVoiceJson(json) as JSONObject).exported()
@@ -32,7 +34,7 @@ internal class OnlineSource private constructor(
         fun parse(obj: JSONObject): OnlineSource {
             val rule = Rule(obj)
             rule.render("文", 1f)
-            return OnlineSource(rule.name, rule.endpoint.rawAuthority, obj.toString())
+            return OnlineSource(rule.name, rule.origin, obj.toString())
         }
 
         fun render(json: String, text: String, speed: Float): SpeechPayload {
@@ -46,14 +48,15 @@ internal class OnlineSource private constructor(
 internal class VoiceCandidate(val source: OnlineSource?, val error: String?, val original: JSONObject?)
 
 internal fun importVoices(input: String): List<VoiceCandidate> {
-    if (input.toByteArray().size > OnlineSource.MAX_BYTES) invalid("文件不能超过 512 KB")
-    val json = parseVoiceJson(input)
-    val items = if (json is JSONArray) json else JSONArray().put(json)
-    if (items.length() !in 1..OnlineSource.MAX_COUNT) invalid("一次可导入 1～100 个朗读源")
-    return List(items.length()) { index ->
-        val obj = items.optJSONObject(index)
+    if (input.length > OnlineSource.MAX_BYTES || input.toByteArray().size > OnlineSource.MAX_BYTES) {
+        invalid("文件不能超过 512 KB")
+    }
+    val items = voiceItems(input)
+    if (items.size !in 1..OnlineSource.MAX_COUNT) invalid("一次可导入 1～100 个朗读源")
+    return items.map { raw ->
+        var obj: JSONObject? = null
         try {
-            if (obj == null) invalid("此项不是 JSON 对象")
+            obj = parseVoiceJson(raw) as? JSONObject ?: invalid("此项不是 JSON 对象")
             VoiceCandidate(OnlineSource.parse(obj), null, obj)
         } catch (error: Exception) {
             VoiceCandidate(null, (error as? VoiceProblem)?.message ?: "请求格式错误", obj)
@@ -61,9 +64,126 @@ internal fun importVoices(input: String): List<VoiceCandidate> {
     }
 }
 
+private val optionsSeparator = Regex(""",\s*(?=\{(?!\{))""")
+private val headerKeys = listOf("header", "headers")
+
+/** 请求选项既可按 Legado 格式附在地址末尾，也可放在顶层。 */
+private class SourceAddress(source: JSONObject) {
+    private val url = source.string("url").trim()
+    private val split = optionsSeparator.find(url)?.range?.first ?: url.length
+    val address = url.take(split).trim()
+    val suffix = url.substring(split)
+    val options = if (suffix.isEmpty()) source else {
+        parseOptions(suffix.drop(1)) as? JSONObject ?: invalid("地址后的请求选项应为对象")
+    }
+}
+
+/** 只改表单中实际改动的键，保留原始选项位置、字段类型和未知元数据。 */
+internal class SourceForm(private val original: JSONObject) {
+    private val request = SourceAddress(original)
+    private val options = request.options
+    val name = original.string("name")
+    val address = request.address
+    val response = original.string("contentType")
+    val body = when (val value = options.opt("body")) {
+        null, JSONObject.NULL -> ""
+        is String -> value
+        else -> SpeechTemplate.restoreNumbers(value.toString())
+    }
+    val method = options.string("method").uppercase().ifBlank { if (body.isEmpty()) "GET" else "POST" }
+
+    class Header(val inline: Boolean, val key: String, val text: String)
+
+    val headers = buildList {
+        fun fields(obj: JSONObject, inline: Boolean) {
+            for (key in headerKeys) {
+                if (!obj.isNull(key)) add(Header(inline, key, obj.get(key).toString()))
+            }
+        }
+        fields(original, false)
+        if (options !== original) fields(options, true)
+        if (isEmpty()) add(Header(false, "header", ""))
+    }
+
+    init {
+        if (method != "GET" && method != "POST") invalid("请在原始 JSON 中修正请求方式")
+        if (name.length > 64 || name.any(Char::isISOControl)) invalid("请在原始 JSON 中修正名称")
+    }
+
+    fun assemble(
+        name: String,
+        address: String,
+        method: String,
+        body: String,
+        headerValues: List<String>,
+        response: String,
+    ): JSONObject {
+        if (optionsSeparator.containsMatchIn(address)) invalid("地址附带请求选项，请使用原始 JSON")
+        val result = JSONObject(original.toString())
+        val target = if (options === original) result else JSONObject(options.toString())
+        if (name != this.name) result.put("name", name.trim())
+        if (response != this.response) result.put("contentType", response.trim())
+        if (method != this.method || body != this.body) target.put("method", method)
+        if (body != this.body) {
+            val old = options.opt("body")
+            when {
+                body.isBlank() -> target.remove("body")
+                old !is JSONObject && old !is JSONArray -> target.put("body", body)
+                body.trimStart().first() !in "[{" -> target.put("body", body)
+                target === result -> target.put("body", parseVoiceJson(body))
+                else -> target.put("body", parseOptions(body))
+            }
+        }
+        for ((index, header) in headers.withIndex()) {
+            val value = headerValues[index]
+            if (value == header.text) continue
+            val owner = if (header.inline) target else result
+            when {
+                value.isBlank() -> owner.remove(header.key)
+                owner.opt(header.key) is String -> owner.put(header.key, value)
+                else -> owner.put(header.key, parseVoiceJson(value) as? JSONObject ?: invalid("请求头需要 JSON 对象"))
+            }
+        }
+        val changedOptions = target !== result && target.toString() != options.toString()
+        if (address != this.address || changedOptions) {
+            val suffix = if (changedOptions) "," + SpeechTemplate.restoreNumbers(target.toString()) else request.suffix
+            result.put("url", address.trim() + suffix)
+        }
+        return result
+    }
+}
+
+private val loopbackAuthority = Regex("""(?:127\.0\.0\.1|\[::1\]):[0-9]{1,5}""")
+
+internal fun fixedEndpoint(address: String): URI {
+    if ('#' in address || '\\' in address || address.any(Char::isISOControl)) invalid("地址含非法字符或片段")
+    val base = address.substringBefore('?')
+    val scheme = base.substringBefore("://", "").lowercase()
+    val authority = base.substringAfter("://", "").substringBefore('/')
+    if (scheme != "https" && scheme != "http") invalid("请使用 HTTPS 或本机 HTTP 地址")
+    if ('@' in authority) invalid("地址中禁止嵌入账号或密码")
+    if (scheme == "http" && !loopbackAuthority.matches(authority)) {
+        invalid("HTTP 仅限 127.0.0.1 或 [::1]，须指定端口")
+    }
+    val endpoint = try {
+        URI(scheme + base.substring(scheme.length))
+    } catch (_: Exception) {
+        invalid("域名和路径必须固定，变量请放入参数值")
+    }
+    if (endpoint.host.isNullOrEmpty() || endpoint.rawAuthority != authority || endpoint.rawUserInfo != null) {
+        invalid("服务地址无效")
+    }
+    val defaultHttps = scheme == "https" && endpoint.port == -1
+    if (authority.endsWith(':') || (!defaultHttps && endpoint.port !in 1..65535)) {
+        invalid("端口须为 1～65535")
+    }
+    return endpoint
+}
+
 private class Rule(private val source: JSONObject) {
     val name = source.string("name").trim()
-    val endpoint: URI
+    private val endpoint: URI
+    val origin get() = endpoint.scheme + "://" + endpoint.rawAuthority
     private val query: String?
     private val headers = TreeMap<String, String>(String.CASE_INSENSITIVE_ORDER)
     private val body: Any?
@@ -77,38 +197,25 @@ private class Rule(private val source: JSONObject) {
         val raw = source.toString()
         if (raw.length > 32768) invalid("单个朗读源不能超过 32768 字符")
         if (name.length !in 1..64 || name.any { it.isISOControl() || it.category == CharCategory.FORMAT }) {
-            invalid("name 需要 1～64 个可见字符")
+            invalid("名称需要 1～64 个可见字符")
         }
         if (listOf("loginUrl", "loginUi", "loginCheckJs", "login", "cookieJar", "enabledCookieJar").any(source::active)) {
-            invalid("需要登录或 Cookie 会话")
+            invalid("不支持登录或 Cookie 会话")
         }
-        if (listOf("jsLib", "webView", "js", "proxy").any(source::active) || script.containsMatchIn(raw)) {
+        if (listOf("jsLib", "webView", "js").any(source::active) || script.containsMatchIn(raw)) {
             invalid("不支持脚本、登录函数或动态请求")
         }
         if (SpeechTemplate.REDACTED in raw) invalid("含脱敏占位符，请编辑后补齐")
-        if (response.isNotEmpty() && !mime.matches(response)) invalid("contentType 需为直接音频类型")
+        if (response.isNotEmpty() && !mime.matches(response)) invalid("返回类型需为音频或二进制流")
         interval = parseRate(rate)
-        val url = source.string("url").trim()
-        val split = optionsSeparator.find(url)?.range?.first ?: url.length
-        val address = url.take(split).trim()
-        val options = if (split == url.length) source else {
-            val obj = parseOptions(url.substring(split + 1)) as? JSONObject ?: invalid("url 请求选项应为对象")
-            if (obj.keys().asSequence().any { it !in supported && obj.active(it) }) {
-                invalid("url 含不支持的请求选项")
-            }
-            obj
+        val request = SourceAddress(source)
+        val options = request.options
+        if (source.active("proxy") || options.active("proxy")) invalid("朗读源禁止使用代理")
+        if (options !== source && options.keys().asSequence().any { it !in supported && options.active(it) }) {
+            invalid("地址含不支持的请求选项")
         }
-        if (!address.startsWith("https://", true)) invalid("url 仅允许固定 HTTPS 地址")
-        if ('#' in address || '\\' in address || address.any(Char::isISOControl)) invalid("url 包含非法字符或片段")
-        endpoint = try {
-            URI(address.substringBefore('?'))
-        } catch (_: Exception) {
-            invalid("域名和路径必须固定，变量请放入参数值")
-        }
-        if (endpoint.host.isNullOrEmpty() || endpoint.rawUserInfo != null ||
-            endpoint.port !in -1..65535 || endpoint.port == 0 || endpoint.rawAuthority.endsWith(':')
-        ) invalid("HTTPS 域名或端口无效，禁止嵌入账号")
-        query = address.substringAfter('?', "").takeIf(String::isNotEmpty)
+        endpoint = fixedEndpoint(request.address)
+        query = request.address.substringAfter('?', "").takeIf(String::isNotEmpty)
         addHeaders(source)
         if (options !== source) addHeaders(options)
         val headerCharset = headers["Content-Type"]?.substringAfter("charset=", "")?.trim().orEmpty()
@@ -116,25 +223,25 @@ private class Rule(private val source: JSONObject) {
             "", "UTF-8", "UTF8" -> Charsets.UTF_8
             "GBK", "GB2312" -> Charset.forName("GBK")
             "GB18030" -> Charset.forName("GB18030")
-            else -> invalid("charset 仅支持 UTF-8、GBK 和 GB18030")
+            else -> invalid("编码仅支持 UTF-8、GBK 和 GB18030")
         }
         val rawBody = options.opt("body")?.takeUnless { it == JSONObject.NULL || it == "" }
         val method = options.string("method").uppercase().ifBlank { if (rawBody == null) "GET" else "POST" }
-        if (method !in listOf("POST", "GET")) invalid("method 仅支持 GET 和 POST")
-        if ((method == "POST") != (rawBody != null)) invalid("POST 需要 body，GET 不能包含 body")
+        if (method !in listOf("POST", "GET")) invalid("仅支持 GET 和 POST")
+        if ((method == "POST") != (rawBody != null)) invalid("POST 需要正文模板，GET 请清空正文模板")
         val type = headers["Content-Type"]?.substringBefore(';')?.trim()?.lowercase()
         jsonBody = when (type) {
             null -> rawBody !is String || rawBody.trimStart().firstOrNull() in listOf('{', '[')
             "application/json" -> true
             "application/x-www-form-urlencoded" -> false
-            else -> if (rawBody != null) invalid("body 仅支持 JSON 或表单") else false
+            else -> if (rawBody != null) invalid("正文模板仅支持 JSON 或表单") else false
         }
         body = when {
             rawBody == null -> null
             jsonBody && rawBody is String -> parseOptions(rawBody)
             jsonBody && (rawBody is JSONObject || rawBody is JSONArray) -> rawBody
             !jsonBody && (rawBody is String || rawBody is JSONObject) -> rawBody
-            else -> invalid("body 与 Content-Type 不匹配")
+            else -> invalid("正文模板与请求类型不匹配")
         }
         if (body != null) {
             val contentType = if (jsonBody) "application/json" else "application/x-www-form-urlencoded"
@@ -143,11 +250,11 @@ private class Rule(private val source: JSONObject) {
     }
 
     private fun addHeaders(config: JSONObject) {
-        for (field in listOf("header", "headers")) {
+        for (field in headerKeys) {
             val input = config.opt(field)
             if (input == null || input == JSONObject.NULL || input == "") continue
             val data = if (input is String) parseVoiceJson(input) else input
-            val obj = data as? JSONObject ?: invalid("header 需要静态 JSON 对象")
+            val obj = data as? JSONObject ?: invalid("请求头需要静态 JSON 对象")
             for (key in obj.keys()) {
                 val value = obj.opt(key) as? String ?: invalid("请求头必须是静态字符串")
                 if (!headerName.matches(key) || key.lowercase() in protectedHeaders || key.startsWith("proxy-", true)) {
@@ -172,6 +279,9 @@ private class Rule(private val source: JSONObject) {
         } catch (_: Exception) {
             invalid("URL 参数格式错误，请对静态特殊字符进行编码")
         }
+        if (target.protocol != endpoint.scheme || target.authority != endpoint.rawAuthority || target.userInfo != null) {
+            invalid("请求地址与配置不符")
+        }
         return SpeechPayload(target, headers, content?.toByteArray(charset), interval, response, template.usesSpeed)
     }
 
@@ -188,7 +298,7 @@ private class Rule(private val source: JSONObject) {
         val path = endpoint.rawPath.split('/').joinToString("/") {
             if (safePath.matches(it)) it else SpeechTemplate.REDACTED
         }
-        val url = "https://" + endpoint.rawAuthority + path + (query?.let { "?" + template.params(it) } ?: "")
+        val url = origin + path + (query?.let { "?" + template.params(it) } ?: "")
         val cleanHeaders = JSONObject()
         for ((key, value) in headers) {
             val safe = key.equals("Content-Type", true) && body != null
@@ -202,7 +312,6 @@ private class Rule(private val source: JSONObject) {
     }
 
     companion object {
-        private val optionsSeparator = Regex(""",\s*(?=\{(?!\{))""")
         private val script = Regex("""@js:|<js>|javascript:|source\.getLogin|java\.ajax|<webview>""", RegexOption.IGNORE_CASE)
         private val supported = setOf("method", "body", "charset", "header", "headers")
         private val headerName = Regex("[a-zA-Z0-9_-]{1,80}")
@@ -213,7 +322,7 @@ private class Rule(private val source: JSONObject) {
         )
         private val protectedHeaders = setOf(
             "host", "cookie", "cookie2", "set-cookie", "connection", "transfer-encoding", "content-length",
-            "accept-encoding", "upgrade", "te", "trailer", "expect", "forwarded", "x-forwarded-host",
+            "accept-encoding", "upgrade", "te", "trailer", "expect", "forwarded", "x-forwarded-host", "proxy",
         )
     }
 }
@@ -233,7 +342,7 @@ private fun parseRate(value: String): Long {
     val count = if ('/' in rule) rule.substringBefore('/').toLongOrNull() else 1L
     val millis = rule.substringAfter('/').toLongOrNull()
     if (millis == null || count == null || count !in 1..100000 || millis !in 1..86400000) {
-        invalid("concurrentRate 应为毫秒或次数/毫秒")
+        invalid("请求间隔应为毫秒或次数/毫秒")
     }
     return (millis + count - 1) / count
 }

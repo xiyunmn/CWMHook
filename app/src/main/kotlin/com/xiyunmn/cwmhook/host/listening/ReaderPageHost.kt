@@ -99,17 +99,16 @@ internal class ReaderPageHost(loader: ClassLoader, val catalog: ReaderCatalogHos
     fun pageIndex(activity: Activity) = index.getInt(activity)
     fun currentContent(activity: Activity) = text.get(activity) as? String
 
-    fun launch(activity: Activity, info: Serializable, id: String, chapterId: String): Boolean {
-        if (!book.type.isInstance(info) || infoId.invoke(info) != id) return false
+    fun readerIntent(context: Context, info: Serializable, id: String, chapterId: String): Intent? {
+        if (!book.type.isInstance(info) || infoId.invoke(info) != id) return null
         // 宿主目录入口保留横竖屏偏好，显式给章号避免 initData 改用书架旧进度。
-        val intent = readIntent.invoke(null, activity) as Intent
+        val intent = readIntent.invoke(null, context) as Intent
         intent.putExtra("bookInfo", info)
         intent.putExtra("chapter_id", chapterId)
         intent.putExtra("pageIndex", 0)
         intent.putExtra("from", "catalog")
         intent.putExtra(OPENING, true)
-        activity.startActivity(intent)
-        return true
+        return intent
     }
 
     fun launchPending(activity: Activity) = activity.intent?.getBooleanExtra(OPENING, false) == true ||

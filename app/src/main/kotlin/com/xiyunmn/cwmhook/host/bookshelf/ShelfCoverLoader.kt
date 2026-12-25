@@ -7,6 +7,7 @@ import android.util.Log
 import android.view.View
 import android.widget.ImageView
 import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
+import com.xiyunmn.cwmhook.host.CiweiMaoClasses
 import java.lang.reflect.Modifier
 
 /** Uses the same image policy and Glide target as 371's BookPicImg1.setInfo. Main thread only. */
@@ -40,6 +41,23 @@ internal class ShelfCoverLoader(loader: ClassLoader) {
             clear(view)
             report("bind", it)
         }
+    }
+
+    /** 371 的 loaderImgBook 会按原格式交付动图。媒体卡片需要独立于 Activity 的静态帧。 */
+    fun bindMediaCover(view: ImageView, url: String?) {
+        val api = host ?: return
+        val cover = url?.trim()?.takeIf(String::isNotEmpty) ?: return
+        val context = view.context.applicationContext
+        runCatching {
+            val type = context.classLoader.loadClass(CiweiMaoClasses.SETTINGS_MY)
+            val settings = type.getMethod("getInstance").invoke(null)
+            if (type.getMethod("isShowPic", Context::class.java).invoke(settings, context) != true) return
+            val manager = api.withContext.invoke(null, context)
+            val asBitmap = api.withContext.returnType.getMethod("asBitmap")
+            val builder = asBitmap.invoke(manager)
+            val request = asBitmap.returnType.getMethod("load", String::class.java).invoke(builder, cover)
+            asBitmap.returnType.getMethod("into", ImageView::class.java).invoke(request, view)
+        }.onFailure { report("media", it) }
     }
 
     fun clear(view: ImageView) {

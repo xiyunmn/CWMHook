@@ -3,6 +3,22 @@ package com.xiyunmn.cwmhook.feature.listening
 import android.content.Context
 import com.xiyunmn.cwmhook.feature.listening.reader.ReaderAnchor
 
+/** 词级朗读回调用整句更新媒体副标题，保留句末连续标点和引号。 */
+internal fun spokenLine(text: String, start: Int, end: Int): String {
+    if (start == 0 && end == text.length) return text
+    val stops = "。！？；!?;…"
+    val closing = "”’」』）】"
+    var first = 0
+    var last = 0
+    while (last < text.length) {
+        if (text[last++] !in stops) continue
+        while (last < text.length && (text[last] in stops || text[last] in closing)) last++
+        if (start < last) break
+        first = last
+    }
+    return text.substring(first, last).trim().ifEmpty { text }
+}
+
 /** 位置使用阅读器的 UTF-16 坐标。段首缩进和空行不发给引擎，也不改变后文偏移。 */
 internal class ReadingTrack(private val content: String) {
     data class Part(val start: Int, val end: Int, val paragraph: Int)
@@ -32,6 +48,8 @@ internal class ReadingTrack(private val content: String) {
             line = newline + 1
         }
     }
+
+    val timeline = ChapterTimeline(content, parts)
 
     fun indexAt(offset: Int): Int {
         val index = parts.indexOfFirst { it.end > offset }

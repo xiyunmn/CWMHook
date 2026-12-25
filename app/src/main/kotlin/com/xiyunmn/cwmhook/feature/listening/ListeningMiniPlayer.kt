@@ -189,6 +189,11 @@ internal class ListeningMiniPlayer(
     @Suppress("DEPRECATION")
     private fun place() {
         if (!capsule.isAttachedToWindow || root.height == 0) return
+        // ReaderActivity4.closeTitle 会隐藏上下两栏。只在阅读菜单可见期间占用正文区域。
+        if (reading && !menuVisible(header) && !menuVisible(footer)) {
+            setShown(false)
+            return
+        }
         val insets = root.rootWindowInsets
         val safe = if (Build.VERSION.SDK_INT >= 30) insets?.getInsets(
             WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime(),
@@ -205,11 +210,7 @@ internal class ListeningMiniPlayer(
         if (addBook?.isShown == true && addBook.getGlobalVisibleRect(bounds)) limit = min(limit, bounds.top - rootOrigin[1] - gap)
         val hidden = limit - start < size || (comment?.isShown == true && comment.getGlobalVisibleRect(bounds)) ||
             (drawer?.isShown == true && drawer.getGlobalVisibleRect(bounds) && bounds.width() > gap)
-        val visibility = if (hidden) View.INVISIBLE else View.VISIBLE
-        if (capsule.visibility != visibility) {
-            capsule.visibility = visibility
-            update()
-        }
+        setShown(!hidden)
         if (hidden) return
         freeHeight = (root.height - size).coerceAtLeast(1).toFloat()
         minY = start.toFloat()
@@ -219,6 +220,23 @@ internal class ListeningMiniPlayer(
             val y = targetY()
             if (capsule.y != y) capsule.y = y
         }
+    }
+
+    private fun menuVisible(bar: View?): Boolean =
+        bar != null && bar.isShown && bar.alpha > 0f && bar.getGlobalVisibleRect(bounds) && !bounds.isEmpty
+
+    private fun setShown(shown: Boolean) {
+        val visibility = if (shown) View.VISIBLE else View.INVISIBLE
+        if (capsule.visibility == visibility) return
+        if (!shown) {
+            capsule.animate().cancel()
+            capsule.cancelPendingInputEvents()
+            if (moving) capsule.parent?.requestDisallowInterceptTouchEvent(false)
+            moving = false
+            settling = false
+        }
+        capsule.visibility = visibility
+        update()
     }
 
     fun update() {

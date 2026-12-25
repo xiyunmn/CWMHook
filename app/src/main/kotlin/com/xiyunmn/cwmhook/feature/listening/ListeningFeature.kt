@@ -10,12 +10,13 @@ import com.xiyunmn.cwmhook.core.XposedCompat
 import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
 import com.xiyunmn.cwmhook.core.runtime.HostProcessInspector
 import com.xiyunmn.cwmhook.core.runtime.ModuleFilePicker
-import com.xiyunmn.cwmhook.feature.listening.playback.SpeechChannel
-import com.xiyunmn.cwmhook.feature.listening.playback.SpeechClient
+import com.xiyunmn.cwmhook.feature.listening.playback.ListeningPlayback
+import com.xiyunmn.cwmhook.feature.listening.playback.PlaybackCommand
 import com.xiyunmn.cwmhook.feature.listening.reader.ListeningReader
 import com.xiyunmn.cwmhook.feature.listening.reader.ReaderAnchor
 import com.xiyunmn.cwmhook.feature.listening.voice.ListeningVoice
 import com.xiyunmn.cwmhook.feature.listening.voice.ListeningVoices
+import com.xiyunmn.cwmhook.feature.listening.voice.SheetTile
 import com.xiyunmn.cwmhook.feature.listening.voice.VoiceSheet
 import com.xiyunmn.cwmhook.host.CiweiMaoClasses
 import io.github.libxposed.api.XposedModule
@@ -26,7 +27,7 @@ object ListeningFeature {
     private const val TAG = "CWMHook.Listening"
     private val main = Handler(Looper.getMainLooper())
     private var foreground = WeakReference<Activity>(null)
-    private var client: SpeechClient? = null
+    private var playback: ListeningPlayback? = null
     private var session: ListeningSession? = null
     private var mini: ListeningMiniPlayer? = null
     private var player: ListeningPlayer? = null
@@ -79,7 +80,18 @@ object ListeningFeature {
         if (activity.hasWindowFocus()) resumePage(activity)
     }
 
-    internal fun refreshTheme() = mini?.refreshTheme()
+    internal fun refreshTheme() {
+        ListeningVoices.refreshTheme()
+        mini?.refreshTheme()
+        val shown = player ?: return
+        val activity = shown.activity
+        if (activity.isFinishing || activity.isDestroyed || activity !== foreground.get()) return
+        val current = ListeningTheme(activity)
+        if (shown.theme.host == current.host && shown.theme.skin == current.skin) return
+        player = null
+        shown.dismiss()
+        openPlayer(activity, animate = false)
+    }
 
     internal fun applyRuntimeConfig(activity: Activity) {
         enabled = LibraryToolsConfigStore.readLocal(activity).listening
@@ -110,7 +122,12 @@ object ListeningFeature {
         if (reading) ListeningReader.attach(activity)
         val current = session ?: return
         if (current.book.readerId != ListeningReader.accountId()) return stop("阅读账号已切换，已结束朗读")
+        if (reading && ListeningReader.consumeReturn(activity, current.returnToken)) {
+            returning = true
+            player?.dismiss()
+        }
         if (reading && returning) returnWhenReady(activity, current, 0)
+        if (player?.activity === activity) refreshTheme()
         update()
     }
 
@@ -140,41 +157,61 @@ object ListeningFeature {
         if (!enabled || activity.isDestroyed || activity.isFinishing) return native()
         entry?.close()
         val anchor = ListeningReader.anchor(activity)
-        val current = session
-        val history = ListeningHistory(activity)
-        val saved = anchor?.let(history::latest)
-        val sheet = VoiceSheet(activity, "听书")
+        val saved = anchor?.let { ListeningHistory(activity).latest(it) }?.takeUnless {
+            it.chapter == anchor.chapterId && it.offset == anchor.offset
+        }
+        val sheet = VoiceSheet(activity, "选择听书方式")
         entry = sheet
         sheet.onClose = { if (entry === sheet) entry = null }
-        if (current != null) {
-            sheet.row("正在收听 · ${current.book.bookTitle}") {
-                sheet.close()
-                openPlayer(activity)
+        var original = false
+        var resume = false
+        fun render() {
+            if (!sheet.alive) return
+            sheet.body.removeAllViews()
+            sheet.tabs("CWMHook", "刺猬猫原生", !original) {
+                original = !it
+                render()
             }
-        }
-        if (anchor != null) {
-            sheet.primary("从当前页朗读") {
-                sheet.close()
-                start(activity, anchor, null)
-            }
-            if (saved != null && current?.book?.bookId != anchor.bookId) {
-                sheet.row("继续上次朗读 · ${saved.title}") {
+            if (original) {
+                sheet.primary("打开刺猬猫听书") {
                     sheet.close()
-                    start(activity, anchor, saved)
+                    stop()
+                    runCatching { native() }.onFailure { notice(activity, "无法打开原生听书") }
+                }
+                return
+            }
+            val current = session
+            if (current != null) {
+                sheet.item(PlayerIcon.HEADPHONES, "打开播放页", current.book.bookTitle) {
+                    sheet.close()
+                    openPlayer(activity)
                 }
             }
-        } else {
-            sheet.note("当前页还没有可朗读的正文，请等章节加载完成后再试")
+            val canResume = anchor != null && saved != null && current?.book?.bookId != anchor.bookId
+            if (canResume) {
+                sheet.tiles(listOf(
+                    SheetTile("当前页", PlayerIcon.BOOK, anchor.chapterTitle, !resume) {
+                        resume = false
+                        render()
+                    },
+                    SheetTile("上次进度", PlayerIcon.HISTORY, saved.title, resume) {
+                        resume = true
+                        render()
+                    },
+                ))
+            }
+            sheet.item(PlayerIcon.AUDIO, "朗读音色", ListeningVoices.current(activity, anchor?.bookId).label) {
+                manageVoices(activity, anchor?.bookId, sheet, ::render)
+            }
+            if (anchor != null) {
+                val position = saved.takeIf { canResume && resume }
+                sheet.primary(if (position == null) "从当前页开始" else "继续上次朗读") {
+                    sheet.close()
+                    start(activity, anchor, position)
+                }
+            } else sheet.note("正文加载完成后即可朗读")
         }
-        sheet.row("语音来源 · ${ListeningVoices.current(activity, anchor?.bookId).label}") {
-            sheet.close()
-            manageVoices(activity, anchor?.bookId)
-        }
-        sheet.row("刺猬猫原生听书") {
-            sheet.close()
-            stop()
-            runCatching { native() }.onFailure { notice(activity, "无法打开原生听书") }
-        }
+        render()
         if (!sheet.open()) native()
     }
 
@@ -185,10 +222,9 @@ object ListeningFeature {
             if (!allowed || id != startId || !enabled || activity.isDestroyed || activity.isFinishing ||
                 anchor.readerId != ListeningReader.accountId() || ListeningVoices.current(activity, anchor.bookId) != voice
             ) return@confirmOnline
-            stop(keepConnection = true)
+            stop(keepPlayback = true)
             foreground = WeakReference(activity)
-            val service = connection(activity.applicationContext)
-            val current = ListeningSession(activity.applicationContext, anchor, service, ListeningHistory(activity),
+            val current = ListeningSession(activity.applicationContext, anchor, output(activity), ListeningHistory(activity),
                 ::update, { reason -> stop(reason) })
             session = current
             if (saved == null) ListeningReader.closeMenu(activity)
@@ -197,25 +233,33 @@ object ListeningFeature {
         }
     }
 
-    private fun connection(app: Context): SpeechClient = client ?: SpeechClient(
-        app,
-        foreground = { foreground.get() ?: HostProcessInspector.currentActivity() },
-        transport = { key ->
-            if (key == SpeechChannel.STOP) {
-                stop()
-            } else if (previewing) {
-                if (key != SpeechChannel.PLAY) endPreview(false)
-            } else session?.command(key)
-        },
-        disconnected = { message ->
+    private fun output(context: Context): ListeningPlayback = playback ?: ListeningPlayback(
+        context.applicationContext,
+        seek = { position ->
             if (previewing) endPreview(false)
-            val current = session
-            if (current != null) current.connectionLost(message) else notice(app, message)
+            session?.seekTime(position)
         },
-    ).also { client = it }
+    ) { key ->
+        when {
+            key == PlaybackCommand.STOP -> stop()
+            previewing -> endPreview(key == PlaybackCommand.PLAY)
+            else -> session?.command(key)
+        }
+    }.also { playback = it }
 
-    internal fun manageVoices(activity: Activity, bookId: String? = null) {
-        ListeningVoices.show(activity, bookId, player?.activity === activity, { voice -> preview(activity, voice) }) {
+    internal fun manageVoices(
+        activity: Activity,
+        bookId: String? = null,
+        owner: VoiceSheet? = null,
+        refresh: (() -> Unit)? = null,
+    ) {
+        val repair = session?.takeIf {
+            it.book.bookId == bookId && it.voice.remote && it.error != null && owner == null
+        }?.error
+        ListeningVoices.show(activity, bookId, owner, repair, { voice ->
+            if (voice != null) preview(activity, voice) else if (previewing) endPreview(resumeAfterPreview)
+        }) {
+            refresh?.invoke()
             val current = session
             val resume = previewing && resumeAfterPreview
             if (previewing) endPreview(false)
@@ -229,31 +273,35 @@ object ListeningFeature {
 
     private fun preview(activity: Activity, voice: ListeningVoice) {
         val app = activity.applicationContext
-        val service = connection(activity)
+        val output = output(app)
         if (!previewing) resumeAfterPreview = session?.playing == true
         session?.pause()
-        if (!service.start()) {
-            endPreview(false)
-            return notice(activity, service.startError)
+        if (!output.start()) {
+            endPreview(resumeAfterPreview, output.startError)
+            return notice(activity, output.startError)
         }
         previewing = true
-        service.speak("语音试听", voice.label, "清晨的第一缕阳光，照亮了远处的灯塔。", voice, session?.speed ?: 1f,
+        val english = voice.previewLanguage == "en" || voice.previewLanguage.isEmpty() &&
+            (voice.language.startsWith("en", true) || voice.language.contains("英语"))
+        val phrase = if (english) "The morning sun lights up the distant lighthouse." else "清晨的第一缕阳光，照亮了远处的灯塔。"
+        output.speak(phrase, voice, session?.speed ?: 1f,
             onRange = { _, _ -> },
             onFinish = { reason ->
                 if (reason != null) notice(app, reason)
-                endPreview(resumeAfterPreview)
+                endPreview(resumeAfterPreview, reason)
             },
         )
     }
 
-    private fun endPreview(resume: Boolean) {
+    private fun endPreview(resume: Boolean, failure: String? = null) {
         previewing = false
         resumeAfterPreview = false
+        ListeningVoices.previewEnded(failure)
         if (session == null) {
-            client?.close()
-            client = null
+            playback?.close()
+            playback = null
         } else {
-            client?.silence()
+            playback?.endPreview()
             if (resume) session?.resume()
         }
     }
@@ -263,10 +311,7 @@ object ListeningFeature {
         val current = session ?: return
         if (!enabled || activity.isDestroyed || activity.isFinishing) return
         runCatching {
-            if (player?.activity === activity) {
-                player?.update()
-                return
-            }
+            // 小窗留在宿主窗口内，播放页进出时由上层窗口自然覆盖，避免重复加载封面和重置动画。
             var view = mini
             if (view == null || view.activity !== activity) {
                 view?.close()
@@ -275,6 +320,10 @@ object ListeningFeature {
                 mini = view
             }
             view.update()
+            if (player?.activity === activity) {
+                player?.update()
+                return
+            }
             if (current.following && !returning && activity.isReader() && !activity.isInPictureInPictureMode) {
                 follow(activity, current, false)
             }
@@ -286,12 +335,10 @@ object ListeningFeature {
         return ListeningReader.follow(activity, current.book, current.chapter.id, current.start, current.end, force)
     }
 
-    private fun openPlayer(activity: Activity) {
+    private fun openPlayer(activity: Activity, animate: Boolean = true) {
         val current = session ?: return
         if (activity.isFinishing || activity.isDestroyed || player?.activity === activity) return
         player?.dismiss()
-        mini?.close()
-        mini = null
         val dialog = ListeningPlayer(activity, current, onToggle = ::toggle, onStop = { stop(animate = true) },
             onVoice = { manageVoices(activity, current.book.bookId) },
             onOriginal = { backToText(activity, current) }, onHere = {
@@ -304,7 +351,7 @@ object ListeningFeature {
                 }
             })
         player = dialog
-        runCatching { dialog.show() }.onFailure {
+        runCatching { dialog.show(animate) }.onFailure {
             ModuleFileLogger.w(TAG, "Unable to show player", it)
             player = null
             dialog.dismiss()
@@ -338,7 +385,7 @@ object ListeningFeature {
         if (current.playing) current.pause() else current.resume()
     }
 
-    private fun stop(reason: String? = null, keepConnection: Boolean = false, animate: Boolean = false) {
+    private fun stop(reason: String? = null, keepPlayback: Boolean = false, animate: Boolean = false) {
         startId++
         returning = false
         leavingReader = null
@@ -347,9 +394,9 @@ object ListeningFeature {
         val old = session
         session = null
         old?.close()
-        if (!keepConnection) {
-            client?.close()
-            client = null
+        if (!keepPlayback) {
+            playback?.close()
+            playback = null
         }
         if (animate) player?.collapse() else player?.dismiss()
         mini?.close()
