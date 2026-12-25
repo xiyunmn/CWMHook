@@ -3,12 +3,14 @@ package com.xiyunmn.cwmhook.feature.listening.voice
 import android.content.Intent
 import android.provider.OpenableColumns
 import com.xiyunmn.cwmhook.core.runtime.ModuleFilePicker
+import io.github.suqi8.coui.kmp.basic.BasicComponent
 import java.io.ByteArrayOutputStream
 import java.lang.ref.WeakReference
 
 /** 系统文件选择器只负责读取，预览上传目标并确认后才提交文件。 */
-internal fun VoiceManager.chooseReference(source: ProviderProfile, parent: VoiceSheet) {
+internal fun VoiceManager.chooseReference(source: ProviderProfile, parent: VoiceSheet, tones: ProviderTones? = null) {
     val owner = WeakReference(this)
+    val panel = WeakReference(tones)
     val target = WeakReference(parent)
     val picker = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
         addCategory(Intent.CATEGORY_OPENABLE)
@@ -44,7 +46,7 @@ internal fun VoiceManager.chooseReference(source: ProviderProfile, parent: Voice
             }
             ModuleFilePicker.Result("已读取参考音频") {
                 target.get()?.takeIf { it.alive }?.let { page ->
-                    owner.get()?.confirmReference(page, source, name, extension, bytes)
+                    owner.get()?.confirmReference(page, source, name, extension, bytes, panel.get())
                 }
             }
         } catch (failure: Exception) {
@@ -55,61 +57,67 @@ internal fun VoiceManager.chooseReference(source: ProviderProfile, parent: Voice
 
 private fun VoiceManager.confirmReference(
     parent: VoiceSheet, source: ProviderProfile, name: String, extension: String, bytes: ByteArray,
+    tones: ProviderTones?,
 ) {
     if (!window.alive || store.profile(source.id) != source) return
     val mimo = source.kind == ProviderKind.MIMO
     val form = parent.page(if (mimo) "导入参考音频" else "上传参考音频")
-    form.section(source.name + " · " + source.detail)
-    form.note(name.ifBlank { extension.uppercase() } + " · " + bytes.size / 1024 + " KB")
-    if (mimo) form.note("音频保存在本机，每次合成时随文字发送给小米 MiMo。")
-    form.section("显示名称")
-    val label = form.field(name.substringBeforeLast('.'), "使用服务器返回的名称")
-    if (mimo) {
-        label.hint = "参考音色"
-        var saving = false
-        form.primary("保存到音色库", footer = true) {
-            if (saving) return@primary
-            saving = true
-            val voice = MiMoSpeech.reference(source, label.text.toString().trim(), extension)
-            VoiceTasks.run({ store.saveReference(voice, bytes) }) { result ->
-                saving = false
-                result.onSuccess {
-                    form.close()
-                    addedTone(voice)
-                }.onFailure { window.activity.notice(it.displayProblem()) }
-            }
-        }
-        form.open()
-        return
+    form.section(source.name)
+    form.rowContent {
+        BasicComponent(
+            title = name.ifBlank { extension.uppercase() },
+            summary = "${extension.uppercase()} · ${bytes.size / 1024} KB",
+        )
     }
+    val label = form.field(name.substringBeforeLast('.').take(64), "显示名称")
+    if (mimo) form.note("音频保存在本机，合成时随文字发送给小米 MiMo。")
+    var writing = false
     var request: ProviderHttp? = null
     form.onClose = { request?.cancel() }
-    val status = form.footerNote()
-    fun upload() {
-        if (request != null) return
+    form.onBack = { writing }
+    form.canPreviewBack = { !writing }
+    fun finish(voice: ListeningVoice) {
+        if (form.alive) {
+            form.close()
+            tones?.referenceAdded()
+        }
+        addedTone(voice)
+    }
+    fun submit() {
+        if (writing || request != null || saving) return
+        val title = label.text.trim()
+        if (mimo) {
+            writing = true
+            val voice = MiMoSpeech.reference(source, title, extension)
+            form.report("正在保存…")
+            VoiceTasks.run({ store.saveReference(voice, bytes) }) { result ->
+                writing = false
+                result.onSuccess { finish(voice) }.onFailure { if (form.alive) form.report(it.displayProblem()) }
+            }
+            return
+        }
         val http = ProviderHttp()
         request = http
-        val title = label.text.toString().trim()
-        status.visibility = android.view.View.VISIBLE
-        status.text = "正在上传…"
+        form.report("正在上传…")
         VoiceTasks.fetch({ IndexSpeech.upload(http, store.unlock(source), title, extension, bytes) }) { result ->
-            if (!form.alive) return@fetch
+            if (!form.alive || request !== http) return@fetch
+            request = null
             result.onSuccess { tone ->
                 val voice = source.voice(tone)
+                writing = true
                 VoiceTasks.run({ store.saveTone(voice) }) { done ->
-                    form.close()
-                    if (!window.alive) return@run
-                    if (done.isSuccess) addedTone(voice) else {
-                        window.activity.notice("已上传，保存名称失败，请刷新音色目录")
+                    writing = false
+                    if (done.isSuccess) finish(voice) else {
+                        if (form.alive) {
+                            form.close()
+                            window.activity.notice("已上传，保存名称失败，请刷新音色目录")
+                        }
                         if (activeProfile?.id == source.id) refreshSource()
                     }
                 }
-            }.onFailure {
-                request = null
-                status.text = it.displayProblem()
-            }
+            }.onFailure { form.report(it.displayProblem()) }
         }
     }
-    form.actions("取消" to { form.close() }, "上传" to ::upload, footer = true)
+    form.actions("取消" to { if (!writing) form.close() }, (if (mimo) "保存到音色库" else "上传") to ::submit, footer = true)
     form.open()
 }

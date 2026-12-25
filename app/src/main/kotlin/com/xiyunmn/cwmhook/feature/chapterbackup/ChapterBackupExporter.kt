@@ -262,7 +262,7 @@ internal class ChapterBackupExporter(
     ): Int {
         return runCatching {
             selected.count { candidate ->
-                !cacheState(context, book.bookId, candidate.chapterId, readerId).cached && !candidate.authorized
+                !isChapterCached(context, book.bookId, candidate.chapterId, readerId) && !candidate.authorized
             }
         }.getOrElse { throwable ->
             ModuleFileLogger.w(logTag, "Failed to recheck blocked chapters before export: book=${book.bookId}", throwable)
@@ -279,7 +279,7 @@ internal class ChapterBackupExporter(
         return runCatching {
             selected
                 .filter { candidate ->
-                    !cacheState(context, book.bookId, candidate.chapterId, readerId).cached && candidate.authorized
+                    !isChapterCached(context, book.bookId, candidate.chapterId, readerId) && candidate.authorized
                 }
                 .map { it.chapterId }
         }.getOrElse { throwable ->
@@ -480,7 +480,6 @@ internal class ChapterBackupExporter(
             val chapterId = chapterInfo.stringMethod("getChapter_id")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
             val divisionId = chapterInfo.stringMethod("getDivision_id")
             val authorized = hasAuth(book.bookId, chapterId)
-            val cacheState = cacheState(context, book.bookId, chapterId, readerId)
             ChapterBackupCandidate(
                 readerId = readerId,
                 chapterId = chapterId,
@@ -489,8 +488,7 @@ internal class ChapterBackupExporter(
                 divisionId = divisionId,
                 divisionTitle = divisionId?.let { divisions[it] } ?: "作品相关",
                 authorized = authorized,
-                cached = cacheState.cached,
-                estimatedBytes = cacheState.estimatedBytes,
+                cached = isChapterCached(context, book.bookId, chapterId, readerId),
             )
         }.also { checkReader(readerId) }.sortedWith(compareBy<ChapterBackupCandidate> { it.index < 0 }.thenBy { it.index })
     }
@@ -606,18 +604,9 @@ internal class ChapterBackupExporter(
             }
     }
 
-    private fun cacheState(context: Context, bookId: String, chapterId: String, readerId: String): ChapterCacheState {
+    private fun isChapterCached(context: Context, bookId: String, chapterId: String, readerId: String): Boolean {
         val paths = chapterCachePaths(context, bookId, chapterId, readerId)
-        val gzipFile = paths.gzipFile
-        if (gzipFile.exists()) {
-            return ChapterCacheState(cached = true, estimatedBytes = gzipFile.length().coerceAtLeast(0L))
-        }
-        val textFile = paths.textFile
-        val keyFile = paths.keyFile
-        return ChapterCacheState(
-            cached = textFile.exists() && keyFile.exists(),
-            estimatedBytes = if (textFile.exists()) textFile.length().coerceAtLeast(0L) else 0L,
-        )
+        return paths.gzipFile.exists() || (paths.textFile.exists() && paths.keyFile.exists())
     }
 
     private fun shelfBooks(): List<ChapterBackupBook> =
@@ -733,14 +722,9 @@ internal class ChapterBackupExporter(
 
     private fun requireEnabled(config: ChapterBackupConfig) {
         if (!config.enabled) {
-            error("个人章节导出未启用")
+            error("章节导出未启用")
         }
     }
-
-    private data class ChapterCacheState(
-        val cached: Boolean,
-        val estimatedBytes: Long,
-    )
 
     private data class ChapterCachePaths(
         val textFile: File,

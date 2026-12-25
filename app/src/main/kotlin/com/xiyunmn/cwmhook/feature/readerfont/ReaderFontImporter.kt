@@ -20,7 +20,7 @@ internal class ReaderFontImporter(
         data: Intent?,
         onImported: (Activity, String) -> Unit,
     ): ModuleFilePicker.Result {
-        if (!typefaceProvider.isEnabled(context)) return ModuleFilePicker.Result("阅读页字体自定义未启用")
+        if (!typefaceProvider.isEnabled(context)) return ModuleFilePicker.Result("阅读字体未启用")
         val uris = selectedFontUris(data)
         if (uris.isEmpty()) return ModuleFilePicker.Result("未读取到字体文件")
 
@@ -33,7 +33,7 @@ internal class ReaderFontImporter(
                     .onFailure { ModuleFileLogger.e(logTag, "Cannot import reader font", it) }
             }
             if (imported.isEmpty()) return ModuleFilePicker.Result("字体文件无法加载")
-            if (!typefaceProvider.isEnabled(context)) return ModuleFilePicker.Result("阅读页字体自定义未启用")
+            if (!typefaceProvider.isEnabled(context)) return ModuleFilePicker.Result("阅读字体未启用")
 
             val previous = ReaderFontConfigStore.readFonts(context)
             val updated = previous.filterNot { it in imported } + imported

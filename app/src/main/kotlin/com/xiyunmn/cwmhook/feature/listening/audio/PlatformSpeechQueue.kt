@@ -3,26 +3,52 @@ package com.xiyunmn.cwmhook.feature.listening.audio
 import android.content.Context
 import android.os.Handler
 import android.os.SystemClock
+import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
 import com.xiyunmn.cwmhook.core.runtime.ModuleLifetime
+import com.xiyunmn.cwmhook.feature.listening.voice.FishNarration
 import com.xiyunmn.cwmhook.feature.listening.voice.ListeningVoice
 import com.xiyunmn.cwmhook.feature.listening.voice.ProviderApi
 import com.xiyunmn.cwmhook.feature.listening.voice.ProviderHttp
 import com.xiyunmn.cwmhook.feature.listening.voice.VoiceProblem
+import com.xiyunmn.cwmhook.feature.listening.voice.VoiceStore
+import com.xiyunmn.cwmhook.feature.listening.voice.WesternSpeech
+import com.xiyunmn.cwmhook.feature.listening.voice.ProviderKind
 import java.io.File
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /** 由会话从同一章截取。只有上一段自然播完时才能沿用上一个窗口。 */
 internal class SpeechWindow(
     val index: Int,
-    val following: List<String>,
+    val following: List<Upcoming>,
     val continuing: Boolean,
+    val onWaiting: () -> Unit,
     val allowed: () -> Boolean,
 ) {
+    class Upcoming(val text: String, val durationMs: Long)
+
+    // 与 Media3 的缓冲时长换算一致。时间轴是 1× 时长，倍速越高，需提前准备的正文越多。
+    fun aheadCount(rate: Float, silent: (Int) -> Boolean): Int {
+        val target = (BUFFER_MS * rate).toLong()
+        var buffered = 0L
+        var spoken = 0
+        val limit = minOf(following.size, MAX_AHEAD)
+        for (offset in 0 until limit) {
+            if (silent(offset)) continue
+            buffered += following[offset].durationMs
+            spoken++
+            if (spoken >= DEFAULT_AHEAD && buffered >= target) return offset + 1
+        }
+        return limit
+    }
+
     companion object {
-        const val AHEAD = 2
+        const val DEFAULT_AHEAD = 4
+        private const val BUFFER_MS = 30_000L
+        const val MAX_AHEAD = 12
     }
 }
 
@@ -45,17 +71,26 @@ internal class PlatformSpeechQueue(
     private class Part(val index: Int, val text: String) {
         var request: Request? = null
         var ready: File? = null
+        var silent = false
         var problem: String? = null
         var rejections = 0
     }
 
-    private class Receiver(val onReady: (File) -> Unit, val onError: (String) -> Unit)
+    private class Receiver(val onReady: (File?) -> Unit, val onError: (String) -> Unit) {
+        val since = SystemClock.elapsedRealtime()
+    }
+
+    // The worker unlocks the source once per continuous queue. Authorization is checked per request and on delivery.
+    private val source by lazy { VoiceStore(app).unlocked(voice) }
+    private val sequence = nextSequence.incrementAndGet()
 
     @Volatile private var closed = false
     @Volatile private var paused = false
     private val parts = ArrayDeque<Part>()
     private var receiver: Receiver? = null
-    private var playing = false
+    private var window: SpeechWindow? = null
+    private var playbackRate = 1f
+    private var started = false
     private var nextPrefetch = 0L
     private val wake = Runnable { pump() }
     private val expire = Runnable {
@@ -66,22 +101,21 @@ internal class PlatformSpeechQueue(
 
     private fun lookahead() = if (receiver == null) parts else parts.drop(1)
 
-    fun take(window: SpeechWindow, text: String, onReady: (File) -> Unit, onError: (String) -> Unit) {
-        if (closed) return
+    fun take(window: SpeechWindow, text: String, onReady: (File?) -> Unit, onError: (String) -> Unit): Boolean {
+        if (closed) return false
         val first = parts.firstOrNull()
         if (first != null && (first.index != window.index || first.text != text)) clear()
         if (parts.isEmpty()) parts.addLast(Part(window.index, text))
-        while (parts.size <= minOf(window.following.size, SpeechWindow.AHEAD)) {
-            parts.addLast(Part(window.index + parts.size, window.following[parts.size - 1]))
-        }
-        playing = false
+        this.window = window
         receiver = Receiver(onReady, onError)
         pump()
+        return receiver != null
     }
 
-    fun started() {
-        if (playing || closed) return
-        playing = true
+    fun started(rate: Float) {
+        if (closed) return
+        started = true
+        playbackRate = rate
         pump()
     }
 
@@ -111,7 +145,8 @@ internal class PlatformSpeechQueue(
         audio.removeCallbacks(wake)
         audio.removeCallbacks(expire)
         receiver = null
-        playing = false
+        window = null
+        started = false
         parts.forEach(::discard)
         parts.clear()
     }
@@ -134,45 +169,65 @@ internal class PlatformSpeechQueue(
         waiting?.onError?.invoke(message)
     }
 
+    /** 变速或时长校准使窗口缩小时保留已付费的音频，只暂停向更远处提交。 */
+    private fun nextPart(): Part? {
+        val current = window ?: return null
+        val waiting = receiver != null
+        if (waiting && parts.first().request == null) return parts.first()
+        if (!started) return null
+        val first = if (waiting) 1 else 0
+        val depth = current.aheadCount(playbackRate) { parts.getOrNull(first + it)?.silent == true }
+        for (offset in 0 until depth) {
+            val part = parts.getOrNull(first + offset) ?: Part(
+                current.index + 1 + offset, current.following[offset].text,
+            ).also(parts::addLast)
+            if (part.problem != null) return null
+            if (!part.silent && part.ready == null && part.request == null) return part
+        }
+        return null
+    }
+
     private fun pump() {
         audio.removeCallbacks(wake)
-        if (closed || parts.isEmpty()) return
+        if (closed || window == null) return
         val waiting = receiver
         if (waiting != null) {
             val first = parts.first()
-            if (first.request != null) return
             first.problem?.let { return fail(it) }
-            first.ready?.let { file ->
+            if (first.silent || first.ready != null) {
                 if (!allowed()) return fail(DENIED)
                 parts.removeFirst()
                 receiver = null
+                val waited = SystemClock.elapsedRealtime() - waiting.since
+                if (started && waited > 0L) {
+                    ModuleFileLogger.i("CWMHook.Speech", "queue=$sequence part=${first.index} waitMs=$waited rate=$playbackRate")
+                }
                 // 文件所有权只转交一次。只有播放器结束回调可以推进下一个窗口。
-                waiting.onReady(file)
+                waiting.onReady(first.ready)
             }
         }
-        if (paused || closed || parts.isEmpty() || receiver == null && !playing) return
+        if (paused || closed) return
+        val next = nextPart() ?: return
+        val prefetch = receiver == null || next !== parts.first()
         val now = SystemClock.elapsedRealtime()
         val throttled = throttle.profileId == voice.profileId
         if (throttled && now < throttle.until) {
             val delay = throttle.until - now
             if (delay > MAX_WAIT_MS) {
-                if (receiver != null) fail(LIMITED)
+                if (!prefetch) fail(LIMITED)
             } else audio.postDelayed(wake, delay)
             return
         }
-        // 当前段真正起播后才允许两个预取请求错峰并行。
-        val next = parts.firstOrNull { it.ready == null && it.request == null } ?: return
-        if (next.problem != null) return
-        if (receiver == null) {
-            if (throttled && now < throttle.serialUntil && parts.any { it.request != null }) return
-            if (now < nextPrefetch) {
-                audio.postDelayed(wake, nextPrefetch - now)
-                return
-            }
+        // 预取深度与并发数独立。段末等候已在合成的下一段时，另一槽仍可补充后文。
+        val concurrency = if (throttled && now < throttle.serialUntil) 1 else MAX_CONCURRENT
+        if (parts.count { it.request != null } >= concurrency) return
+        if (prefetch && now < nextPrefetch) {
+            audio.postDelayed(wake, nextPrefetch - now)
+            return
         }
         if (!allowed()) return fail(DENIED)
         val file = temporaryFile() ?: return reject(next, "无法创建朗读缓存")
-        val request = Request(next, file)
+        val request = Request(next, file, prefetch)
         next.request = request
         try {
             workers.execute(request)
@@ -182,16 +237,19 @@ internal class PlatformSpeechQueue(
         }
         audio.postDelayed(request.timeout, 60_000L)
         nextPrefetch = now + SPACING_MS
-        if (receiver == null && next !== parts.last()) audio.postDelayed(wake, SPACING_MS)
+        if (started && concurrency > 1) audio.postDelayed(wake, SPACING_MS)
     }
 
     private fun reject(part: Part, reason: String) {
         part.problem = reason
-        if (receiver != null) fail(reason)
+        if (receiver != null && parts.first() === part) fail(reason)
     }
 
-    private inner class Request(val part: Part, val file: File) : Runnable {
+    private inner class Request(val part: Part, val file: File, private val prefetch: Boolean) : Runnable {
         val http = ProviderHttp()
+        private var silent = false
+        private var sentBytes = 0
+        private var model = "other"
         val timeout = Runnable {
             if (part.request === this) {
                 discard(part)
@@ -204,7 +262,18 @@ internal class PlatformSpeechQueue(
             val problem = if (!ModuleLifetime.beginTask()) DENIED else try {
                 http.checkActive()
                 if (!allowed()) DENIED else {
-                    ProviderApi.download(app, voice, part.text, 1f, file, http)
+                    val profile = source
+                    val text = if (profile.fishAudio) {
+                        model = profile.model.takeIf { it in WesternSpeech.models(ProviderKind.FISH) } ?: "fish-compatible"
+                        FishNarration.prepare(part.text)
+                    } else part.text
+                    silent = text.isEmpty()
+                    if (!silent) {
+                        sentBytes = text.toByteArray().size
+                        http.checkActive()
+                        if (!allowed()) throw VoiceProblem(DENIED)
+                        ProviderApi.download(app, voice, text, 1f, file, http, profile)
+                    }
                     null
                 }
             } catch (failure: Exception) {
@@ -216,22 +285,36 @@ internal class PlatformSpeechQueue(
         }
 
         private fun complete(problem: String?) {
-            if (part.request !== this || closed) return
+            if (part.request !== this || closed) {
+                file.delete()
+                return
+            }
             audio.removeCallbacks(timeout)
             part.request = null
-            if (problem == null) {
+            val result = when {
+                problem != null -> http.failure?.name ?: "failed"
+                silent -> "no_speech"
+                else -> "ready"
+            }
+            ModuleFileLogger.i("CWMHook.Speech", "queue=$sequence part=${part.index} prefetch=$prefetch " +
+                "model=$model chars=${part.text.length} utf8=$sentBytes body=${http.bodySize} " +
+                "http=${http.status ?: 0} retry=${part.rejections} result=$result")
+            if (problem == null && silent) {
+                part.silent = true
+                file.delete()
+            } else if (problem == null) {
                 part.ready = file
             } else {
                 file.delete()
                 val retry = http.retryAfterMs
-                if (retry != null) backoff(part, retry) else part.problem = problem
+                if (retry != null) backoff(part, retry, problem) else part.problem = problem
             }
             pump()
         }
     }
 
     // 只自动重发明确遭到拒绝的请求。超时、断线和解析失败都可能已经扣费。
-    private fun backoff(part: Part, retry: Long) {
+    private fun backoff(part: Part, retry: Long, reason: String) {
         val now = SystemClock.elapsedRealtime()
         val delay = maxOf(retry, 1_000L shl part.rejections)
         if (throttle.profileId != voice.profileId) {
@@ -240,17 +323,21 @@ internal class PlatformSpeechQueue(
         }
         throttle.until = maxOf(throttle.until, now + delay.coerceAtMost(86_400_000L))
         throttle.serialUntil = throttle.until + 30_000L
-        if (++part.rejections > 2) part.problem = LIMITED
+        if (++part.rejections > 2 || delay > MAX_WAIT_MS) part.problem = reason
     }
 
     companion object {
+        private val nextSequence = AtomicInteger()
         const val DENIED = "阅读账号或语音授权已变更，请重新选择音色"
         private const val LIMITED = "语音服务请求过于频繁，请稍后继续"
         private const val MAX_WAIT_MS = 60_000L
         private const val SPACING_MS = 400L
+        private const val MAX_CONCURRENT = 2
 
         // 旧请求断开连接期间也占用原来的槽位。切书或重建输出不能突破并发上限。
-        private val workers = ThreadPoolExecutor(2, 2, 15L, TimeUnit.SECONDS, ArrayBlockingQueue<Runnable>(2)) { task: Runnable ->
+        private val workers = ThreadPoolExecutor(
+            MAX_CONCURRENT, MAX_CONCURRENT, 15L, TimeUnit.SECONDS, ArrayBlockingQueue<Runnable>(MAX_CONCURRENT),
+        ) { task: Runnable ->
             Thread(task, "CWMHook-SpeechSynthesis")
         }.apply { allowCoreThreadTimeOut(true) }
     }

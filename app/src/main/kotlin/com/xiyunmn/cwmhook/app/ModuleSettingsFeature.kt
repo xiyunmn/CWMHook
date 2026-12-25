@@ -6,7 +6,10 @@ import android.widget.FrameLayout
 import android.widget.Toast
 import com.xiyunmn.cwmhook.config.disclaimer.ModuleDisclaimerStore
 import com.xiyunmn.cwmhook.config.hidden.HiddenFeatureUnlockStore
+import com.xiyunmn.cwmhook.core.compose.ModuleComposeEnvironment
 import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
+import com.xiyunmn.cwmhook.core.runtime.ModuleLifetime
+import com.xiyunmn.cwmhook.core.runtime.ModuleViewTaskRegistry
 import com.xiyunmn.cwmhook.feature.advancedsearch.AdvancedSearchFeature
 import com.xiyunmn.cwmhook.feature.autosignin.AutoSignInFeature
 import com.xiyunmn.cwmhook.feature.bookdetail.BookDetailEnhanceFeature
@@ -31,6 +34,7 @@ import com.xiyunmn.cwmhook.ui.settings.ModuleSettingsPageWindow
 import com.xiyunmn.cwmhook.ui.settings.ModuleSettingsSession
 import io.github.libxposed.api.XposedModule
 import java.util.WeakHashMap
+import kotlinx.coroutines.flow.MutableStateFlow
 
 object ModuleSettingsFeature {
     private const val TAG = "CWMHook.ModuleSettings"
@@ -50,6 +54,39 @@ object ModuleSettingsFeature {
         closePanel = { activity, reason -> closeExistingSettings(activity, reason) },
     )
     private val attachedEntries = WeakHashMap<View, String>()
+    private val chapterBackupAllowed by lazy { MutableStateFlow(false) }
+    private var prepared = false
+
+    private fun prepareSettings(activity: Activity) {
+        if (prepared || !ModuleLifetime.beginTask()) return
+        prepared = true
+        val app = activity.applicationContext
+        try {
+            Thread({
+                try {
+                    android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+                    // 只预热当前进程的资源和偏好缓存。真正打开时仍按最新配置创建草稿。
+                    runCatching {
+                        ModuleComposeEnvironment.resources(app)
+                        if (ModuleDisclaimerStore.isAccepted(app)) {
+                            HiddenFeatureUnlockStore.isUnlocked(app)
+                            ModuleSettingsDraft.readLocal(app)
+                        }
+                    }.onFailure { ModuleFileLogger.w(TAG, "Cannot prepare settings resources", it) }
+                    // 框架检查会读取包元数据和 APK 目录，结果只在本代模块中复用。
+                    chapterBackupAllowed.value = XposedRuntimeGate.isRootFramework(app)
+                } catch (error: Throwable) {
+                    ModuleFileLogger.w(TAG, "Cannot resolve framework capabilities", error)
+                } finally {
+                    ModuleLifetime.finishTask()
+                }
+            }, "CWMHook-SettingsInit").start()
+        } catch (error: Throwable) {
+            prepared = false
+            ModuleLifetime.finishTask()
+            ModuleFileLogger.w(TAG, "Cannot schedule settings initialization", error)
+        }
+    }
 
     fun install(module: XposedModule, classLoader: ClassLoader) {
         hookInstaller.install(module, classLoader)
@@ -102,11 +139,15 @@ object ModuleSettingsFeature {
     }
 
     private fun onHostThemeChanged(reason: String) {
+        ModuleComposeEnvironment.refreshSkins()
         ListeningFeature.refreshTheme()
         ModuleSettingsPageWindow.refreshActiveThemes(reason)
     }
 
     private fun restoreSettingsIfNeeded(activity: Activity, reason: String) {
+        if (!prepared) ModuleViewTaskRegistry.postOnAnimation(activity.window.decorView) {
+            if (!activity.isFinishing && !activity.isDestroyed) prepareSettings(activity)
+        }
         ModuleSettingsPageWindow.restoreIfNeeded(
             activity = activity,
             createPage = ::createPage,
@@ -144,9 +185,9 @@ object ModuleSettingsFeature {
         entryPage: ModuleSettingsPage.Page = ModuleSettingsPage.Page.Overview,
         backgroundNightSlot: Boolean = false,
     ) {
+        prepareSettings(activity)
         if (!ModuleDisclaimerStore.isAccepted(activity)) {
-            val theme = PanelTheme.from(activity)
-            ModuleRiskDisclaimerDialog(activity, theme).show {
+            ModuleRiskDisclaimerDialog(activity).show {
                 if (ModuleDisclaimerStore.setAccepted(activity)) {
                     showSettings(activity, entryPage, backgroundNightSlot)
                 } else {
@@ -157,6 +198,7 @@ object ModuleSettingsFeature {
         }
         ModuleSettingsPageWindow.show(
             activity = activity,
+            animateFromReader = entryPage == ModuleSettingsPage.Page.ReaderBackground,
             createPage = { owner, overlay, theme, state ->
                 val initial = state ?: ModuleSettingsPage.RestoreState(
                     session = ModuleSettingsSession(ModuleSettingsDraft.readLocal(owner), backgroundNightSlot),
@@ -183,8 +225,9 @@ object ModuleSettingsFeature {
             theme = theme,
             session = session,
             hiddenFeaturesUnlocked = HiddenFeatureUnlockStore.isUnlocked(activity),
-            chapterBackupUnlockAllowed = XposedRuntimeGate.isRootFramework(activity),
+            chapterBackupUnlockAllowed = chapterBackupAllowed,
             restoreState = restored,
+            manualSignInRunning = AutoSignInFeature.manualInProgress,
             onManualAutoSignIn = {
                 AutoSignInFeature.triggerManual(activity)
             },
@@ -245,14 +288,16 @@ object ModuleSettingsFeature {
         ) {
             applySetting("library actions") { LibraryActionsFeature.applyRuntimeConfig(activity) }
         }
-        if (before.bookDetailBlur != after.bookDetailBlur || before.classicBookDetailTags != after.classicBookDetailTags) {
+        if (before.bookDetailBlur != after.bookDetailBlur || before.classicBookDetailTags != after.classicBookDetailTags ||
+            before.originalCover != after.originalCover
+        ) {
             applySetting("book detail enhance") { BookDetailEnhanceFeature.applyRuntimeConfig(activity) }
             if (before.bookDetailBlur != after.bookDetailBlur) {
                 applySetting("status bar detail sync") { ImmersiveStatusBarFeature.applyRuntimeConfig(activity) }
             }
         }
         if (saved.readerBackground != old.readerBackground) {
-            applySetting("reader background") { ReaderBackgroundFeature.applyRuntimeConfig(activity) }
+            applySetting("reader background") { ReaderBackgroundFeature.applyRuntimeConfig(activity, saved.readerBackground) }
         }
     }
 

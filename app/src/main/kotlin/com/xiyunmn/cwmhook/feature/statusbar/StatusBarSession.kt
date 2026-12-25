@@ -270,7 +270,11 @@ internal class StatusBarSession(
         }
     }
 
-    fun composeOverlays() { if (!closed && enabled()) renderer.setMask(overlays.composite()) }
+    val darkStatusIcons get() = renderer.darkStatusIcons
+
+    fun composeOverlays() {
+        if (!closed && enabled()) renderer.setMask(overlays.composite(), overlays.composite(forIcons = true))
+    }
 
     fun pageBounds(): Rect {
         val root = activity.findViewById<View>(android.R.id.content) ?: decor

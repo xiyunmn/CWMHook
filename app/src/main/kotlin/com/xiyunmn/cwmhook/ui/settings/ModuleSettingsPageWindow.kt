@@ -3,14 +3,19 @@ package com.xiyunmn.cwmhook.ui.settings
 import android.app.Activity
 import android.app.Dialog
 import android.content.res.Configuration
+import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
-import android.os.Build
 import android.view.KeyEvent
+import android.view.MotionEvent
+import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
 import android.view.Window
 import android.view.WindowManager
 import android.widget.FrameLayout
+import com.xiyunmn.cwmhook.core.compose.bindModuleWindow
+import com.xiyunmn.cwmhook.core.compose.useModulePageAnimation
+import com.xiyunmn.cwmhook.core.hostui.HostSkinPalette
 import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
 import com.xiyunmn.cwmhook.core.runtime.ModuleSystemBarFrame
 import com.xiyunmn.cwmhook.core.runtime.ModuleSystemBarWindows
@@ -29,6 +34,7 @@ object ModuleSettingsPageWindow {
     }
 
     interface RestorablePage : BackHandler {
+        fun refreshTheme(theme: PanelTheme)
         fun captureRestoreState(): Any?
     }
 
@@ -36,6 +42,7 @@ object ModuleSettingsPageWindow {
         activity: Activity,
         createPage: (Activity, FrameLayout, PanelTheme, Any?) -> View,
         restoreState: Any? = null,
+        animateFromReader: Boolean = false,
         onShown: (Activity) -> Unit,
         onReused: (Activity) -> Unit,
         onClosed: (String) -> Unit,
@@ -54,16 +61,21 @@ object ModuleSettingsPageWindow {
             pendingRestore = null
         }
 
-        val theme = PanelTheme.from(activity)
+        val skin = HostSkinPalette.from(activity)
+        val theme = PanelTheme.from(skin)
         val overlay = ModuleSystemBarFrame(activity).apply {
             isClickable = true
             isFocusable = true
             isFocusableInTouchMode = true
         }
-        // Key focus can belong to an editor field. Route back through the dialog itself.
-        val dialog = object : Dialog(activity, android.R.style.Theme_Material_NoActionBar) {
-            @Deprecated("Dialog back dispatch")
-            override fun onBackPressed() = handleBack(overlay, onClosed)
+        val openedAt = SystemClock.uptimeMillis()
+        val windowTheme = if (HostSkinPalette.readableTextOn(theme.panelBackground) == Color.BLACK) {
+            android.R.style.Theme_Material_Light_NoActionBar
+        } else android.R.style.Theme_Material_NoActionBar
+        val dialog = object : Dialog(activity, windowTheme) {
+            // 长按宿主入口的同一次手势可能在设置页上抬起。
+            override fun dispatchTouchEvent(event: MotionEvent): Boolean =
+                event.downTime < openedAt || super.dispatchTouchEvent(event)
         }.apply {
             ModuleSystemBarWindows.mark(window)
             requestWindowFeature(Window.FEATURE_NO_TITLE)
@@ -84,6 +96,10 @@ object ModuleSettingsPageWindow {
         activeWindows[activity] = holder
         dialog.setContentView(overlay, frameMatch())
         holder.configureWindow(theme)
+        if (animateFromReader) dialog.window?.useModulePageAnimation()
+        dialog.bindModuleWindow(activity, initialSkin = skin, previewBack = {
+            (holder.page as? ModuleSettingsPage)?.canPreviewWindowBack != false
+        }) { handleBack(overlay, onClosed) }
         dialog.setOnDismissListener {
             if (activeWindows[activity] === holder) {
                 activeWindows.remove(activity)
@@ -93,7 +109,13 @@ object ModuleSettingsPageWindow {
                 holder.onClosed(holder.closeReason)
             }
         }
-        dialog.show()
+        try {
+            dialog.show()
+        } catch (error: Throwable) {
+            activeWindows.remove(activity)
+            holder.detach()
+            throw error
+        }
         overlay.requestFocus()
         onShown(activity)
     }
@@ -156,7 +178,7 @@ object ModuleSettingsPageWindow {
         }
         pendingRestore = null
         ModuleViewTaskRegistry.post(activity.window.decorView, 80L) {
-                if (!activity.isFinishing && !activity.isDestroyedCompat()) {
+                if (!activity.isFinishing && !activity.isDestroyed) {
                     show(
                         activity = activity,
                         createPage = createPage,
@@ -226,15 +248,19 @@ object ModuleSettingsPageWindow {
         val theme = PanelTheme.from(holder.activity)
         val configuration = holder.activity.resources.configuration
         if (holder.theme == theme && holder.configuration == configuration) return
-        val state = holder.captureState()
-        val next = holder.createPage(holder.activity, holder.overlay, theme, state)
-        holder.overlay.removeAllViews()
+        val current = holder.page
+        if (current is RestorablePage && holder.configuration == configuration) {
+            current.refreshTheme(theme)
+        } else {
+            val next = holder.createPage(holder.activity, holder.overlay, theme, holder.captureState())
+            holder.overlay.removeView(current)
+            holder.configuration.setTo(configuration)
+            holder.page = next
+            holder.overlay.addView(next, frameMatch())
+            holder.overlay.requestFocus()
+        }
         holder.theme = theme
-        holder.configuration.setTo(configuration)
-        holder.page = next
-        holder.overlay.addView(holder.page, frameMatch())
         holder.configureWindow(theme)
-        holder.overlay.requestFocus()
         ModuleFileLogger.i(TAG, "Module settings page theme refreshed: reason=$reason activity=${holder.activity.javaClass.name}")
     }
 
@@ -243,10 +269,6 @@ object ModuleSettingsPageWindow {
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT,
         )
-    }
-
-    private fun Activity.isDestroyedCompat(): Boolean {
-        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN_MR1 && isDestroyed
     }
 
     private class Holder(
@@ -264,7 +286,8 @@ object ModuleSettingsPageWindow {
 
         fun configureWindow(theme: PanelTheme) {
             val window = dialog.window ?: return
-            window.setBackgroundDrawable(ColorDrawable(theme.panelBackground))
+            // 底色由安全区容器绘制，手势平移时露出下方的宿主窗口。
+            window.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
             window.setDimAmount(0f)
             overlay.configure(window, titleColor = theme.panelBackground, footerColor = theme.rowBackground)
         }

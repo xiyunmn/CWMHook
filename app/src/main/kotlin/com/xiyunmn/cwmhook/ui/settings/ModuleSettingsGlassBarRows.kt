@@ -1,203 +1,227 @@
 package com.xiyunmn.cwmhook.ui.settings
 
+import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.layout.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import com.xiyunmn.cwmhook.core.compose.ModuleGroup
+import io.github.suqi8.coui.kmp.basic.*
+import io.github.suqi8.coui.kmp.preference.*
+import com.composables.icons.lucide.R as Lucide
 import android.app.Activity
-import android.content.res.ColorStateList
 import android.os.Build
-import android.view.Gravity
-import android.view.View
-import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
-import android.widget.LinearLayout
-import android.widget.LinearLayout.LayoutParams
-import android.widget.SeekBar
-import android.widget.TextView
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.viewinterop.AndroidView
 import com.xiyunmn.cwmhook.config.glassbar.GlassBarDimensions
 import com.xiyunmn.cwmhook.config.glassbar.GlassBarsConfig
-import com.xiyunmn.cwmhook.core.hostui.ScrollingSeekBar
 import com.xiyunmn.cwmhook.ui.common.PanelTheme
-import com.xiyunmn.cwmhook.ui.common.blendColor
-import com.xiyunmn.cwmhook.ui.common.dp
-import com.xiyunmn.cwmhook.ui.common.roundRect
-import com.xiyunmn.cwmhook.ui.icons.IconType
+import com.xiyunmn.cwmhook.ui.settings.ModuleSettingsGlassBarRows.Scene
+import kotlin.math.roundToInt
 
-internal class ModuleSettingsGlassBarRows(
-    private val activity: Activity,
-    private val theme: PanelTheme,
-    private val rows: ModuleSettingsRows,
-    private val session: ModuleSettingsSession,
-    private val refresh: () -> Unit,
+internal object ModuleSettingsGlassBarRows {
+    enum class Scene(val label: String, val description: String) {
+        MAIN("主界面", "拖动选中胶囊切换页面"),
+        DETAIL("书籍详情", "订阅、阅读和加入书架"),
+        CATALOG("目录", "独立目录和阅读侧栏"),
+    }
+}
+
+@Composable
+internal fun ColumnScope.GlassBarControls(
+    activity: Activity,
+    theme: PanelTheme,
+    session: ModuleSettingsSession,
+    scroll: ScrollState,
+    menu: SettingsMenu,
 ) {
-    enum class Scene(val label: String, val icon: IconType) {
-        MAIN("主界面", IconType.BOTTOM_TAB),
-        DETAIL("书籍详情", IconType.BOOK),
-        CATALOG("目录", IconType.ORDER),
+    var scene by remember(session) { mutableStateOf(session.glassScene) }
+    var config by remember(session) { mutableStateOf(session.draft.glassBars) }
+    val panel = remember(activity, theme, session) {
+        movableContentOf<Modifier, Scene, GlassBarsConfig> { modifier, current, values ->
+            Column(modifier) {
+                val size = values.dimensions(current)
+                // 正常档位保持紧凑；大底距和大高度同时使用时为回弹留出 8dp。
+                val gap = if (size.bottomGapDp < 0) 28 else size.bottomGapDp
+                val previewHeight = maxOf(96, size.heightDp + gap + 8).dp
+                SegmentButton(
+                    items = Scene.entries.map { it.label },
+                    selectedIndex = current.ordinal,
+                    onSelectedIndexChange = {
+                        scene = Scene.entries[it]
+                        session.glassScene = scene
+                    },
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                )
+                AndroidView(
+                    factory = { GlassBarPreviewHost(activity, theme, session.draft) },
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(previewHeight),
+                    onRelease = { it.release() },
+                    update = { it.show(current, values) },
+                )
+            }
+        }
     }
-
-    private val scene = session.glassScene
-    private var config: GlassBarsConfig
-        get() = session.draft.glassBars
-        set(value) { session.draft.glassBars = value }
-    private val size get() = when (scene) {
-        Scene.MAIN -> config.main
-        Scene.DETAIL -> config.detail
-        Scene.CATALOG -> config.catalog
-    }
-    private val preview = GlassBarPreview(activity, theme, scene, session.draft)
-    private var restoreRow: View? = null
-
-    fun render(header: ModuleSettingsRows) {
-        val selector = row()
-        Scene.entries.forEach { location ->
-            val selected = location == scene
-            val button = label(location.label, if (selected) theme.buttonText else theme.text).apply {
-                background = roundRect(if (selected) theme.accent else theme.panelBackground, px(11).toFloat())
-                gravity = Gravity.CENTER
-                isSelected = selected
-                minimumHeight = px(36)
-                setOnClickListener {
-                    if (!selected) {
-                        session.glassScene = location
-                        refresh()
-                    }
+    BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
+        val compact = maxHeight < 300.dp && maxWidth > 360.dp
+        val settings: @Composable (Modifier) -> Unit = { modifier ->
+            Column(modifier.verticalScroll(scroll).padding(top = 8.dp)) {
+                GlassSettings(scene, config, menu) {
+                    session.draft.glassBars = it
+                    config = it
                 }
             }
-            selector.addView(button, LayoutParams(0, WRAP_CONTENT, 1f).apply {
-                if (location != Scene.MAIN) marginStart = px(6)
-            })
         }
-        header.addCardContent(selector)
-        header.addCardContent(preview)
-        rows.endGroup()
-        val enabled = when (scene) {
-            Scene.MAIN -> config.mainEnabled
-            Scene.DETAIL -> config.detailEnabled
-            Scene.CATALOG -> config.catalogEnabled
-        }
-        val description = when (scene) {
-            Scene.MAIN -> "拖动选中胶囊切换页面"
-            Scene.DETAIL -> "订阅、阅读和加入书架"
-            Scene.CATALOG -> "独立目录和阅读侧栏，兼容章节导出"
-        }
-        toggle("启用" + scene.label + "悬浮底栏", description, enabled, scene.icon) {
-            when (scene) {
-                Scene.MAIN -> copy(mainEnabled = !mainEnabled)
-                Scene.DETAIL -> copy(detailEnabled = !detailEnabled)
-                Scene.CATALOG -> copy(catalogEnabled = !catalogEnabled)
-            }.copy(enabled = true)
-        }
-        if (!config.enabled) {
-            restoreRow = rows.addActionRow("恢复已选底栏", "总开关已关闭，点此恢复已选位置", IconType.POWER) {
-                config = config.copy(enabled = true)
-                updatePreview()
+        if (compact) {
+            Row(Modifier.fillMaxSize()) {
+                panel(Modifier.weight(1f), scene, config)
+                settings(Modifier.weight(1f).fillMaxHeight())
             }
-        }
-        val height = slider("高度", size.heightDp, GlassBarDimensions.MIN_HEIGHT..GlassBarDimensions.MAX_HEIGHT, " dp") {
-            resize(size.copy(heightDp = it))
-        }
-        val auto = GlassBarDimensions.AUTO_WIDTH_TICK
-        val width = slider("宽度", size.widthPercent.takeIf { it > 0 } ?: auto, auto..GlassBarDimensions.MAX_WIDTH, "%", auto) {
-            resize(size.copy(widthPercent = if (it == auto) 0 else it))
-        }
-        val gap = slider("底部间距", size.bottomGapDp, -1..GlassBarDimensions.MAX_GAP, " dp", -1) {
-            resize(size.copy(bottomGapDp = it))
-        }
-        if (scene == Scene.MAIN) {
-            rows.addSectionTitle("主界面交互")
-            slider("点击切换速度", config.speedPercent, 25..175) { config = config.copy(speedPercent = it) }
-            slider("选中胶囊大小", config.capsulePercent, 75..125) {
-                config = config.copy(capsulePercent = it)
-            }
-            slider("拖动强度", config.dragPercent, 0..200) { config = config.copy(dragPercent = it) }
-            toggle("拖动触感", "跨过标签和松手选定时振动", config.haptics, IconType.DRAG) { copy(haptics = !haptics) }
-        }
-        rows.addSectionTitle("共用材质与动效")
-        if (Build.VERSION.SDK_INT >= 33) {
-            slider("背景模糊", config.blurRadiusDp, 0..14, " dp") { config = config.copy(blurRadiusDp = it) }
-            slider("玻璃折射", config.refractionPercent, 0..200) { config = config.copy(refractionPercent = it) }
-            slider("边缘高光", config.highlightPercent, 0..200) { config = config.copy(highlightPercent = it) }
-            slider("悬浮阴影", config.shadowPercent, 0..200) { config = config.copy(shadowPercent = it) }
-            toggle("重力感应光照", "高光随设备倾斜移动", config.tilt, IconType.TILT) { copy(tilt = !tilt) }
         } else {
-            rows.addInfoRow("半透明样式", "Android 13 及以上支持完整玻璃效果")
-        }
-        slider("玻璃染色", config.surfacePercent, 0..100) { config = config.copy(surfacePercent = it) }
-        toggle("按压反馈", "底栏按压回弹，关闭后仍可拖动切换", config.press, IconType.SPRING) { copy(press = !press) }
-        rows.addActionRow("还原当前尺寸", "仅重置" + scene.label + "底栏的高度、宽度和间距", IconType.RESET) {
-            resize(GlassBarDimensions())
-            height.progress = size.heightDp - GlassBarDimensions.MIN_HEIGHT
-            width.progress = size.widthPercent - auto
-            gap.progress = size.bottomGapDp + 1
-            updatePreview()
+            Column(Modifier.fillMaxSize()) {
+                panel(Modifier.fillMaxWidth(), scene, config)
+                settings(Modifier.weight(1f).fillMaxWidth())
+            }
         }
     }
+}
 
-    private fun updatePreview() {
-        if (config.enabled) {
-            restoreRow?.let(rows::removeRow)
-            restoreRow = null
-        }
-        preview.update(config)
+private fun GlassBarsConfig.dimensions(scene: Scene) = when (scene) {
+    Scene.MAIN -> main
+    Scene.DETAIL -> detail
+    Scene.CATALOG -> catalog
+}
+
+@Composable
+private fun GlassSettings(scene: Scene, config: GlassBarsConfig, menu: SettingsMenu, change: (GlassBarsConfig) -> Unit) {
+    val size = config.dimensions(scene)
+    val enabled = when (scene) {
+        Scene.MAIN -> config.mainEnabled
+        Scene.DETAIL -> config.detailEnabled
+        Scene.CATALOG -> config.catalogEnabled
     }
-
-    private fun resize(next: GlassBarDimensions) {
-        config = when (scene) {
+    fun resize(next: GlassBarDimensions) {
+        change(when (scene) {
             Scene.MAIN -> config.copy(main = next)
             Scene.DETAIL -> config.copy(detail = next)
             Scene.CATALOG -> config.copy(catalog = next)
-        }
-    }
-
-    private fun slider(
-        title: String, initial: Int, range: IntRange, unit: String = "%", auto: Int? = null, change: (Int) -> Unit,
-    ): SeekBar {
-        fun format(value: Int) = if (value == auto) "自动" else value.toString() + unit
-        val amount = label(format(initial), theme.text).apply { gravity = Gravity.END or Gravity.CENTER_VERTICAL }
-        val bar = ScrollingSeekBar(activity).apply {
-            contentDescription = title
-            max = range.last - range.first
-            progress = initial - range.first
-            thumbTintList = ColorStateList.valueOf(theme.accent)
-            progressTintList = ColorStateList.valueOf(theme.accent)
-            progressBackgroundTintList = ColorStateList.valueOf(blendColor(theme.subText, theme.rowBackground, 0.26f))
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
-                    val value = progress + range.first
-                    amount.text = format(value)
-                    if (!fromUser) return
-                    change(value)
-                    preview.update(config)
-                }
-                override fun onStartTrackingTouch(seekBar: SeekBar) = Unit
-                override fun onStopTrackingTouch(seekBar: SeekBar) = Unit
-            })
-        }
-        rows.addCardContent(row().apply {
-            addView(label(title, theme.text), px(90), WRAP_CONTENT)
-            addView(bar, LayoutParams(0, px(40), 1f))
-            addView(amount, px(52), WRAP_CONTENT)
         })
-        return bar
     }
-
-    private fun toggle(title: String, subtitle: String, checked: Boolean, icon: IconType, next: GlassBarsConfig.() -> GlassBarsConfig) {
-        lateinit var control: ModuleSettingsToggleIconView
-        control = checkNotNull(rows.addOverviewRow(title, subtitle, checked, onToggle = {
-            config = config.next()
-            control.checked = !control.checked
-            updatePreview()
-        }, onOpen = null, icon = icon))
+    ModuleGroup {
+        CardListGroup {
+            item {
+                SettingsSwitchRow(
+                    title = "启用${scene.label}底栏",
+                    summary = if (!config.enabled && config.enabledCount > 0) "开启后同时恢复已选底栏" else scene.description,
+                    checked = config.enabled && enabled,
+                    onCheckedChange = { checked ->
+                        val next = when (scene) {
+                            Scene.MAIN -> config.copy(mainEnabled = checked)
+                            Scene.DETAIL -> config.copy(detailEnabled = checked)
+                            Scene.CATALOG -> config.copy(catalogEnabled = checked)
+                        }
+                        change(next.copy(enabled = true))
+                    },
+                )
+            }
+            item {
+                SettingsActionRow("恢复默认设置", Lucide.drawable.lucide_ic_ruler) {
+                    val scope = if (scene == Scene.MAIN) "尺寸、位置和主界面交互" else "尺寸和位置"
+                    menu.confirm("恢复默认设置", "将${scene.label}底栏的${scope}恢复为默认值。", "恢复") {
+                        val defaults = GlassBarsConfig()
+                        if (scene == Scene.MAIN) {
+                            change(config.copy(
+                                main = defaults.main,
+                                speedPercent = defaults.speedPercent,
+                                capsulePercent = defaults.capsulePercent,
+                                dragPercent = defaults.dragPercent,
+                                haptics = defaults.haptics,
+                            ))
+                        } else resize(defaults.dimensions(scene))
+                    }
+                }
+            }
+        }
     }
-
-    private fun row() = LinearLayout(activity).apply {
-        gravity = Gravity.CENTER_VERTICAL
-        isBaselineAligned = false
-        setPadding(px(12), px(4), px(12), px(4))
+    ModuleGroup("尺寸与位置") {
+        CardListGroup {
+            slider("高度", size.heightDp, GlassBarDimensions.MIN_HEIGHT..GlassBarDimensions.MAX_HEIGHT, " dp") {
+                resize(size.copy(heightDp = it))
+            }
+            val auto = GlassBarDimensions.AUTO_WIDTH_TICK
+            val width = if (size.widthPercent == 0) auto else size.widthPercent
+            slider("宽度", width, auto..GlassBarDimensions.MAX_WIDTH, auto = auto) {
+                resize(size.copy(widthPercent = if (it == auto) 0 else it))
+            }
+            slider("底部间距", size.bottomGapDp, -1..GlassBarDimensions.MAX_GAP, " dp", auto = -1) {
+                resize(size.copy(bottomGapDp = it))
+            }
+        }
     }
-
-    private fun label(title: String, color: Int) = TextView(activity).apply {
-        text = title
-        textSize = 14f
-        setTextColor(color)
+    if (scene == Scene.MAIN) {
+        ModuleGroup("主界面交互") {
+            CardListGroup {
+                slider("点击切换速度", config.speedPercent, 25..175) { change(config.copy(speedPercent = it)) }
+                slider("选中胶囊大小", config.capsulePercent, 75..125) { change(config.copy(capsulePercent = it)) }
+                slider("拖动强度", config.dragPercent, 0..200) { change(config.copy(dragPercent = it)) }
+                item {
+                    SettingsSwitchRow(
+                        title = "拖动触感", summary = "跨过标签和松手时振动",
+                        checked = config.haptics, onCheckedChange = { change(config.copy(haptics = it)) },
+                    )
+                }
+            }
+        }
     }
+    ModuleGroup("共用玻璃效果") {
+        CardListGroup {
+            if (Build.VERSION.SDK_INT >= 33) {
+                slider("背景模糊", config.blurRadiusDp, 0..14, " dp") { change(config.copy(blurRadiusDp = it)) }
+                slider("玻璃折射", config.refractionPercent, 0..200) { change(config.copy(refractionPercent = it)) }
+                slider("玻璃染色", config.surfacePercent, 0..100) { change(config.copy(surfacePercent = it)) }
+                slider("边缘高光", config.highlightPercent, 0..200) { change(config.copy(highlightPercent = it)) }
+                slider("悬浮阴影", config.shadowPercent, 0..200) { change(config.copy(shadowPercent = it)) }
+                item {
+                    SettingsSwitchRow(
+                        title = "重力感应光照", summary = "高光随设备倾斜移动",
+                        checked = config.tilt, onCheckedChange = { change(config.copy(tilt = it)) },
+                    )
+                }
+            } else {
+                item { BasicComponent(title = "半透明样式", summary = "Android 13 及以上支持完整玻璃效果") }
+                slider("玻璃染色", config.surfacePercent, 0..100) { change(config.copy(surfacePercent = it)) }
+            }
+            item {
+                SettingsSwitchRow(
+                    title = "按压反馈", summary = "关闭后仍可拖动切换",
+                    checked = config.press, onCheckedChange = { change(config.copy(press = it)) },
+                )
+            }
+        }
+    }
+}
 
-    private fun px(value: Int) = dp(activity, value)
+private fun CardListGroupScope.slider(
+    title: String,
+    value: Int,
+    range: IntRange,
+    unit: String = "%",
+    auto: Int? = null,
+    change: (Int) -> Unit,
+) {
+    item(key = title) {
+        SliderPreference(
+            title = title,
+            insideMargin = settingsRowInsets,
+            value = value.toFloat(),
+            valueText = if (value == auto) "自动" else "$value$unit",
+            valueRange = range.first.toFloat()..range.last.toFloat(),
+            showKeyPoints = false,
+            material = false,
+            onValueChange = {
+                val next = it.roundToInt().coerceIn(range)
+                if (next != value) change(next)
+            },
+        )
+    }
 }

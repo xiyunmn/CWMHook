@@ -10,6 +10,8 @@ import java.util.Locale
 
 /** 目录和播放共用同一套引擎身份与音色选择规则。 */
 internal object DeviceEngine {
+    const val ACCESSIBILITY_SOURCE = "engine:com.oplus.ttsaccessibilityengine:"
+
     /** Android 的系统连接可能在首次 shutdown 之后才收到服务会话，此时需要释放迟到的绑定。 */
     class Connection(context: Context, pkg: String?, onInit: (Int) -> Unit) : AutoCloseable {
         @Volatile private var listener: ((Int) -> Unit)? = onInit

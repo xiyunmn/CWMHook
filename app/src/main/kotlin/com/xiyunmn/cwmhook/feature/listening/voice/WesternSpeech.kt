@@ -73,7 +73,8 @@ internal object WesternSpeech {
             else -> invalid("不支持该语音平台")
         }
         val matches = tones.filter {
-            it.name.contains(term, true) || it.id.contains(term, true) || it.language.contains(term, true)
+            it.name.contains(term, true) || it.id.contains(term, true) || it.language.contains(term, true) ||
+                it.gender?.label?.contains(term) == true
         }
         val start = ((page - 1L) * PAGE_SIZE).coerceAtMost(matches.size.toLong()).toInt()
         val end = minOf(start + PAGE_SIZE, matches.size)
@@ -205,7 +206,8 @@ internal object WesternSpeech {
                 }
             }
         }
-        return ProviderTone(id, model.string("title").ifBlank { id }, language, sample)
+        val gender = VoiceGender.parse(model.string("gender")) ?: VoiceGender.fromTags(model.optJSONArray("tags"))
+        return ProviderTone(id, model.string("title").ifBlank { id }, language, sample, gender)
     }
 
     private fun miniMaxResult(bytes: ByteArray): JSONObject {
@@ -248,14 +250,18 @@ internal object WesternSpeech {
                     if (key == "system_voice") miniMaxLanguage(id) else ""
                 }
                 val desc = voice.optJSONArray("description")
+                val gender = VoiceGender.parse(voice.string("gender")) ?: VoiceGender.fromTags(desc)
                 val info = buildList {
                     add(category)
                     if (language.isNotEmpty()) add(language)
                     if (desc != null) {
-                        for (j in 0 until desc.length()) (desc.opt(j) as? String)?.let { add(it) }
+                        for (j in 0 until desc.length()) {
+                            val tag = desc.opt(j) as? String ?: continue
+                            if (gender == null || VoiceGender.parse(tag) == null) add(tag)
+                        }
                     }
                 }
-                tones[id] = ProviderTone(id, name, info.joinToString(" · "))
+                tones[id] = ProviderTone(id, name, info.joinToString(" · "), gender = gender)
             }
         }
         http.checkActive()

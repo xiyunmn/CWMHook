@@ -1,216 +1,104 @@
 package com.xiyunmn.cwmhook.feature.advancedsearch
 
-import android.graphics.Color
-import android.graphics.drawable.ColorDrawable
-import android.text.SpannableString
-import android.text.Spanned
-import android.text.style.ForegroundColorSpan
-import android.util.TypedValue
-import android.view.Gravity
-import android.view.MotionEvent
-import android.view.View
-import android.view.ViewConfiguration
-import android.view.ViewGroup
-import android.view.ViewGroup.LayoutParams.MATCH_PARENT
-import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
-import android.widget.AbsListView
-import android.widget.BaseAdapter
+import android.app.Activity
+import android.os.Handler
+import android.os.Looper
 import android.widget.ImageView
-import android.widget.LinearLayout
-import android.widget.ListView
 import android.widget.Toast
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import com.xiyunmn.cwmhook.R
 import com.xiyunmn.cwmhook.core.XposedCompat
-import com.xiyunmn.cwmhook.core.hostui.HostActionUi
+import com.composables.icons.lucide.R as Lucide
+import com.xiyunmn.cwmhook.core.compose.ModuleIcon
+import io.github.suqi8.coui.kmp.basic.ButtonDefaults
+import io.github.suqi8.coui.kmp.basic.TextButton
+import io.github.suqi8.coui.kmp.squircle.squircleClip
+import io.github.suqi8.coui.kmp.basic.InfiniteProgressIndicator
+import io.github.suqi8.coui.kmp.basic.Text
+import io.github.suqi8.coui.kmp.theme.COUITheme
 import java.math.BigDecimal
 import java.math.RoundingMode
 import kotlin.math.abs
 
 internal class AdvancedSearchResults(
-    private val ui: AdvancedSearchViews,
+    private val activity: Activity,
     private val session: AdvancedSearchSession,
     private val canPreload: () -> Boolean,
 ) {
-    data class Position(val id: String, val index: Int, val top: Int)
-    data class ScrollState(
-        val pending: Boolean,
-        val mainPosition: Position?,
-        val pendingPosition: Position?,
-    )
-
-    val view = ui.column()
-    private val slop = ViewConfiguration.get(ui.activity).scaledTouchSlop
-    private var preloadArmed = false
-    private var preloadPosted = false
-    private var queuedAtEnd = false
-    private var touchedBook: String? = null
-    private val list: ListView = object : ListView(ui.activity) {
-        private var startX = 0f
-        private var startY = 0f
-        private var moved = false
-
-        override fun dispatchTouchEvent(event: MotionEvent): Boolean {
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    stopPreload()
-                    val position = pointToPosition(event.x.toInt(), event.y.toInt())
-                    touchedBook = rows.items.getOrNull(position)?.id
-                    startX = event.x
-                    startY = event.y
-                    moved = false
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    val dy = startY - event.y
-                    if (!moved && abs(dy) > slop && abs(dy) > abs(event.x - startX)) {
-                        moved = true
-                        userScrolled = true
-                        preloadArmed = dy > 0 && !state.continuous
-                        if (ui.keyboardVisible(this)) ui.hideKeyboard(rootView)
-                    }
-                }
-                MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> {
-                    moved = true
-                    touchedBook = null
-                    stopPreload()
-                }
-            }
-            val handled = super.dispatchTouchEvent(event)
-            // 结果少于一屏时没有实际滚动，仍接受一次明确的上滑。
-            if (preloadArmed) considerPreload()
-            return handled
-        }
-    }
-    private val summary = ui.label("", 12, ui.colors.secondaryText)
-    private val paths = ui.label("", 12, ui.colors.secondaryText)
-    private val progress = ui.row()
-    private val scan = ui.action("持续查找") { scanMore() }
-    private val toggle = ui.action("") {
-        if (!closed && state.pending.isNotEmpty()) switchList(!pending)
-    }
-    private val stop = ui.action("停止", ui.negative) {
-        if (!closed && state.loading && !XposedCompat.isRetiring()) {
-            stopPreload()
-            session.cancel()
-        }
-    }
-    private val actions = ui.row()
-    private val footer = ui.action("") { scanMore() }
-    private val rows = BookAdapter()
-    private var state = AdvancedSearchState()
-    private var mainPosition: Position? = null
-    private var pendingPosition: Position? = null
-    private var pending = false
-    private var userScrolled = false
+    private val main = Handler(Looper.getMainLooper())
+    private var state by mutableStateOf(AdvancedSearchState())
+    private var pending by mutableStateOf(false)
+    private var expanded by mutableStateOf(false)
+    private var confirmedList = LazyListState()
+    private var pendingList = LazyListState()
+    private val list get() = if (pending) pendingList else confirmedList
+    private val books get() = if (pending) state.pending else state.books
     private var closed = false
+    private var armed = false
+    private var queuedAtEnd = false
+    private var posted = false
     private val preload = Runnable {
-        preloadPosted = false
-        if (!preloadArmed || closed || !canPreload() || !list.isShown || state.loading ||
-            !state.hasMore || state.error != null || !nearEnd()
+        posted = false
+        if (!armed || closed || !canPreload() || state.loading || !state.hasMore ||
+            state.error != null || !nearEnd()
         ) return@Runnable
-        preloadArmed = false
+        armed = false
         session.loadMore()
     }
 
-    init {
-        with(ui) {
-            view.addView(actions.apply {
-                pad(12)
-                summary.apply {
-                    maxLines = 1
-                    setAutoSizeTextTypeUniformWithConfiguration(10, 12, 1, TypedValue.COMPLEX_UNIT_SP)
-                    setOnClickListener {
-                        progress.showIf(progress.visibility != View.VISIBLE)
-                        showCount()
-                    }
-                }
-                addView(summary, flex(dp(40)))
-                // 计数增减、切到待核实、请求结束都不能让右侧两个触控区换位。
-                toggle.apply {
-                    textSize = 12f
-                    setSingleLine()
-                    pad(3)
-                }
-                stop.apply {
-                    setSingleLine()
-                    pad(3)
-                    background = HostActionUi.ripplePillDrawable(
-                        Color.TRANSPARENT, HostActionUi.withAlpha(negative, 0x26), dp(18).toFloat(),
-                    )
-                }
-                addView(toggle, dp(94), dp(40))
-                addView(stop, dp(52), dp(40))
-            }, MATCH_PARENT, WRAP_CONTENT)
-            progress.apply {
-                pad(12)
-                addView(strip(row().apply { addView(paths) }), flex())
-                addView(scan.apply { textSize = 13f })
-            }
-            progress.showIf(false)
-            view.addView(progress, MATCH_PARENT, WRAP_CONTENT)
-            list.apply {
-                cacheColorHint = Color.TRANSPARENT
-                divider = ColorDrawable(colors.divider)
-                dividerHeight = 1
-                selector = ColorDrawable(HostActionUi.withAlpha(colors.primaryText, 0x10))
-                addFooterView(footer)
-                adapter = rows
-                setRecyclerListener { (it as? BookRow)?.clear() }
-                setOnGenericMotionListener { _, event ->
-                    if (event.action == MotionEvent.ACTION_SCROLL) {
-                        userScrolled = true
-                        preloadArmed = event.getAxisValue(MotionEvent.AXIS_VSCROLL) < 0 && !state.continuous
-                        considerPreload()
-                    }
-                    false
-                }
-                setOnScrollListener(object : AbsListView.OnScrollListener {
-                    override fun onScrollStateChanged(view: AbsListView, scrollState: Int) {
-                        if (scrollState == AbsListView.OnScrollListener.SCROLL_STATE_IDLE && !preloadPosted) {
-                            preloadArmed = false
-                        }
-                    }
-
-                    override fun onScroll(view: AbsListView, first: Int, visible: Int, total: Int) {
-                        considerPreload()
-                    }
-                })
-                setOnItemClickListener { _, row, position, _ ->
-                    val book = rows.items.getOrNull(position) ?: return@setOnItemClickListener
-                    // 并发补查可能在按下和抬起间改变排序，不能打开替换到同一行的另一部书。
-                    val pressed = touchedBook
-                    touchedBook = null
-                    if ((row as? BookRow)?.bookId != book.id || pressed != null && pressed != book.id) {
-                        return@setOnItemClickListener
-                    }
-                    if (closed || XposedCompat.isRetiring()) return@setOnItemClickListener
-                    stopPreload()
-                    hideKeyboard(view.rootView)
-                    if (!session.openBook(book)) {
-                        Toast.makeText(activity, "无法打开作品详情", Toast.LENGTH_SHORT).show()
-                    }
-                }
-            }
-            view.addView(list, remaining())
-        }
+    private fun nearEnd(): Boolean {
+        val visible = list.layoutInfo.visibleItemsInfo
+        val last = visible.lastOrNull()?.index ?: return false
+        return books.lastIndex - last <= maxOf(8, visible.size * 2)
     }
 
-    // 大列表提前约两屏补查。小列表即使滑不动，也接受一次明确的上滑意图。
-    private fun nearEnd() = rows.count - 1 - list.lastVisiblePosition <= maxOf(8, list.childCount * 2)
-
     private fun considerPreload() {
-        if (!preloadArmed || preloadPosted || !nearEnd()) return
+        if (!armed || posted || !nearEnd()) return
         if (state.loading) {
             queuedAtEnd = !state.continuous
-            preloadArmed = false
-            return
+            armed = false
+        } else {
+            posted = main.post(preload)
         }
-        preloadPosted = list.post(preload)
     }
 
     fun stopPreload() {
-        preloadArmed = false
+        armed = false
         queuedAtEnd = false
-        if (preloadPosted) list.removeCallbacks(preload)
-        preloadPosted = false
+        if (posted) main.removeCallbacks(preload)
+        posted = false
     }
 
     private fun scanMore() {
@@ -222,44 +110,17 @@ internal class AdvancedSearchResults(
         }
     }
 
-    private fun View.showAction(available: Boolean) {
-        if (!available && isEnabled) {
-            cancelPendingInputEvents()
-            isPressed = false
-        }
-        isEnabled = available
-        visibility = if (available) View.VISIBLE else View.INVISIBLE
-    }
-
-    private fun position(): Position? {
-        // 首屏补查可能把更相关的书排到前面。只有主动向下浏览后才跟随旧书。
-        if (!userScrolled || !list.canScrollVertically(-1)) return null
-        val row = list.getChildAt(0) as? BookRow ?: return null
-        return Position(row.bookId, list.firstVisiblePosition, row.top - list.paddingTop)
-    }
-
-    fun save(): ScrollState = if (pending) ScrollState(true, mainPosition, position())
-        else ScrollState(false, position(), pendingPosition)
-
-    fun restore(saved: ScrollState) {
+    private fun switchList(showPending: Boolean) {
         stopPreload()
-        pending = saved.pending && state.pending.isNotEmpty()
-        mainPosition = saved.mainPosition
-        pendingPosition = saved.pendingPosition
-        render(if (pending) pendingPosition else mainPosition)
+        pending = showPending
     }
+
+    val showingPending get() = pending
 
     fun back(): Boolean {
         if (!pending) return false
         switchList(false)
         return true
-    }
-
-    private fun switchList(showPending: Boolean) {
-        stopPreload()
-        if (pending) pendingPosition = position() else mainPosition = position()
-        pending = showPending
-        render(if (pending) pendingPosition else mainPosition)
     }
 
     fun update(next: AdvancedSearchState) {
@@ -270,189 +131,388 @@ internal class AdvancedSearchResults(
         if (next.query != previous.query || next.loading != previous.loading || next.continuous || next.error != null) {
             stopPreload()
         }
+        if (next.query != previous.query) {
+            pending = false
+            confirmedList = LazyListState()
+            pendingList = LazyListState()
+        } else {
+            // 已经向下浏览时交给书籍 ID 锚定。停留在顶部时应展示补查后排到最前的新书。
+            if (previous.books !== next.books) keepTop(confirmedList)
+            if (previous.pending !== next.pending) keepTop(pendingList)
+            if (pending && next.pending.isEmpty()) switchList(false)
+        }
         state = next
-        when {
-            next.query != previous.query -> restore(ScrollState(false, null, null))
-            pending && next.pending.isEmpty() -> switchList(false)
-            else -> render(position(), keepScroll = true)
-        }
+        if (next.pages == 0 && !next.loading && !next.hasMore) expanded = false
         if (queued) {
-            preloadArmed = true
-            preloadPosted = list.post(preload)
+            armed = true
+            posted = main.post(preload)
         }
     }
 
-    private fun showCount() {
-        val count = if (pending) "待核实 ${state.pending.size}" else "符合 ${state.books.size}"
-        val arrow = if (progress.visibility == View.VISIBLE) "▴" else "▾"
-        summary.text = "$count 本 · 已查 ${state.candidates} 本 $arrow"
-        summary.contentDescription = "$count 本，已查 ${state.pages} 页、${state.candidates} 本，${paths.text}"
-    }
-
-    private fun render(anchor: Position?, keepScroll: Boolean = false) = with(ui) {
-        val books = if (pending) state.pending else state.books
-        paths.text = state.pathProgress.filterNot { it.endsWith(" 0 页") }.joinToString("    ")
-        val hasStats = state.pages > 0 || state.loading || state.hasMore
-        if (!hasStats) progress.showIf(false)
-        showCount()
-        actions.showIf(hasStats)
-        scan.text = if (state.continuous) "持续查找中…" else "持续查找"
-        scan.isEnabled = !state.continuous
-        scan.showIf(state.hasMore && state.error == null)
-        toggle.text = if (pending) "返回结果 ›" else "待核实 ${state.pending.size} ›"
-        toggle.showAction(state.pending.isNotEmpty())
-        stop.showAction(state.loading)
-        val footerText = when {
-            state.error != null -> state.error.orEmpty().removeSuffix("，请重试") + " · 重试"
-            state.continuous -> "正在持续查找…"
-            state.loading -> "正在查找…"
-            state.hasMore && books.isEmpty() -> "暂未找到匹配作品，点此持续查找"
-            state.hasMore -> "持续查找"
-            books.isNotEmpty() -> "已到底"
-            state.pages == 0 && !state.hasMore -> "输入关键词，或展开筛选条件查找作品"
-            state.query.bookId.isNotEmpty() && state.pending.isEmpty() ->
-                "已查的 ${state.candidates} 本作品中，暂无符合该 ID 和筛选条件的作品"
-            else -> "已查作品中没有符合条件的结果"
-        }
-        footer.text = footerText
-        footer.isEnabled = !state.loading && (state.hasMore || state.error != null)
-        footer.setTextColor(if (footer.isEnabled) warm else colors.secondaryText)
-        footer.textSize = 13f
-        footer.pad(12, if (books.isEmpty()) 28 else 12)
-
-        if (keepScroll && rows.items === books && rows.keyword == state.query.keyword) return@with
-        rows.items = books
-        rows.keyword = state.query.keyword
-        rows.notifyDataSetChanged()
-        val index = if (anchor == null) 0 else books.indexOfFirst { it.id == anchor.id }
-            .takeIf { it >= 0 } ?: anchor.index.coerceAtMost(books.lastIndex.coerceAtLeast(0))
-        if (!keepScroll) userScrolled = anchor != null
-        if (!keepScroll || anchor == null || anchor.index != index) {
-            list.setSelectionFromTop(index, anchor?.top ?: 0)
+    private fun keepTop(scroll: LazyListState) {
+        if (scroll.firstVisibleItemIndex == 0 && scroll.firstVisibleItemScrollOffset == 0) {
+            scroll.requestScrollToItem(0)
         }
     }
 
     fun close() {
         closed = true
         stopPreload()
-        for (index in 0 until list.childCount) (list.getChildAt(index) as? BookRow)?.clear()
-        list.setRecyclerListener(null)
-        list.setOnScrollListener(null)
-        list.setOnGenericMotionListener(null)
-        list.adapter = null
     }
 
-    private inner class BookAdapter : BaseAdapter() {
-        var items = emptyList<SearchBook>()
-        var keyword = ""
-        override fun getCount() = items.size
-        override fun getItem(position: Int) = items[position]
-        override fun getItemId(position: Int) = position.toLong()
-        override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
-            val row = convertView as? BookRow ?: BookRow()
-            row.bind(items[position])
-            return row
+    @Composable
+    fun Content(modifier: Modifier = Modifier, compactHeader: (@Composable () -> Unit)? = null) {
+        val focus = LocalFocusManager.current
+        val scroll = list
+        val entries = books
+        val query = state.query
+        val now = state
+        LaunchedEffect(scroll) {
+            snapshotFlow { scroll.layoutInfo.visibleItemsInfo.lastOrNull()?.index to scroll.isScrollInProgress }
+                .collect { (_, moving) ->
+                    considerPreload()
+                    if (!moving && !posted) armed = false
+                }
+        }
+        Column(modifier.fillMaxWidth()) {
+            if (now.pages > 0 || now.loading || now.hasMore) {
+                Summary()
+            }
+            LazyColumn(
+                state = scroll,
+                contentPadding = PaddingValues(start = 11.dp, end = 11.dp, top = 10.dp, bottom = 16.dp),
+                modifier = Modifier.weight(1f).fillMaxWidth().pointerInput(scroll) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        stopPreload()
+                        var moved = false
+                        do {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            if (event.changes.size > 1) {
+                                stopPreload()
+                                break
+                            }
+                            val pointer = event.changes.firstOrNull { it.id == down.id } ?: break
+                            val delta = pointer.position - down.position
+                            if (!moved && abs(delta.y) > viewConfiguration.touchSlop && abs(delta.y) > abs(delta.x)) {
+                                moved = true
+                                focus.clearFocus()
+                                armed = delta.y < 0 && !state.continuous
+                            }
+                            // 不足一屏时同样响应明确上滑，无需等列表产生位移。
+                            if (armed) considerPreload()
+                        } while (pointer.pressed)
+                        if (!scroll.isScrollInProgress && !posted) armed = false
+                    }
+                }.pointerInput(scroll) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            if (event.type != PointerEventType.Scroll) continue
+                            val dy = event.changes.firstOrNull()?.scrollDelta?.y ?: continue
+                            armed = dy > 0 && !state.continuous
+                            considerPreload()
+                        }
+                    }
+                },
+            ) {
+                if (compactHeader != null) item(key = "filters") { compactHeader() }
+                if (pending) item(key = "pending") {
+                    SearchHint("条件信息不完整，暂未计入符合结果", Modifier.padding(start = 4.dp, bottom = 8.dp))
+                }
+                itemsIndexed(entries, key = { _, book -> "book:${book.id}" }) { index, book ->
+                    BookCard(book, query, index == 0, index == entries.lastIndex) {
+                        if (!closed && !XposedCompat.isRetiring() && book in books && state.query == query) {
+                            stopPreload()
+                            focus.clearFocus()
+                            if (!session.openBook(book)) {
+                                Toast.makeText(activity, R.string.advanced_search_open_failed, Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                }
+                item(key = "footer") { Footer(entries.isEmpty()) }
+            }
         }
     }
 
-    private inner class BookRow : LinearLayout(ui.activity) {
-        var bookId = ""
-            private set
-        private var boundBook: SearchBook? = null
-        private var boundQuery: AdvancedSearchQuery? = null
-        private val cover = ImageView(ui.activity)
-        private val title = ui.label("", 16, bold = true)
-        private val meta = ui.label("", 12, ui.colors.secondaryText)
-        private val details = ui.label("", 12, ui.colors.secondaryText)
-        private val highlights = ui.label("", 12, ui.warm)
-        private val intro = ui.label("", 13, ui.colors.secondaryText)
-        private val tags = ui.label("", 12, ui.warm)
-
-        init {
-            with(ui) {
-                gravity = Gravity.TOP
-                pad(13, 11)
-                cover.apply {
-                    scaleType = ImageView.ScaleType.CENTER_CROP
-                    background = HostActionUi.pillDrawable(colors.mainBackground, radiusPx = dp(5).toFloat())
-                    clipToOutline = true
-                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                }
-                addView(cover, LayoutParams(dp(68), dp(93)).apply { marginEnd = dp(11) })
-                val column = column()
-                for (line in listOf(title, meta, details, highlights, intro, tags)) {
-                    line.maxLines = if (line === intro) 2 else 1
-                    column.addView(line, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
-                        if (line !== title) topMargin = dp(4)
-                    })
-                }
-                addView(column, flex())
-            }
-        }
-
-        fun clear() {
-            boundBook = null
-            boundQuery = null
-            session.clearCover(cover)
-        }
-
-        fun bind(book: SearchBook) = with(ui) {
-            // 追加分页时，首屏仍在原位的行可沿用当前排版和封面请求。
-            if (boundQuery === state.query && boundBook == book) return@with
-            boundBook = book
-            boundQuery = state.query
-            bookId = book.id
-            session.loadCover(cover, book)
-            title.text = highlight(book.title, SearchField.TITLE, book)
-            val count = book.pages?.let { "${it}页" } ?: book.words?.let(::shortWordCount)
-            val status = book.finished?.let { if (it) "已完结" else "连载中" }
-            val price = book.paid?.let { if (it) "VIP" else "免费" }
-            val author = book.author.ifBlank { "未知作者" }
-            fun byline(size: String?) = listOfNotNull(author, size, status, price).joinToString(" · ")
-            meta.text = highlight(byline(count), SearchField.AUTHOR, book)
-            meta.contentDescription = if (book.pages == null && book.words != null) byline("${book.words}字") else null
-            val query = state.query
-            val chapter = book.chapterTitle.takeIf { query.chapterTitle.isNotBlank() && it.isNotBlank() }
-            details.text = listOfNotNull(chapter, book.category?.name, book.updated?.let { "$it 更新" }).joinToString(" · ")
-            details.showIf(details.text.isNotBlank())
-            val selectedMetrics = linkedSetOf<SearchMetric>()
-            if (query.localOrder.byMetric) selectedMetrics.add(query.sortMetric)
-            selectedMetrics.addAll(query.ranges.keys)
-            val values = buildList {
-                if (query.bookId.isNotEmpty()) add("ID ${book.id}")
-                if (query.bookSource.isNotEmpty()) {
-                    normalizeBookSource(book.bookSource).takeIf(String::isNotBlank)?.let(::add)
-                }
-                if (query.originalAuthor != null) {
-                    book.originalAuthor?.let { add(if (it) "原创作者" else "UP主") }
-                }
-                for (metric in selectedMetrics) {
-                    if (metric == SearchMetric.COMIC_PAGES && book.pages != null) continue
-                    book.metrics[metric]?.let { add("${metric.label} $it") }
+    @Composable
+    private fun Summary() {
+        val scheme = COUITheme.colorScheme
+        val ink = searchInk()
+        val count = if (pending) "待核实 ${state.pending.size}" else "符合 ${state.books.size}"
+        val paths = state.pathProgress.filterNot { it.endsWith(" 0 页") }
+        val description = "$count 本，已查 ${state.pages} 页、${state.candidates} 本，${paths.joinToString("，")}"
+        val label = searchHintStyle().copy(fontSize = 12.sp)
+        Column(Modifier.fillMaxWidth().background(scheme.cardBackground).padding(horizontal = 12.dp)) {
+            Spacer(Modifier.fillMaxWidth().height(.5.dp).background(scheme.divider))
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val narrow = maxWidth / LocalDensity.current.fontScale < 310.dp
+                val stopWidth = if (narrow) 40.dp else 58.dp
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        Modifier.weight(1f).heightIn(min = 40.dp)
+                            .semantics { contentDescription = description }
+                            .clickable { expanded = !expanded },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "$count 本 · 已查 ${state.candidates} 本",
+                            Modifier.weight(1f, fill = false),
+                            style = label, color = scheme.labelSecondary,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        )
+                        ModuleIcon(
+                            if (expanded) Lucide.drawable.lucide_ic_chevron_up else Lucide.drawable.lucide_ic_chevron_down,
+                            Modifier.padding(start = 3.dp).size(14.dp), tint = scheme.labelSecondary,
+                        )
+                    }
+                    if (state.pending.isNotEmpty()) {
+                        Row(
+                            Modifier.width(if (narrow) 74.dp else 86.dp).heightIn(min = 40.dp)
+                                .clickable { switchList(!pending) },
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                        ) {
+                            val target = if (pending) stringResource(R.string.advanced_search_return)
+                                else "待核实 ${state.pending.size}"
+                            Text(target, Modifier.weight(1f, fill = false), style = label, color = ink, maxLines = 2)
+                            ModuleIcon(Lucide.drawable.lucide_ic_chevron_right, Modifier.size(13.dp), tint = ink)
+                        }
+                    }
+                    // 加载结束后保留停止键的位置，避免手指落到刚移动过来的待核实入口。
+                    if (state.loading) {
+                        val stop = stringResource(R.string.advanced_search_stop)
+                        Row(
+                            Modifier.width(stopWidth).heightIn(min = 40.dp).clickable {
+                                if (!closed && state.loading && !XposedCompat.isRetiring()) {
+                                    stopPreload()
+                                    session.cancel()
+                                }
+                            },
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterHorizontally),
+                        ) {
+                            ModuleIcon(
+                                Lucide.drawable.lucide_ic_circle_stop, Modifier.size(16.dp),
+                                description = stop.takeIf { narrow }, tint = scheme.error,
+                            )
+                            if (!narrow) Text(stop, style = label, color = scheme.error)
+                        }
+                    } else if (state.pending.isNotEmpty()) Spacer(Modifier.width(stopWidth))
                 }
             }
-            highlights.text = values.joinToString(" · ")
-            highlights.showIf(values.isNotEmpty())
-            val description = book.description.replace('\n', ' ').trim()
-            val match = if (SearchField.DESCRIPTION in book.matchedFields) description.indexOf(rows.keyword, 0, true) else -1
-            val snippet = if (match > 18) "…" + description.drop(match - 12) else description
-            intro.text = highlight(snippet, SearchField.DESCRIPTION, book)
-            intro.showIf(snippet.isNotBlank())
-            tags.text = book.tags.tagLabels(query.includeTags, book.preferredHits).joinToString("  ·  ")
-            tags.showIf(book.tags.isNotEmpty())
-        }
-
-        private fun highlight(text: String, field: SearchField, book: SearchBook): CharSequence {
-            val keyword = rows.keyword
-            if (keyword.isEmpty() || field !in book.matchedFields) return text
-            val result = SpannableString(text)
-            var at = text.indexOf(keyword, ignoreCase = true)
-            while (at >= 0) {
-                val end = at + keyword.length
-                result.setSpan(ForegroundColorSpan(ui.warm), at, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                at = text.indexOf(keyword, end, ignoreCase = true)
+            if (expanded) {
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 36.dp).padding(bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        paths.joinToString("    "),
+                        Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                        style = label, color = scheme.labelSecondary, maxLines = 1,
+                    )
+                    if (state.continuous) {
+                        InfiniteProgressIndicator(size = 14.dp)
+                        Text("持续查找中", style = label, color = scheme.labelSecondary)
+                    } else if (state.hasMore && state.error == null) {
+                        TextButton(
+                            stringResource(R.string.advanced_search_more), ::scanMore,
+                            minWidth = 0.dp, minHeight = 34.dp, cornerRadius = 17.dp,
+                            insideMargin = PaddingValues(horizontal = 12.dp),
+                            textStyle = searchHintStyle(),
+                            colors = ButtonDefaults.textButtonColors(color = scheme.secondary, textColor = ink),
+                        )
+                    }
+                }
             }
-            return result
+        }
+    }
+
+    @Composable
+    private fun Footer(empty: Boolean) {
+        val message = when {
+            state.error != null -> state.error.orEmpty().removeSuffix("，请重试") + " · 重试"
+            state.continuous -> "正在持续查找…"
+            state.loading -> "正在查找…"
+            state.hasMore && empty -> "暂未找到匹配作品，点此持续查找"
+            state.hasMore -> stringResource(R.string.advanced_search_more)
+            !empty -> "已到底"
+            state.pages == 0 -> "输入关键词，或展开筛选条件查找作品"
+            state.query.bookId.isNotEmpty() && state.pending.isEmpty() ->
+                "已查的 ${state.candidates} 本作品中，暂无符合该 ID 和筛选条件的作品"
+            else -> "已查作品中没有符合条件的结果"
+        }
+        val enabled = !state.loading && (state.hasMore || state.error != null)
+        Row(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable(enabled = enabled, onClick = ::scanMore)
+                .padding(horizontal = 8.dp, vertical = if (empty) 28.dp else 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (state.loading) InfiniteProgressIndicator(size = 18.dp)
+            Text(
+                message,
+                style = searchHintStyle(),
+                color = if (enabled) searchInk() else COUITheme.colorScheme.labelSecondary,
+                textAlign = TextAlign.Center,
+            )
+        }
+    }
+
+    @Composable
+    private fun BookCard(
+        book: SearchBook,
+        query: AdvancedSearchQuery,
+        first: Boolean,
+        last: Boolean,
+        onClick: () -> Unit,
+    ) {
+        val scheme = COUITheme.colorScheme
+        val accent = searchInk()
+        val muted = scheme.labelSecondary
+        val small = searchHintStyle().copy(fontSize = 12.sp)
+        val top = if (first) 18.dp else 0.dp
+        val bottom = if (last) 18.dp else 0.dp
+        Column(
+            Modifier.fillMaxWidth().squircleClip(top, top, bottom, bottom)
+                .background(scheme.cardBackground).clickable(onClick = onClick),
+        ) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 13.dp),
+                horizontalArrangement = Arrangement.spacedBy(11.dp),
+            ) {
+                key(book.cover) {
+                    AndroidView(
+                        factory = {
+                            ImageView(activity).apply {
+                                scaleType = ImageView.ScaleType.CENTER_CROP
+                                session.loadCover(this, book)
+                            }
+                        },
+                        modifier = Modifier.size(68.dp, 93.dp).clip(RoundedCornerShape(7.dp))
+                            .background(scheme.container8),
+                        onReset = null,
+                        onRelease = session::clearCover,
+                        update = {},
+                    )
+                }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        highlight(book.title, SearchField.TITLE, book, query.keyword, accent),
+                        style = searchTextStyle(), color = scheme.labelPrimary, fontWeight = FontWeight.Medium,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                    val count = book.pages?.let { "${it}页" } ?: book.words?.let(::shortWordCount)
+                    val status = book.finished?.let { if (it) "已完结" else "连载中" }
+                    val price = book.paid?.let { if (it) "VIP" else "免费" }
+                    val author = book.author.ifBlank { "未知作者" }
+                    val fullCount = if (book.pages == null && book.words != null) "${book.words}字" else count
+                    val byline = listOfNotNull(author, fullCount, status, price).joinToString(" · ")
+                    Row(
+                        Modifier.fillMaxWidth().semantics { contentDescription = byline },
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            highlight(author, SearchField.AUTHOR, book, query.keyword, accent),
+                            Modifier.weight(1f, fill = false), style = small, color = muted,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                        if (count != null || status != null) {
+                            Text(listOfNotNull(count, status).joinToString(" · ", prefix = "· "), style = small,
+                                color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        if (price != null) BookBadge(price, if (book.paid == false) accent else null)
+                    }
+                    val chapter = book.chapterTitle.takeIf { query.chapterTitle.isNotBlank() && it.isNotBlank() }
+                    val details = listOfNotNull(chapter, book.category?.name, book.updated?.let { "$it 更新" })
+                    if (details.isNotEmpty()) {
+                        Text(details.joinToString(" · "), style = small, color = muted,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    val values = metricLabels(book, query)
+                    if (values.isNotEmpty()) {
+                        Text(values.joinToString(" · "), style = small, color = accent,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                    val description = book.description.replace('\n', ' ').trim()
+                    if (description.isNotBlank()) {
+                        val match = if (SearchField.DESCRIPTION in book.matchedFields) {
+                            description.indexOf(query.keyword, ignoreCase = true)
+                        } else -1
+                        val snippet = if (match > 18) "…" + description.drop(match - 12) else description
+                        Text(
+                            highlight(snippet, SearchField.DESCRIPTION, book, query.keyword, accent),
+                            style = searchHintStyle(), color = muted, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (book.tags.isNotEmpty()) {
+                        val labels = remember(book.tags, query.includeTags, book.preferredHits) {
+                            book.tags.tagLabels(query.includeTags, book.preferredHits)
+                        }
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth().padding(top = 3.dp),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            maxLines = 1,
+                        ) {
+                            for (label in labels) {
+                                val ink = when {
+                                    label.startsWith("★ ") -> searchInk(scheme.orange)
+                                    label.startsWith("✓ ") -> accent
+                                    else -> null
+                                }
+                                BookBadge(label, ink)
+                            }
+                        }
+                    }
+                }
+            }
+            if (!last) {
+                Spacer(Modifier.padding(start = 91.dp, end = 12.dp).fillMaxWidth().height(.5.dp).background(scheme.divider))
+            }
+        }
+    }
+
+    @Composable
+    private fun BookBadge(label: String, color: Color?) {
+        val scheme = COUITheme.colorScheme
+        Text(
+            label,
+            Modifier.background(color?.copy(alpha = .12f) ?: scheme.container8, RoundedCornerShape(5.dp))
+                .padding(horizontal = 5.dp, vertical = 1.dp),
+            color = color ?: scheme.labelSecondary,
+            style = searchHintStyle().copy(fontSize = 11.sp, lineHeight = 16.sp),
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+private fun metricLabels(book: SearchBook, query: AdvancedSearchQuery): List<String> = buildList {
+    if (query.bookId.isNotEmpty()) add("ID ${book.id}")
+    if (query.bookSource.isNotEmpty()) {
+        normalizeBookSource(book.bookSource).takeIf(String::isNotBlank)?.let(::add)
+    }
+    if (query.originalAuthor != null) book.originalAuthor?.let { add(if (it) "原创作者" else "UP主") }
+    val selectedMetrics = linkedSetOf<SearchMetric>()
+    if (query.localOrder.byMetric) selectedMetrics.add(query.sortMetric)
+    selectedMetrics.addAll(query.ranges.keys)
+    for (metric in selectedMetrics) {
+        if (metric == SearchMetric.COMIC_PAGES && book.pages != null) continue
+        book.metrics[metric]?.let { add("${metric.label} $it") }
+    }
+}
+
+private fun highlight(text: String, field: SearchField, book: SearchBook, keyword: String, color: Color): AnnotatedString {
+    if (keyword.isEmpty() || field !in book.matchedFields) return AnnotatedString(text)
+    return buildAnnotatedString {
+        append(text)
+        var at = text.indexOf(keyword, ignoreCase = true)
+        while (at >= 0) {
+            val end = at + keyword.length
+            addStyle(SpanStyle(color = color), at, end)
+            at = text.indexOf(keyword, end, ignoreCase = true)
         }
     }
 }

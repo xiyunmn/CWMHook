@@ -19,6 +19,7 @@ import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.ViewTreeObserver
 import android.widget.LinearLayout
 import android.widget.TextView
+import com.xiyunmn.cwmhook.config.readerbg.ReaderBackgroundConfig
 import com.xiyunmn.cwmhook.config.readerbg.ReaderBackgroundConfigStore
 import com.xiyunmn.cwmhook.config.readerbg.ReaderBgPreset
 import com.xiyunmn.cwmhook.config.readerbg.ReaderBgType
@@ -188,7 +189,8 @@ object ReaderBackgroundFeature {
         install(module, classLoader)
     }
 
-    fun applyRuntimeConfig(context: Context) {
+    fun applyRuntimeConfig(context: Context, saved: ReaderBackgroundConfig? = null) {
+        if (context is Activity && saved != null) openSheets[context]?.applySavedConfig(saved)
         if (resolveActivePreset(context)?.type != ReaderBgType.IMAGE) ReaderBackgroundRenderer.clear()
         readers.values.toList().forEach { it.refresh() }
         settingButtons.keys.toList().forEach { btn ->
@@ -512,10 +514,8 @@ object ReaderBackgroundFeature {
         val sheet = ReaderBackgroundQuickSheet(
             activity = activity,
             onChanged = { applyRuntimeConfig(activity) },
-            onOpenFullManager = { night ->
-                onOpenFullManager?.invoke(activity, night)
-                openSheets.remove(activity)?.dismiss()
-            },
+            onOpenFullManager = { night -> onOpenFullManager?.invoke(activity, night) },
+            onClosed = { closed -> openSheets.remove(activity, closed) },
         )
         openSheets[activity] = sheet
         sheet.show()

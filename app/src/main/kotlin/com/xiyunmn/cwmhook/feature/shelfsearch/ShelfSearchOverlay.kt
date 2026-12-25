@@ -12,6 +12,7 @@ import android.view.animation.PathInterpolator
 import android.widget.RelativeLayout
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
+import com.xiyunmn.cwmhook.feature.bottomtab.BottomTabHostResolver
 import com.xiyunmn.cwmhook.host.bookshelf.ShelfTitle
 import kotlin.math.roundToInt
 
@@ -27,6 +28,9 @@ internal class ShelfSearchOverlay(
     private val frame = Rect()
     private val position = IntArray(2)
     private val previousFocus = window.currentFocus
+    private val tabs = title.activity.takeIf(BottomTabHostResolver::isMainFrame)
+        ?.let(BottomTabHostResolver::findMainTabGroup)
+    private var tabsHiddenBySearch = false
     private val hidden = listOf(title.filterRow, title.listView).associateWith { it.importantForAccessibility }
     private var observer: ViewTreeObserver? = null
     private var back: AutoCloseable? = null
@@ -94,6 +98,7 @@ internal class ShelfSearchOverlay(
             val height = parent.resources.displayMetrics.heightPixels
             keyboard = frame.height() in 1 until (height * 0.75f).toInt()
         }
+        updateTabs(keyboard)
         // 标题栏下沿始终是布局原点。键盘开合时只移动绘制位置，避免逐帧重排列表。
         val topMargin = (title.bar.bottom - parent.paddingTop).coerceAtLeast(0)
         val offset = if (keyboard) 0 else (title.filterRow.top - parent.paddingTop - topMargin).coerceAtLeast(0)
@@ -112,6 +117,18 @@ internal class ShelfSearchOverlay(
         if (!revealed && root.isLaidOut) {
             revealed = true
             panel.revealFrom(title.filterRow.findViewWithTag(SHELF_SEARCH_BUTTON_TAG))
+        }
+    }
+
+    // 主窗口会随输入法缩短。隐藏原 Tab 组，玻璃背景和前景会同步跟随其可见性。
+    private fun updateTabs(keyboard: Boolean) {
+        val bar = tabs ?: return
+        if (keyboard && bar.visibility == View.VISIBLE) {
+            tabsHiddenBySearch = true
+            bar.visibility = View.GONE
+        } else if (!keyboard && tabsHiddenBySearch) {
+            tabsHiddenBySearch = false
+            if (bar.visibility == View.GONE) bar.visibility = View.VISIBLE
         }
     }
 
@@ -141,6 +158,7 @@ internal class ShelfSearchOverlay(
             tree.removeOnGlobalLayoutListener(this)
         }
         observer = null
+        updateTabs(keyboard = false)
         back?.close()
         back = null
         panel.dispose()

@@ -1,5 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">CWMHook</string>
+    <string name="module_compose_identity" translatable="false">CWMHook.Compose.Resources</string>
+    <string name="module_back">返回</string>
+    <string name="tag_search_title">在「%1$s」中搜索</string>
+    <string name="tag_search_hint">输入书名或关键词</string>
+    <string name="tag_search_submit">搜索</string>
     <string name="module_description">刺猬猫阅读增强模块，支持高级搜索、第三方听书、阅读定制和自动签到\n模块入口：长按书架页或阅读页的“更多”按钮</string>
 </resources>

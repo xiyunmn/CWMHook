@@ -20,10 +20,11 @@ internal class OnlineSource private constructor(
     val name: String,
     val domain: String,
     val json: String,
+    val gender: VoiceGender?,
 ) {
     val isLocal: Boolean get() = domain.startsWith("http://")
 
-    fun voice(id: String) = ListeningVoice(id, name, onlineJson = json)
+    fun voice(id: String) = ListeningVoice(id, name, onlineJson = json, gender = gender)
 
     fun exported(): JSONObject = Rule(parseVoiceJson(json) as JSONObject).exported()
 
@@ -34,7 +35,7 @@ internal class OnlineSource private constructor(
         fun parse(obj: JSONObject): OnlineSource {
             val rule = Rule(obj)
             rule.render("文", 1f)
-            return OnlineSource(rule.name, rule.origin, obj.toString())
+            return OnlineSource(rule.name, rule.origin, obj.toString(), VoiceGender.parse(obj.optString("gender")))
         }
 
         fun render(json: String, text: String, speed: Float): SpeechPayload {

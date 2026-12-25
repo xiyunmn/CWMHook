@@ -4,6 +4,8 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Rect
+import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
@@ -12,6 +14,10 @@ import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager.LayoutParams as WindowParams
 import android.widget.FrameLayout
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.window.DialogWindowProvider
 import com.xiyunmn.cwmhook.core.hostui.HostSkinPalette
 import java.util.WeakHashMap
 
@@ -27,17 +33,44 @@ object ModuleSystemBarWindows {
 }
 
 /** Full-screen module dialogs own their insets independently of the underlying Activity. */
-internal class ModuleSystemBarFrame(context: Context) : FrameLayout(context) {
+internal class ModuleSystemBarFrame(
+    context: Context,
+    private val applyInsetsPadding: Boolean = true,
+) : FrameLayout(context), DialogWindowProvider {
+    override lateinit var window: Window
+        private set
+    // COUI 的根浮层铺满整个窗口，只有页面内容使用这组安全边距。
+    var contentInsets by mutableStateOf(Rect())
+        private set
     private val statusFill = Paint()
+    private var configured = false
+    private var transparent = false
+    private var darkStatusIcons = false
+    private var darkNavigationIcons = false
 
     init {
         setWillNotDraw(false)
     }
 
+    // 浮动面板也会使用安全区容器。只有明确标记的全屏窗口才接管尺寸和系统栏。
+    fun bindWindow(window: Window, skin: HostSkinPalette, transparent: Boolean) {
+        this.window = window
+        this.transparent = transparent
+        if (transparent) {
+            ModuleSystemBarWindows.mark(window)
+            window.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        }
+        if (ModuleSystemBarWindows.contains(window) && (!configured || transparent)) {
+            configure(window, skin.mainBackground, skin.rowBackground)
+        }
+    }
+
     @Suppress("DEPRECATION")
     fun configure(window: Window, titleColor: Int, footerColor: Int) {
-        statusFill.color = titleColor
-        setBackgroundColor(footerColor)
+        this.window = window
+        configured = true
+        statusFill.color = if (transparent) Color.TRANSPARENT else titleColor
+        setBackgroundColor(if (transparent) Color.TRANSPARENT else footerColor)
         invalidate()
 
         window.setLayout(MATCH_PARENT, MATCH_PARENT)
@@ -48,14 +81,12 @@ internal class ModuleSystemBarFrame(context: Context) : FrameLayout(context) {
         window.addFlags(WindowParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
         window.statusBarColor = Color.TRANSPARENT
         window.navigationBarColor = Color.TRANSPARENT
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            window.navigationBarDividerColor = Color.TRANSPARENT
-            window.attributes = window.attributes.apply {
-                layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    WindowParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
-                } else {
-                    WindowParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-                }
+        window.navigationBarDividerColor = Color.TRANSPARENT
+        window.attributes = window.attributes.apply {
+            layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                WindowParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            } else {
+                WindowParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -63,17 +94,13 @@ internal class ModuleSystemBarFrame(context: Context) : FrameLayout(context) {
             window.isNavigationBarContrastEnforced = false
         }
 
-        val darkStatusIcons = HostSkinPalette.readableTextOn(titleColor) == Color.BLACK
-        val darkNavigationIcons = HostSkinPalette.readableTextOn(footerColor) == Color.BLACK
+        darkStatusIcons = HostSkinPalette.readableTextOn(titleColor) == Color.BLACK
+        darkNavigationIcons = HostSkinPalette.readableTextOn(footerColor) == Color.BLACK
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             window.setDecorFitsSystemWindows(false)
             window.setSoftInputMode(WindowParams.SOFT_INPUT_ADJUST_NOTHING)
-            val status = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
-            val navigation = WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
-            var appearance = 0
-            if (darkStatusIcons) appearance = appearance or status
-            if (darkNavigationIcons) appearance = appearance or navigation
-            window.insetsController?.setSystemBarsAppearance(appearance, status or navigation)
+            // DecorView 挂载前由 PendingInsetsController 记录，随首帧提交给系统栏。
+            applyIconAppearance()
         } else {
             window.setSoftInputMode(WindowParams.SOFT_INPUT_ADJUST_RESIZE)
             val decor = window.decorView
@@ -84,32 +111,58 @@ internal class ModuleSystemBarFrame(context: Context) : FrameLayout(context) {
             if (darkNavigationIcons) flags = flags or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
             decor.systemUiVisibility = flags
         }
+        if (isAttachedToWindow) requestApplyInsets()
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        if (configured && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) applyIconAppearance()
         requestApplyInsets()
+    }
+
+    @android.annotation.TargetApi(Build.VERSION_CODES.R)
+    private fun applyIconAppearance() {
+        val status = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+        val navigation = WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+        var appearance = 0
+        if (darkStatusIcons) appearance = appearance or status
+        if (darkNavigationIcons) appearance = appearance or navigation
+        val controller = window.decorView.windowInsetsController ?: return
+        val mask = status or navigation
+        if (!isAttachedToWindow || (controller.systemBarsAppearance and mask) != appearance) {
+            controller.setSystemBarsAppearance(appearance, mask)
+        }
     }
 
     @Suppress("DEPRECATION")
     override fun onApplyWindowInsets(insets: WindowInsets): WindowInsets {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        // 全屏遮罩绘制到系统栏下方，由 Compose 在面板内部处理安全区。
+        if (!applyInsetsPadding) return insets
+        val next = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             // getInsets takes the maximum on each edge, including where the IME covers navigation.
             val safe = insets.getInsets(
                 WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime(),
             )
-            setPadding(safe.left, safe.top, safe.right, safe.bottom)
+            Rect(safe.left, safe.top, safe.right, safe.bottom)
         } else {
             // With adjustResize, the legacy system window insets already include the visible IME.
-            val cutout = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) insets.displayCutout else null
-            setPadding(
+            val cutout = insets.displayCutout
+            Rect(
                 maxOf(insets.systemWindowInsetLeft, cutout?.safeInsetLeft ?: 0),
                 maxOf(insets.systemWindowInsetTop, cutout?.safeInsetTop ?: 0),
                 maxOf(insets.systemWindowInsetRight, cutout?.safeInsetRight ?: 0),
                 maxOf(insets.systemWindowInsetBottom, cutout?.safeInsetBottom ?: 0),
             )
         }
+        if (next != contentInsets) {
+            contentInsets = next
+            invalidate()
+        }
         return insets
     }
 
     override fun onDraw(canvas: Canvas) {
         // The frame background extends the footer behind bottom and side navigation bars.
-        canvas.drawRect(0f, 0f, width.toFloat(), paddingTop.toFloat(), statusFill)
+        canvas.drawRect(0f, 0f, width.toFloat(), contentInsets.top.toFloat(), statusFill)
     }
 }

@@ -2,6 +2,7 @@ package com.xiyunmn.cwmhook.ui.bottomtab
 
 import com.xiyunmn.cwmhook.config.bottomtab.BottomTabConfig
 import com.xiyunmn.cwmhook.config.bottomtab.BottomTabConfigStore
+import com.xiyunmn.cwmhook.feature.bottomtab.DesiredBottomTabState
 
 class BottomTabPanelState(
     val order: MutableList<String>,
@@ -46,12 +47,8 @@ class BottomTabPanelState(
 
     companion object {
         fun from(config: BottomTabConfig): BottomTabPanelState {
-            val order = config.order.toMutableList()
-            val visible = config.order.filterNot { config.hidden.contains(it) }.toMutableSet()
-            if (visible.isEmpty()) {
-                visible.add(BottomTabConfigStore.DEFAULT_ORDER.first())
-            }
-            return BottomTabPanelState(order, visible, config.version)
+            val current = DesiredBottomTabState.from(config)
+            return BottomTabPanelState(current.order.toMutableList(), current.visibleKeys.toMutableSet(), config.version)
         }
     }
 }

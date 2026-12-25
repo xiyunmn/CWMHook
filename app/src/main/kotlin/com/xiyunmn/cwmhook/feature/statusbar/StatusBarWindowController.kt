@@ -54,6 +54,9 @@ internal class StatusBarWindowController(private val window: Window) : AutoClose
     ) else null
     private var surface: StatusBarSurface? = null
     private var mask = Color.TRANSPARENT
+    private var iconMask = Color.TRANSPARENT
+    var darkStatusIcons: Boolean? = null
+        private set
     private var overlay: SurfaceDrawable? = null
     private val decorLayout = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
         // Initial layout and rotation can happen after a reader surface was registered.
@@ -104,9 +107,10 @@ internal class StatusBarWindowController(private val window: Window) : AutoClose
         if (!closed && surface is StatusBarSurface.LiveReaderDrawer) drawerDrawable.invalidateSelf()
     }
 
-    fun setMask(next: Int) {
-        if (closed || mask == next) return
+    fun setMask(next: Int, appearance: Int = next) {
+        if (closed || mask == next && iconMask == appearance) return
         mask = next
+        iconMask = appearance
         val current = surface ?: return
         if (isReader(current)) {
             present()
@@ -155,7 +159,7 @@ internal class StatusBarWindowController(private val window: Window) : AutoClose
 
     private fun updateIcons(current: StatusBarSurface) {
         val reader = isReader(current)
-        val combined = (current as? StatusBarSurface.Solid)?.color?.let { StatusBarComposition.over(mask, it) }
+        val combined = (current as? StatusBarSurface.Solid)?.color?.let { StatusBarComposition.over(iconMask, it) }
         val drawer = when (current) {
             is StatusBarSurface.ReaderDrawer -> current
             is StatusBarSurface.LiveReaderDrawer -> current.source.frame()
@@ -170,14 +174,15 @@ internal class StatusBarWindowController(private val window: Window) : AutoClose
             current is StatusBarSurface.ReaderBody -> current.backdrop.iconBackground
             else -> null
         }
-        val iconColor = base?.let { StatusBarComposition.over(mask, it) } ?: combined
+        val iconColor = base?.let { StatusBarComposition.over(iconMask, it) } ?: combined
         val darkIcons = when {
-            current is StatusBarSurface.Image -> current.lightIcons && Color.alpha(mask) < 120
+            current is StatusBarSurface.Image -> current.lightIcons && Color.alpha(iconMask) < 120
             iconColor == null -> false
             // Pick the higher contrast of black and white for custom reader surfaces.
             backdrop != null -> Color.luminance(iconColor) > 0.179f
             else -> Color.luminance(iconColor) > 0.55f
         }
+        darkStatusIcons = darkIcons
         // Change only the icon bit on legacy readers. Fullscreen and navigation stay host-owned.
         if (!reader || (backdrop != null && Build.VERSION.SDK_INT < 30)) {
             legacyIcons.set(if (darkIcons) View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR else 0)
@@ -277,6 +282,7 @@ internal class StatusBarWindowController(private val window: Window) : AutoClose
 
     private fun clearReaderSurface() {
         surface = null
+        darkStatusIcons = null
         readerOverlayOnly = false
         removeOverlay()
         removeReaderObserver()
@@ -333,6 +339,43 @@ internal class StatusBarWindowController(private val window: Window) : AutoClose
         surface = null
         readerBackdrop = null
         owned.asReversed().forEach { runCatching { it.close() } }
+    }
+
+    /** 全屏透明弹窗自身也能取得系统栏控制权。透出底层已合成的状态栏，退出时按属性归属恢复。 */
+    internal class TransparentOverlay(private val window: Window) : AutoCloseable {
+        private val decor = window.decorView
+        private val color = StatusBarOwnedValue({ window.statusBarColor }, { window.statusBarColor = it })
+        private val contrast = if (Build.VERSION.SDK_INT >= 29) {
+            StatusBarOwnedValue({ window.isStatusBarContrastEnforced }, { window.isStatusBarContrastEnforced = it })
+        } else null
+        private val legacy = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+        private val icons = StatusBarOwnedValue(
+            read = {
+                if (Build.VERSION.SDK_INT >= 30) {
+                    (window.insetsController?.systemBarsAppearance ?: 0) and WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS != 0
+                } else decor.systemUiVisibility and legacy != 0
+            },
+            write = { dark ->
+                if (Build.VERSION.SDK_INT >= 30) {
+                    val bit = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                    window.insetsController?.setSystemBarsAppearance(if (dark) bit else 0, bit)
+                } else {
+                    decor.systemUiVisibility = (decor.systemUiVisibility and legacy.inv()) or (if (dark) legacy else 0)
+                }
+            },
+        )
+
+        fun sync(dark: Boolean?) {
+            color.set(Color.TRANSPARENT)
+            contrast?.set(false)
+            if (dark != null) icons.set(dark)
+        }
+
+        override fun close() {
+            icons.close()
+            contrast?.close()
+            color.close()
+        }
     }
 
     internal class SurfaceDrawable : Drawable(), Drawable.Callback {

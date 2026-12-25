@@ -121,6 +121,27 @@ internal object ReaderBackgroundRenderer {
         }.getOrNull()
     }
 
+    fun prepareThumbnail(preset: ReaderBgPreset, width: Int, height: Int) {
+        val key = previewKey(preset, width, height, thumbnail = true) ?: return
+        if (previewFrames.get(key) != null) return
+        previewTask({ thumbnail(key) }) {}
+    }
+
+    private fun previewKey(preset: ReaderBgPreset, width: Int, height: Int, thumbnail: Boolean): CacheKey? {
+        val limit = if (thumbnail && preset.blurRadius > 0) 160f else 640f
+        val ratio = min(1f, limit / max(width, height))
+        return preset.key((width * ratio).roundToInt(), (height * ratio).roundToInt())
+    }
+
+    private fun thumbnail(key: CacheKey): Bitmap? {
+        previewFrames.get(key)?.let { return it }
+        val raw = warmPreview(key.path) ?: return null
+        return render(key, raw).also {
+            it.prepareToDraw()
+            previewFrames.put(key, it)
+        }
+    }
+
     fun reusePreview(path: String, savedPath: String) {
         sources.get(path)?.let { sources.put(savedPath, it) }
     }
@@ -203,9 +224,7 @@ internal object ReaderBackgroundRenderer {
             if (view.width == 0 || view.height == 0) return
             val width = windowSize?.x ?: view.width
             val height = windowSize?.y ?: view.height
-            val limit = if (windowSize == null && value.blurRadius > 0) 160f else 640f
-            val ratio = min(1f, limit / max(width, height))
-            val key = value.key((width * ratio).roundToInt(), (height * ratio).roundToInt())
+            val key = previewKey(value, width, height, thumbnail = windowSize == null)
             request = key
             view.removeCallbacks(this)
             if (key == displayed) return
@@ -219,8 +238,13 @@ internal object ReaderBackgroundRenderer {
                 displayed = key
                 return
             }
+            // 速选条的多个缩略图会在弹窗入场时一起布局。即使已缓存原图，裁剪、模糊和遮罩也交给预览线程。
+            if (windowSize == null) {
+                if (view.isAttachedToWindow && !running) view.postOnAnimation(this)
+                return
+            }
             // 当前阅读图包含最终柔焦和遮罩，切入编辑样张时可直接取用。
-            if (windowSize != null && key.blurRadius > 0) {
+            if (key.blurRadius > 0) {
                 val frame = synchronized(lock) {
                     val active = cachedKey
                     if (active != null && active.copy(width = key.width, height = key.height) == key) cachedBitmap else null
@@ -245,12 +269,7 @@ internal object ReaderBackgroundRenderer {
                 if (first == key) return
             }
             if (source != null && key.blurRadius == 0) {
-                if (windowSize == null) {
-                    // 小卡片只持有自身大小的图，避免列表把每张原始预览都留在内存中。
-                    val thumbnail = render(key, source)
-                    previewFrames.put(key, thumbnail)
-                    view.setImageBitmap(thumbnail)
-                } else view.setImageDrawable(PreviewDrawable(source, key))
+                view.setImageDrawable(PreviewDrawable(source, key))
                 displayed = key
                 return
             }
@@ -271,8 +290,7 @@ internal object ReaderBackgroundRenderer {
             running = true
             val direct = windowSize != null && key.blurRadius == 0
             previewTask({
-                val raw = warmPreview(key.path) ?: return@previewTask null
-                if (direct) raw else previewFrames.get(key) ?: render(key, raw).also { previewFrames.put(key, it) }
+                if (direct) warmPreview(key.path) else thumbnail(key)
             }) { bitmap ->
                 running = false
                 if (!view.isAttachedToWindow) return@previewTask

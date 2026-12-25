@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="advanced_search_title">高级搜索</string>
+    <string name="advanced_search_keyword">搜索书名、作者或简介</string>
+    <string name="advanced_search_submit">搜索</string>
+    <string name="advanced_search_clear">清空</string>
+    <string name="advanced_search_apply">应用</string>
+    <string name="advanced_search_cancel">取消</string>
+    <string name="advanced_search_reset">重置本项</string>
+    <string name="advanced_search_done">完成</string>
+    <string name="advanced_search_choose">选择日期</string>
+    <string name="advanced_search_remove">清除</string>
+    <string name="advanced_search_find_tag">查找标签</string>
+    <string name="advanced_search_return">返回结果</string>
+    <string name="advanced_search_stop">停止</string>
+    <string name="advanced_search_more">持续查找</string>
+    <string name="advanced_search_open_failed">无法打开作品详情</string>
+</resources>

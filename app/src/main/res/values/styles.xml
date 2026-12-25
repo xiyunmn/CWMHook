@@ -10,7 +10,7 @@
         <item name="android:windowActionModeOverlay">true</item>
     </style>
 
-    <style name="CwmChapterPageWindowAnimation">
+    <style name="CwmPageWindowAnimation">
         <item name="android:windowEnterAnimation">@anim/cwm_chapter_left_in</item>
         <item name="android:windowExitAnimation">@anim/cwm_chapter_right_out</item>
     </style>

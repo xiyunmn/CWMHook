@@ -44,8 +44,13 @@ internal class ListeningMiniPlayer(
     private val themeChanged = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key == "isNight") refreshTheme()
     }
-    private val reading = activity.javaClass.name != CiweiMaoClasses.MAIN_FRAME_ACTIVITY
-    private val footer = StatusBarSceneResolver.find(root, if (reading) CiweiMaoIds.READER_FOOTER else CiweiMaoIds.MAIN_TAB_GROUP)
+    private val reading = StatusBarSceneResolver.reader(activity)
+    private val footer = when (activity.javaClass.name) {
+        CiweiMaoClasses.MAIN_FRAME_ACTIVITY -> CiweiMaoIds.MAIN_TAB_GROUP
+        CiweiMaoClasses.BOOK_DETAIL_ACTIVITY -> CiweiMaoIds.BOOK_DETAIL_BOTTOM_BAR
+        CiweiMaoClasses.CATALOG_ACTIVITY, CiweiMaoClasses.CATALOG_ACTIVITY_LANDSCAPE -> CiweiMaoIds.CATALOG_BOTTOM_BAR
+        else -> if (reading) CiweiMaoIds.READER_FOOTER else null
+    }?.let { StatusBarSceneResolver.find(root, it) }
     private val header = if (reading) StatusBarSceneResolver.find(root, CiweiMaoIds.READER_HEADER) else null
     private val addBook = if (reading) StatusBarSceneResolver.find(root, CiweiMaoIds.READER_ADD_BOOK) else null
     private val comment = if (reading) StatusBarSceneResolver.find(root, CiweiMaoIds.READER_COMMENT) else null
@@ -198,11 +203,13 @@ internal class ListeningMiniPlayer(
         val safe = if (Build.VERSION.SDK_INT >= 30) insets?.getInsets(
             WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime(),
         ) else null
-        val top = safe?.top ?: insets?.systemWindowInsetTop ?: 0
-        val bottom = safe?.bottom ?: insets?.systemWindowInsetBottom ?: 0
+        val cutout = if (safe == null) insets?.displayCutout else null
+        val top = safe?.top ?: max(insets?.systemWindowInsetTop ?: 0, cutout?.safeInsetTop ?: 0)
+        val bottom = safe?.bottom ?: max(insets?.systemWindowInsetBottom ?: 0, cutout?.safeInsetBottom ?: 0)
+        val startInset = safe?.left ?: max(insets?.systemWindowInsetLeft ?: 0, cutout?.safeInsetLeft ?: 0)
         root.getLocationOnScreen(rootOrigin)
         val gap = activity.listenDp(8)
-        left = ((safe?.left ?: insets?.systemWindowInsetLeft ?: 0) + activity.listenDp(12)).toFloat()
+        left = (startInset + activity.listenDp(12)).toFloat()
         var start = top + gap
         var limit = root.height - bottom - if (reading) activity.listenDp(32) else gap
         if (header?.isShown == true && header.getGlobalVisibleRect(bounds)) start = max(start, bounds.bottom - rootOrigin[1] + gap)

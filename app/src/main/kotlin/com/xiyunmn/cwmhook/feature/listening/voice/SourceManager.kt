@@ -4,14 +4,10 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.content.res.ColorStateList
 import android.net.Uri
-import android.view.View
-import android.widget.CheckBox
-import android.widget.EditText
-import android.widget.RadioButton
-import android.widget.RadioGroup
-import android.widget.TextView
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import com.xiyunmn.cwmhook.core.runtime.ModuleFilePicker
 import com.xiyunmn.cwmhook.feature.listening.PlayerIcon
 import org.json.JSONArray
@@ -24,54 +20,14 @@ internal class SourceManager(private val manager: VoiceManager, private val wind
     private val activity = window.activity
     private val sources get() = manager.sources
 
-    fun manageAll() {
-        val menu = window.page("管理朗读源")
-        val child = SourceManager(manager, menu)
-        menu.headerAction("＋ 添加") { child.edit() }
-        menu.bindList {
-            item(PlayerIcon.FILE, "导入朗读源", "文件或剪贴板") { child.chooseImport() }
-            if (sources.isNotEmpty()) {
-                item(PlayerIcon.FILE, "脱敏导出全部") { child.export(sources.values.toList()) }
-                section("已有朗读源")
-                for ((id, source) in sources) {
-                    row(source.name + "\n" + source.domain,
-                        "编辑" to { child.edit(id, JSONObject(source.json)) },
-                        "删除" to { child.remove(id) },
-                    ) { child.manage(id) }
-                }
-            }
-        }
-        menu.open()
-    }
-
     fun manage(id: String) {
-        val menu = window.page("朗读源详情")
-        val child = SourceManager(manager, menu)
-        menu.bindList {
-            val source = sources[id] ?: return@bindList
-            section(source.name)
-            note(source.domain)
-            actions("测试连接" to { child.testConnection(source) }, "试听" to { child.sample(source) })
-            item(PlayerIcon.MANAGE, "编辑") { child.edit(id, JSONObject(source.json)) }
-            item(PlayerIcon.ADD, "创建副本") {
-                child.edit(null, JSONObject(source.json).put("name", copyName(source.name)))
-            }
-            item(PlayerIcon.FILE, "脱敏导出") { child.export(listOf(source)) }
-            actions("删除" to { child.remove(id) { menu.close() } })
-        }
-        menu.open()
-    }
-
-    private fun remove(id: String, done: () -> Unit = {}) {
         val source = sources[id] ?: return
-        window.confirm("删除「" + source.name + "」？", "使用此朗读源的书籍将恢复默认音色。", "删除") {
-            manager.update(mapOf(id to null), done)
-        }
+        edit(id, JSONObject(source.json))
     }
 
-    fun sample(source: OnlineSource) = manager.sample(source, window)
+    private fun sample(source: OnlineSource) = manager.sample(source, window)
 
-    fun testConnection(source: OnlineSource) {
+    private fun testConnection(source: OnlineSource) {
         val message = "将固定短句「连接测试。」发送至\n" + source.domain + "\n只检查返回的音频，可能产生费用。"
         window.confirm("测试连接", message, "发送测试") {
             val progress = window.child("正在测试连接")
@@ -95,13 +51,29 @@ internal class SourceManager(private val manager: VoiceManager, private val wind
     }
 
     fun edit(id: String? = null, original: JSONObject = JSONObject(), repair: ((OnlineSource) -> Unit)? = null) {
-        val form = window.page(if (id == null && repair == null) "新增朗读源" else "编辑朗读源")
+        val saved = id?.let { sources[it] }
+        val form = window.page(when {
+            saved?.isLocal == true || original.optString("url") == LOCAL_EXAMPLE -> "本机 HTTP 服务"
+            saved != null -> "自定义朗读源"
+            repair != null || id != null -> "修复朗读源"
+            else -> "新增朗读源"
+        })
         val child = SourceManager(manager, form)
         val editor = SourceEditor(form)
-        editor.open(original)
         var validating = false
+        form.onBack = { validating || manager.saving }
+        form.canPreviewBack = { !validating && !manager.saving }
+        if (saved != null) {
+            form.headerAction("删除", destructive = true) {
+                if (!validating && !manager.saving) {
+                    form.confirm("删除「${saved.name}」？", "使用此朗读源的书籍将恢复默认音色。", "删除", destructive = true) {
+                        manager.update(mapOf(id to null)) { form.close() }
+                    }
+                }
+            }
+        }
         fun validate(action: (OnlineSource) -> Unit) {
-            if (validating) return
+            if (validating || manager.saving) return
             val obj = editor.read() ?: return
             validating = true
             VoiceTasks.run({ OnlineSource.parse(obj) }) { result ->
@@ -120,11 +92,15 @@ internal class SourceManager(private val manager: VoiceManager, private val wind
                         repair(source)
                         return@validate
                     }
+                    if (saved?.json == source.json) {
+                        form.close()
+                        return@validate
+                    }
                     val existing = sources.entries.find { it.value.name == source.name }
                     when {
                         existing != null && existing.key != id && id != null -> activity.notice("名称已使用，请换一个名称")
                         existing != null && id == null -> form.confirm(
-                            "覆盖同名朗读源？", existing.value.domain + "\n将替换为\n" + source.domain, "覆盖",
+                            "覆盖同名朗读源？", existing.value.domain + "\n将替换为\n" + source.domain, "覆盖", destructive = true,
                         ) { manager.update(mapOf(existing.key to source)) { form.close() } }
                         else -> manager.update(mapOf((id ?: VoiceStore.newId()) to source)) { form.close() }
                     }
@@ -132,6 +108,17 @@ internal class SourceManager(private val manager: VoiceManager, private val wind
             },
             footer = true,
         )
+        editor.open(original) {
+            if (saved == null) return@open
+            form.section("已保存的配置")
+            form.actions("创建副本" to {
+                if (!validating && !manager.saving) {
+                    validate { source ->
+                        child.edit(original = JSONObject(source.json).put("name", copyName(source.name)))
+                    }
+                }
+            }, "脱敏导出" to { child.export(listOf(saved)) })
+        }
         form.open()
     }
 
@@ -140,78 +127,123 @@ internal class SourceManager(private val manager: VoiceManager, private val wind
     }
 
     internal fun localDirectory() {
-        val setup = window.page("tts-server-android")
-        setup.note("请先开启系统 TTS 转发服务，填写本机地址和端口。")
-        val address = setup.field("http://127.0.0.1:1221", "http://[::1]:1221", true)
-        setup.primary("读取引擎目录") {
-            val directory = runCatching { LocalTtsDirectory(address.text.toString()) }.getOrElse {
-                activity.notice(it.displayProblem())
-                return@primary
-            }
-            directoryPage(setup, directory, null)
-        }
-        setup.open()
-    }
+        val panel = window.page("tts-server-android")
+        val address = panel.field("http://127.0.0.1:1221", "本机地址与端口", limit = 256)
+        var active: OnlineSpeechRequest? = null
+        var selected: LocalTtsDirectory.Entry? = null
+        var entries = emptyList<LocalTtsDirectory.Entry>()
+        var engines = emptyList<LocalTtsDirectory.Entry>()
+        val engineSearch = VoiceField("", 64, false)
+        var engineOffset = 0
+        var engineQuery = ""
+        lateinit var directory: LocalTtsDirectory
+        val child = SourceManager(manager, panel)
+        val start = panel.rowCount
 
-    private fun directoryPage(
-        parent: VoiceSheet,
-        directory: LocalTtsDirectory,
-        engine: LocalTtsDirectory.Entry?,
-    ) {
-        val panel = parent.page(engine?.label ?: "选择本机引擎")
-        val request = OnlineSpeechRequest()
-        panel.note(if (engine == null) "正在读取引擎…" else "正在读取音色…")
-        panel.onClose = request::cancel
-        if (!panel.open()) return
-        VoiceTasks.fetch({
-            val raw = request.readDirectory(directory, engine?.name)
-            directory.entries(raw, voices = engine != null)
-        }) { result ->
-            if (!panel.alive) return@fetch
-            panel.body.removeAllViews()
-            val entries = result.getOrElse {
-                panel.note(it.displayProblem())
-                panel.outline("返回") { panel.close() }
-                return@fetch
-            }
+        fun cancel() {
+            active?.cancel()
+            active = null
+        }
+        panel.onClose = ::cancel
+        lateinit var read: (LocalTtsDirectory.Entry?) -> Unit
+        fun showResults() {
+            panel.clearAfter(start)
+            val engine = selected
             fun choose(voice: LocalTtsDirectory.Entry?) {
-                val selected = engine ?: return
-                val obj = directory.source(selected, voice)
-                SourceManager(manager, panel).preview(importVoices(obj.toString()))
+                val obj = directory.source(engine ?: return, voice)
+                child.preview(importVoices(obj.toString()))
             }
-            if (engine != null) panel.row("引擎默认音色", "预览" to { choose(null) })
+            if (engine != null) {
+                panel.section(engine.label)
+                panel.row("引擎默认音色", "预览" to { choose(null) }, leading = { LocalServiceIcon() })
+            } else panel.section("本机引擎")
             if (entries.isEmpty()) {
-                panel.note("此引擎未列出单独的音色。")
-                return@fetch
+                panel.note(if (engine == null) "未找到引擎" else "此引擎未提供其他音色")
+                return
             }
-            val pageSize = 30
-            val search = if (entries.size > pageSize) panel.field("", "筛选名称或语言") else null
-            val first = panel.body.childCount
-            fun show(items: List<LocalTtsDirectory.Entry>, start: Int) {
-                panel.body.removeViews(first, panel.body.childCount - first)
+            val search = if (entries.size <= 30) null else if (engine == null) {
+                panel.rowContent { engineSearch.Input("筛选名称或语言") }
+                engineSearch
+            } else panel.field("", "筛选名称或语言")
+            val first = panel.rowCount
+            fun filter(query: String) = entries.filter {
+                it.name.contains(query, true) || it.label.contains(query, true) || it.locale.contains(query, true)
+            }
+            fun show(items: List<LocalTtsDirectory.Entry>, offset: Int) {
+                if (engine == null) engineOffset = offset
+                panel.clearAfter(first)
                 if (search != null) panel.actions("筛选" to {
-                    val query = search.text.toString().trim()
-                    val filtered = entries.filter {
-                        it.name.contains(query, true) || it.label.contains(query, true) || it.locale.contains(query, true)
-                    }
-                    show(filtered, 0)
+                    val query = search.text.trim()
+                    if (engine == null) engineQuery = query
+                    show(filter(query), 0)
                 }, "清空" to {
-                    search.text.clear()
+                    search.replace("")
+                    if (engine == null) engineQuery = ""
                     show(entries, 0)
-                })
+                }, destructiveLast = true)
                 if (items.isEmpty()) panel.note("没有匹配项")
-                if (start > 0) panel.outline("上一页") { show(items, start - pageSize) }
-                for (item in items.subList(start, minOf(start + pageSize, items.size))) {
+                if (offset > 0) panel.outline("上一页") { show(items, offset - 30) }
+                for (item in items.drop(offset).take(30)) {
                     if (engine == null) {
-                        panel.row(item.label, "读取音色" to { directoryPage(panel, directory, item) })
+                        panel.item(item.label, leading = { LocalServiceIcon() }) {
+                            read(item)
+                        }
                     } else {
-                        panel.row(item.name + "\n" + item.label, "预览" to { choose(item) })
+                        val label = listOfNotNull(item.label, item.gender?.label).joinToString(" · ")
+                        panel.row("$label\n${item.name}", "预览" to { choose(item) }, leading = { LocalServiceIcon() })
                     }
                 }
-                if (start + pageSize < items.size) panel.outline("下一页") { show(items, start + pageSize) }
+                if (offset + 30 < items.size) panel.outline("下一页") { show(items, offset + 30) }
             }
-            show(entries, 0)
+            val filtered = if (engine == null && engineQuery.isNotBlank()) filter(engineQuery) else entries
+            show(filtered, if (engine == null) engineOffset else 0)
         }
+        read = load@{ engine ->
+            if (engine == null) {
+                directory = runCatching { LocalTtsDirectory(address.text) }.getOrElse {
+                    activity.notice(it.displayProblem())
+                    return@load
+                }
+            }
+            cancel()
+            selected = engine
+            panel.clearAfter(start)
+            val request = OnlineSpeechRequest()
+            active = request
+            val target = directory
+            panel.report(if (engine == null) "正在读取引擎…" else "正在读取音色…")
+            VoiceTasks.fetch({
+                val raw = request.readDirectory(target, engine?.name)
+                target.entries(raw, voices = engine != null)
+            }) { result ->
+                if (!panel.alive || active !== request) return@fetch
+                active = null
+                panel.report("")
+                result.onSuccess {
+                    entries = it
+                    if (engine == null) {
+                        engines = it
+                        engineSearch.replace("")
+                        engineQuery = ""
+                        engineOffset = 0
+                    }
+                    showResults()
+                }.onFailure { panel.report(it.displayProblem()) }
+            }
+        }
+        panel.canPreviewBack = { selected == null }
+        panel.onBack = {
+            if (selected == null) false else {
+                cancel()
+                selected = null
+                entries = engines
+                panel.report("")
+                showResults()
+                true
+            }
+        }
+        panel.headerAction("读取引擎") { read(null) }
+        panel.open()
     }
 
     fun chooseImport() {
@@ -251,75 +283,62 @@ internal class SourceManager(private val manager: VoiceManager, private val wind
             SheetTile("选择文件", PlayerIcon.FILE, "JSON") { file() },
             SheetTile("从剪贴板导入", PlayerIcon.CLIPBOARD) { clipboard() },
         ))
-        menu.item(PlayerIcon.ADD, "手动添加", "HTTPS") { child.edit() }
-        menu.item(PlayerIcon.ADD, "本机 HTTP", "仅回环地址") { child.local() }
-        menu.item(PlayerIcon.VOICE, "本机语音目录", "tts-server-android") { child.localDirectory() }
         menu.open()
     }
 
-    private fun preview(
-        items: List<VoiceCandidate>,
-        selection: Set<Int>? = null,
-    ) {
+    private fun preview(items: List<VoiceCandidate>) {
         if (!window.alive) return
         val panel = window.page("选择要导入的朗读源")
         val child = SourceManager(manager, panel)
-        var submit: TextView? = null
+        val candidates = items.toMutableList()
+        var submit: SheetAction? = null
         val existing = sources.entries.associateBy { it.value.name }
-        val checked = mutableMapOf<String, CheckBox>()
-        val selected = linkedMapOf<String, OnlineSource>()
-        for ((index, item) in items.withIndex()) {
-            val source = item.source
-            fun revise(original: JSONObject) {
-                child.edit(null, original) { fixed ->
-                    if (!panel.alive) return@edit
-                    val updated = items.toMutableList()
-                    updated[index] = VoiceCandidate(fixed, null, JSONObject(fixed.json))
-                    val keep = items.indices.filter { it != index && items[it].source in selected.values }.toMutableSet()
-                    val wasSelected = source == null || source in selected.values
-                    if (wasSelected && (fixed.name !in selected || selected[fixed.name] === source)) keep.add(index)
-                    panel.close()
-                    preview(updated, keep)
-                }
-            }
-            if (source == null) {
-                val original = item.original
-                val description = "第 ${index + 1} 项\n" + item.error
-                if (original == null) panel.note(description)
-                else panel.row(description, "修正" to { revise(original) })
-                continue
-            }
-            val name = source.name
-            val old = existing[name]
-            val check = CheckBox(activity).apply {
-                setTextColor(panel.colors.text)
-                buttonTintList = ColorStateList.valueOf(panel.colors.link)
-                text = name + (if (old != null) " · 已有同名" else "")
-                setOnCheckedChangeListener { _, enabled ->
-                    if (enabled) {
-                        checked[name]?.isChecked = false
-                        checked[name] = this
-                        selected[name] = source
-                    } else {
-                        checked.remove(name)
-                        selected.remove(name)
-                    }
-                    submit?.apply {
-                        text = "导入所选（${selected.size}）"
-                        isEnabled = selected.isNotEmpty()
-                        alpha = if (isEnabled) 1f else .45f
-                    }
-                }
-                isChecked = selection?.contains(index) ?: !checked.containsKey(name)
-            }
-            panel.body.addView(check)
-            panel.row(
-                source.domain,
-                "编辑" to { revise(JSONObject(source.json)) },
-                "测试连接" to { child.testConnection(source) },
-                "试听" to { child.sample(source) },
-            )
+        var selected by mutableStateOf(items.mapNotNull { it.source }.distinctBy { it.name }.associateBy { it.name })
+        fun updateButton() {
+            submit?.label = "导入所选（${selected.size}）"
+            submit?.enabled = selected.isNotEmpty()
         }
+        fun rows() {
+            panel.clearRows()
+            for ((index, item) in candidates.withIndex()) {
+                val source = item.source
+                fun revise(original: JSONObject) {
+                    child.edit(null, original) { fixed ->
+                        if (!panel.alive) return@edit
+                        candidates[index] = VoiceCandidate(fixed, null, JSONObject(fixed.json))
+                        val wasSelected = source == null || selected[source.name] === source
+                        if (source != null && wasSelected) selected = selected - source.name
+                        if (wasSelected && fixed.name !in selected) selected = selected + (fixed.name to fixed)
+                        rows()
+                        updateButton()
+                    }
+                }
+                if (source == null) {
+                    val original = item.original
+                    val description = "第 ${index + 1} 项\n" + item.error
+                    if (original == null) panel.note(description)
+                    else panel.row(description, "修正" to { revise(original) })
+                    continue
+                }
+                val name = source.name
+                val old = existing[name]
+                panel.section(name)
+                panel.checkbox(
+                    source.domain + (if (old != null) " · 已有同名" else ""),
+                    checked = { selected[name] === source },
+                ) { enabled ->
+                    if (enabled) selected = selected + (name to source)
+                    else if (selected[name] === source) selected = selected - name
+                    updateButton()
+                }
+                panel.actions(
+                    "编辑" to { revise(JSONObject(source.json)) },
+                    "测试连接" to { child.testConnection(source) },
+                    "试听" to { child.sample(source) },
+                )
+            }
+        }
+        rows()
         fun save(includeConflicts: Boolean) {
             val changes = selected.values.filter { includeConflicts || it.name !in existing }
                 .associateBy { existing[it.name]?.key ?: VoiceStore.newId() }
@@ -328,7 +347,7 @@ internal class SourceManager(private val manager: VoiceManager, private val wind
                 panel.close()
             }
         }
-        if (items.any { it.source != null }) submit = panel.primary("导入所选（${selected.size}）", footer = true) {
+        submit = panel.primary("导入所选（${selected.size}）", footer = true) {
             val conflicts = selected.keys.intersect(existing.keys)
             if (conflicts.isEmpty()) save(false)
             else {
@@ -337,17 +356,16 @@ internal class SourceManager(private val manager: VoiceManager, private val wind
                     prompt.section(name)
                     prompt.note(existing.getValue(name).value.domain + " → " + selected.getValue(name).domain)
                 }
+                prompt.note("覆盖后需重新确认发送正文。")
                 prompt.actions(
                     "跳过同名" to { prompt.close(); save(false) },
                     "覆盖并导入" to { prompt.close(); save(true) },
-                    footer = true,
+                    footer = true, destructiveLast = true,
                 )
                 prompt.open()
             }
-        }.apply {
-            isEnabled = selected.isNotEmpty()
-            alpha = if (isEnabled) 1f else .45f
         }
+        updateButton()
         panel.open()
     }
 
@@ -398,12 +416,13 @@ internal class SourceManager(private val manager: VoiceManager, private val wind
 private const val LOCAL_EXAMPLE = "http://127.0.0.1:9880/tts?text={{speakText}}"
 
 private class SourceEditor(private val sheet: VoiceSheet) {
-    private val protectedFields = mutableListOf<EditText>()
+    private val protectedFields = mutableListOf<VoiceField>()
     private var reveal = false
     private lateinit var collect: () -> JSONObject
+    private lateinit var extras: () -> Unit
 
-    fun open(original: JSONObject) {
-        reveal = original.length() == 0 || (original.optString("url") == LOCAL_EXAMPLE && original.length() == 2)
+    fun open(original: JSONObject, extras: () -> Unit) {
+        this.extras = extras
         val fields = runCatching { SourceForm(original) }.getOrNull()
         show(original, fields)
     }
@@ -412,7 +431,7 @@ private class SourceEditor(private val sheet: VoiceSheet) {
         .onFailure { sheet.activity.notice(it.displayProblem()) }.getOrNull()
 
     private fun show(original: JSONObject, fields: SourceForm?) {
-        sheet.body.removeAllViews()
+        sheet.clearRows()
         protectedFields.clear()
         sheet.tabs("基本配置", "原始 JSON", fields != null) { basic ->
             val current = read() ?: return@tabs
@@ -424,82 +443,62 @@ private class SourceEditor(private val sheet: VoiceSheet) {
             } else null
             show(current, next)
         }
-        sheet.body.addView(CheckBox(sheet.activity).apply {
-            text = "显示完整配置（可能含密钥）"
-            setTextColor(sheet.colors.sub)
-            buttonTintList = ColorStateList.valueOf(sheet.colors.link)
-            isChecked = reveal
-            setOnCheckedChangeListener { _, checked ->
-                reveal = checked
-                protectedFields.forEach { mask(it) }
-            }
-        })
+        sheet.check("显示完整配置（可能含密钥）", reveal) { visible ->
+            reveal = visible
+            protectedFields.forEach { it.concealed = !visible }
+        }
         if (fields == null) {
-            sheet.section("完整朗读源 · JSON 对象")
             val value = original.toString(2).takeIf { it.length <= 65536 } ?: original.toString()
-            val raw = privateField(value, """{"name":"朗读源","url":"https://…?text={{speakText}}"}""")
-            collect = { parseVoiceJson(raw.text.toString()) as? JSONObject ?: invalid("请输入单个朗读源对象") }
+            val raw = privateField(value, "朗读源 JSON 对象")
+            collect = { parseVoiceJson(raw.text) as? JSONObject ?: invalid("请输入单个朗读源对象") }
         } else {
             basic(fields)
         }
+        extras()
     }
 
-    private fun mask(field: EditText) {
-        field.showContents(reveal)
-    }
-
-    private fun privateField(value: String, hint: String): EditText {
-        val field = sheet.field("", hint, true)
+    private fun privateField(
+        value: String,
+        hint: String,
+        visible: (VoiceField) -> Boolean = { true },
+        multi: Boolean = true,
+        title: String? = null,
+    ): VoiceField {
         // 超长的待修复配置也不能被输入框静默截断。
-        if (value.length > 65536) field.filters = emptyArray()
-        mask(field)
-        field.setText(value)
-        protectedFields.add(field)
-        return field
+        val limit = if (value.length > 65536) Int.MAX_VALUE else 65536
+        return sheet.field(value, hint, multi = multi, limit = limit, visible = visible, title = title, sensitive = true)
+            .also {
+                it.concealed = !reveal
+                protectedFields.add(it)
+            }
     }
 
     private fun basic(fields: SourceForm) {
-        sheet.section("名称")
+        sheet.section("连接")
         val name = sheet.field(fields.name, "朗读源名称")
-        sheet.section("服务地址")
-        val url = privateField(fields.address, "https://…?text={{speakText}}")
-        sheet.note("HTTP 仅支持 127.0.0.1 或 [::1]，须填写端口。")
-        sheet.section("请求方式")
-        val methods = RadioGroup(sheet.activity).apply { orientation = RadioGroup.HORIZONTAL }
-        val getId = View.generateViewId()
-        for (method in listOf("GET", "POST")) {
-            methods.addView(RadioButton(sheet.activity).apply {
-                id = if (method == "GET") getId else View.generateViewId()
-                text = method
-                setTextColor(sheet.colors.text)
-                buttonTintList = ColorStateList.valueOf(sheet.colors.link)
-                isChecked = method == fields.method
-            }, RadioGroup.LayoutParams(0, RadioGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val url = privateField(fields.address, "HTTPS 或本机 HTTP", multi = false, title = "服务地址")
+        sheet.section("请求")
+        var method by mutableStateOf(fields.method)
+        sheet.choices(listOf("GET", "POST"), if (method == "GET") 0 else 1) {
+            method = if (it == 0) "GET" else "POST"
         }
-        sheet.body.addView(methods)
-        sheet.note("地址参数或正文模板需包含 {{speakText}}。{{speed}} 为倍率，{{speakSpeed}} 正常为 10。")
-        val bodyLabel = sheet.label("POST 正文模板 · JSON 或表单", 13, sheet.colors.sub)
-        sheet.body.addView(bodyLabel)
-        val body = privateField(fields.body, """{"text":"{{speakText}}","speed":{{speed}}}""")
-        fun showBody() {
-            val visible = methods.checkedRadioButtonId != getId || body.text.isNotEmpty()
-            bodyLabel.visibility = if (visible) View.VISIBLE else View.GONE
-            body.visibility = bodyLabel.visibility
-        }
-        methods.setOnCheckedChangeListener { _, _ -> showBody() }
-        showBody()
+        val body = privateField(
+            fields.body,
+            "用 {{speakText}} 表示朗读内容",
+            title = "POST 请求模板",
+            visible = { method == "POST" || it.text.isNotEmpty() },
+        )
         val headers = fields.headers.map { field ->
             val location = if (field.inline) "地址选项" else "顶层"
-            sheet.section(if (fields.headers.size == 1) "请求头 · JSON 对象" else "请求头 · $location " + field.key)
-            privateField(field.text, """{"Content-Type":"application/json"}""")
+            val label = if (fields.headers.size == 1) "请求头 · JSON" else "请求头 · $location " + field.key
+            privateField(field.text, label)
         }
-        sheet.section("返回类型")
-        val response = sheet.field(fields.response, "留空自动识别，如 audio/mpeg 或 audio/wav", true)
+        val response = sheet.field(fields.response, "留空自动识别", limit = 256, title = "返回类型")
         collect = {
             fields.assemble(
-                name.text.toString(), url.text.toString(),
-                if (methods.checkedRadioButtonId == getId) "GET" else "POST",
-                body.text.toString(), headers.map { it.text.toString() }, response.text.toString(),
+                name.text, url.text,
+                method,
+                body.text, headers.map { it.text }, response.text,
             )
         }
     }

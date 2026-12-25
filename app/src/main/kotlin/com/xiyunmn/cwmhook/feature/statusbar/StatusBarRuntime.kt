@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.Dialog
 import android.content.Context
 import android.graphics.Color
+import android.graphics.PixelFormat
 import android.graphics.drawable.Drawable
 import android.os.Build
 import android.os.Handler
@@ -52,8 +53,7 @@ internal class StatusBarRuntime(
         if (StatusBarSceneResolver.floating(activity)) {
             val owner = ownerForFloating(activity) ?: return
             val content = activity.findViewById<ViewGroup>(android.R.id.content) ?: return
-            val root = (0 until content.childCount).map(content::getChildAt).firstOrNull() ?: content
-            observe(activity, owner, root, activity.window)
+            observe(activity, owner, content, activity.window)
             return
         }
         val session = session(activity) ?: return
@@ -183,8 +183,7 @@ internal class StatusBarRuntime(
         val window = dialog.window ?: return
         val content = window.findViewById<ViewGroup>(android.R.id.content) ?: return
         val owner = resolveOwner(dialog.ownerActivity ?: StatusBarSceneResolver.activity(dialog.context), window.decorView) ?: return
-        val root = (0 until content.childCount).map(content::getChildAt).firstOrNull() ?: content
-        observe(dialog, owner, root, window)
+        observe(dialog, owner, content, window)
     }
 
     fun popupShown(popup: PopupWindow, anchor: View?) {
@@ -318,6 +317,7 @@ internal class StatusBarRuntime(
         private var token: StatusBarOverlayStack.Token? = null
         private var tokenSession: StatusBarSession? = null
         private var shelfLayout: AutoCloseable? = null
+        private var appearance: StatusBarWindowController.TransparentOverlay? = null
         private var released = false
         private val probe = StatusBarMaskProbe(content, background)
         private var watched: ViewTreeObserver? = null
@@ -361,7 +361,7 @@ internal class StatusBarRuntime(
         override fun onViewAttachedToWindow(v: View) { if (!released) { watch(); update() } }
         override fun onViewDetachedFromWindow(v: View) { close() }
         fun update(fromDraw: Boolean = false) {
-            if (released || overlays[source] !== this || retired || owner.isDestroyed || !isEnabled(owner)) return
+            if (released || overlays[source] !== this || retired || owner.isDestroyed || selfManaged || !isEnabled(owner)) return
             val session = session(owner) ?: return
             if (tokenSession !== session) {
                 resetToken()
@@ -380,19 +380,40 @@ internal class StatusBarRuntime(
             // draw at all; applying a root-color guess here creates a visible status-bar pulse.
             if (!presented && !fromDraw) return
             if (!presented && source is PopupWindow && !source.isShowing) { close(); return }
-            // Native FLAG_DIM_BEHIND is already composed by WindowManager. Only actual content
-            // masks are extended; a native-dim-only Dialog contributes transparent here.
-            val color = if (selfManaged) Color.TRANSPARENT else
-                probe.readWhenReady(session.pageBounds(), session.statusBounds()) ?: return
+            val color = probe.readWhenReady(session.pageBounds(), session.statusBounds()) ?: return
             presented = true
-            if (session.overlays.update(requireNotNull(token), color)) {
+            // 原生 dim 及已经铺到状态栏的遮罩只影响图标对比度，避免向底图重复叠色。
+            val attrs = window?.attributes ?: windowRoot.layoutParams as? LayoutParams
+            val dim = if (attrs != null && attrs.flags and LayoutParams.FLAG_DIM_BEHIND != 0) {
+                StatusBarComposition.opacity(Color.BLACK, attrs.dimAmount)
+            } else Color.TRANSPARENT
+            val visible = StatusBarComposition.over(probe.visibleMask, dim)
+            if (session.overlays.update(requireNotNull(token), color, visible)) {
                 session.composeOverlays()
                 ModuleFileLogger.throttled("status-overlay:${System.identityHashCode(source)}", 500L,
                     android.util.Log.DEBUG, "CWMHook.StatusBar",
-                    "Overlay ${source.javaClass.simpleName}: mask=#%08X count=${session.overlays.size}".format(color))
+                    "Overlay ${source.javaClass.simpleName}: mask=#%08X visible=#%08X count=${session.overlays.size}".format(color, visible))
             }
+            syncWindowAppearance(session)
         }
+
+        @Suppress("DEPRECATION")
+        private fun syncWindowAppearance(session: StatusBarSession) {
+            val target = window ?: return
+            val transparent = probe.fullWindow && target !== owner.window &&
+                windowRoot.background?.opacity != PixelFormat.OPAQUE && content.background?.opacity != PixelFormat.OPAQUE
+            if (!transparent) {
+                appearance?.close()
+                appearance = null
+                return
+            }
+            val controller = appearance ?: StatusBarWindowController.TransparentOverlay(target).also { appearance = it }
+            controller.sync(session.darkStatusIcons)
+        }
+
         fun resetToken() {
+            appearance?.close()
+            appearance = null
             shelfLayout?.close()
             shelfLayout = null
             val oldSession = tokenSession

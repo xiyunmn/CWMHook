@@ -291,7 +291,7 @@ internal class ChapterBackupHookInstaller(
         }
         val currentExporter = exporter ?: return
         ModuleViewTaskRegistry.post(window.decorView, delayMs) {
-                if (!isFinishing && !isDestroyedCompat()) {
+                if (!isFinishing && !isDestroyed) {
                     val bookInfo = catalogActivityBookInfo() ?: return@post
                     ChapterExportSelectionWindow.restoreIfNeeded(
                         this,
@@ -363,10 +363,6 @@ internal class ChapterBackupHookInstaller(
         } else {
             null
         }
-    }
-
-    private fun Activity.isDestroyedCompat(): Boolean {
-        return android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.JELLY_BEAN_MR1 && isDestroyed
     }
 
     private class CatalogExportIconView(

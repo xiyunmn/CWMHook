@@ -26,7 +26,6 @@ internal data class ChapterBackupCandidate(
     val divisionTitle: String,
     val authorized: Boolean,
     val cached: Boolean,
-    val estimatedBytes: Long,
 )
 
 internal data class ChapterBackupResult(

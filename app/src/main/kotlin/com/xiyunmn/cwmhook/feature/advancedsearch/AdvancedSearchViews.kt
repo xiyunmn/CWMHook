@@ -1,330 +1,274 @@
 package com.xiyunmn.cwmhook.feature.advancedsearch
 
-import android.app.Activity
-import android.graphics.Canvas
-import android.graphics.Color
-import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
-import android.os.Build
-import android.text.Editable
-import android.text.InputType
-import android.text.TextUtils
-import android.text.TextWatcher
-import android.view.Gravity
-import android.view.KeyEvent
-import android.view.View
-import android.view.ViewGroup
-import android.view.ViewGroup.LayoutParams.MATCH_PARENT
-import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
-import android.view.WindowInsets
-import android.view.inputmethod.EditorInfo
-import android.view.inputmethod.InputMethodManager
-import android.widget.EditText
-import android.widget.HorizontalScrollView
-import android.widget.ImageButton
-import android.widget.LinearLayout
-import android.widget.LinearLayout.LayoutParams
-import android.widget.TextView
+import androidx.compose.foundation.layout.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.res.stringResource
+import com.xiyunmn.cwmhook.R
+import com.xiyunmn.cwmhook.core.compose.ModuleInput
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalDensity
+import com.composables.icons.lucide.R as Lucide
+import com.xiyunmn.cwmhook.core.compose.ModuleIcon
 import com.xiyunmn.cwmhook.core.hostui.HostActionUi
-import com.xiyunmn.cwmhook.core.hostui.HostSkinPalette
-import kotlin.math.roundToInt
+import io.github.suqi8.coui.kmp.basic.*
+import io.github.suqi8.coui.kmp.theme.COUITheme
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.unit.sp
 
-internal class AdvancedSearchViews(val activity: Activity, val colors: HostSkinPalette) {
-    private val density = activity.resources.displayMetrics.density
-    private val imeFlags = EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_FULLSCREEN
-    val warm = when {
-        colors.night -> 0xFFFFCB69.toInt()
-        colors.skinKey == "green" -> 0xff36771e.toInt()
-        colors.skinKey == "pink" -> 0xffa2335e.toInt()
-        else -> 0xFF905700.toInt()
-    }
-    val tint = when {
-        colors.night -> 0xFF473A22.toInt()
-        colors.skinKey == "green" -> 0xffe7f4e2.toInt()
-        colors.skinKey == "pink" -> 0xffffe9ef.toInt()
-        else -> 0xFFFFF3D4.toInt()
-    }
-    val negative = if (colors.night) 0xFFFFA499.toInt() else 0xFFB2413C.toInt()
-    private val negativeBg = if (colors.night) 0xFF512E2D.toInt() else 0xFFFFEFEE.toInt()
-    private val preferred = if (colors.night) 0xFFA8CAFF.toInt() else 0xFF245EAA.toInt()
-    private val preferredBg = if (colors.night) 0xFF233B59.toInt() else 0xFFEAF3FF.toInt()
-    private val accent = if (colors.skinKey in listOf("green", "pink")) colors.accent else 0xFFFFC13D.toInt()
-    val searchFill = if (colors.skinKey == "yellow") accent else warm
-    private val ripple = HostActionUi.withAlpha(colors.primaryText, 0x1A)
+@Composable
+internal fun searchTextStyle(): TextStyle = COUITheme.textStyles.bodyM.copy(
+    fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.Normal,
+)
 
-    fun dp(value: Int) = (value * density).roundToInt()
-    fun flex(height: Int = WRAP_CONTENT) = LayoutParams(0, height, 1f)
-    fun remaining() = LayoutParams(MATCH_PARENT, 0, 1f)
-    fun row() = LinearLayout(activity).apply { gravity = Gravity.CENTER_VERTICAL }
-    fun column() = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-    fun View.pad(x: Int, y: Int = 0) = setPadding(dp(x), dp(y), dp(x), dp(y))
-    fun View.showIf(visible: Boolean) {
-        visibility = if (visible) View.VISIBLE else View.GONE
-    }
+@Composable
+internal fun searchHintStyle(): TextStyle = COUITheme.textStyles.bodyS.copy(
+    fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.Normal,
+)
 
-    fun label(value: String, size: Int = 13, ink: Int = colors.primaryText, bold: Boolean = false) =
-        TextView(activity).apply {
-            text = value
-            textSize = size.toFloat()
-            setTextColor(ink)
-            if (bold) typeface = Typeface.DEFAULT_BOLD
-            includeFontPadding = false
-            ellipsize = TextUtils.TruncateAt.END
-            gravity = Gravity.CENTER_VERTICAL
-        }
+// 每次编辑都替换表单引用，让普通 Kotlin 草稿的可变字段参与重组。
+internal class SearchForm(
+    val draft: AdvancedSearchDraft,
+    val edit: (AdvancedSearchDraft.() -> Unit) -> Unit,
+)
 
-    fun action(value: String, ink: Int = warm, click: () -> Unit) = label(value, 14, ink, true).apply {
-        gravity = Gravity.CENTER
-        minHeight = dp(38)
-        pad(9, 4)
-        background = HostActionUi.ripplePillDrawable(Color.TRANSPARENT, ripple, dp(20).toFloat())
-        isFocusable = true
-        setOnClickListener { click() }
-    }
-
-    fun primary(value: String, click: () -> Unit) = action(value, HostSkinPalette.readableTextOn(accent), click).apply {
-        background = HostActionUi.ripplePillDrawable(accent, ripple, dp(22).toFloat())
-        minHeight = dp(40)
-    }
-
-    fun chip(value: String, selected: Boolean = false, mode: TagMode = TagMode.INCLUDE, click: () -> Unit) =
-        label(value).apply {
-            maxLines = 1
-            gravity = Gravity.CENTER
-            minHeight = dp(33)
-            pad(11, 5)
-            isFocusable = true
-            mark(selected, mode)
-            setOnClickListener { click() }
-        }
-
-    private fun ink(mode: TagMode) = when (mode) {
-        TagMode.INCLUDE -> warm
-        TagMode.PREFER -> preferred
-        TagMode.EXCLUDE -> negative
-    }
-
-    fun TextView.mark(selected: Boolean, mode: TagMode = TagMode.INCLUDE) {
-        isSelected = selected
-        val fill = when (mode) {
-            TagMode.INCLUDE -> tint
-            TagMode.PREFER -> preferredBg
-            TagMode.EXCLUDE -> negativeBg
-        }
-        val border = if (mode == TagMode.INCLUDE) accent else ink(mode)
-        setTextColor(if (selected) ink(mode) else colors.primaryText)
-        background = HostActionUi.ripplePillDrawable(
-            if (selected) fill else colors.rowBackground, ripple, dp(20).toFloat(),
-            if (selected) border else colors.divider, dp(1).coerceAtLeast(1),
-        )
-    }
-
-    fun segmentBar() = row().apply {
-        pad(3, 3)
-        background = HostActionUi.pillDrawable(
-            HostActionUi.withAlpha(colors.primaryText, 0x12), radiusPx = dp(12).toFloat(),
-        )
-    }
-
-    fun TextView.selectSegment(selected: Boolean, mode: TagMode = TagMode.INCLUDE) {
-        isSelected = selected
-        val fill = ink(mode)
-        setTextColor(if (selected) HostSkinPalette.readableTextOn(fill) else colors.primaryText)
-        typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-        textSize = 13f
-        pad(2, 5)
-        background = HostActionUi.ripplePillDrawable(if (selected) fill else Color.TRANSPARENT, ripple, dp(9).toFloat())
-    }
-
-    fun TextView.metricField(selected: Boolean) {
-        isSelected = selected
-        setTextColor(if (selected) warm else colors.primaryText)
-        typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-        background = HostActionUi.ripplePillDrawable(
-            if (selected) tint else colors.rowBackground, ripple, dp(10).toFloat(),
-            if (selected) warm else colors.divider, dp(1),
-        )
-    }
-
-    fun TextView.selectTab(active: Boolean) {
-        isSelected = active
-        setTextColor(if (active) warm else colors.secondaryText)
-        typeface = if (active) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-        val indicator = if (active) GradientDrawable().apply {
-            setColor(accent)
-            setSize(dp(22), dp(3))
-            cornerRadius = dp(2).toFloat()
-        } else null
-        setCompoundDrawablesRelativeWithIntrinsicBounds(null, null, null, indicator)
-        compoundDrawablePadding = dp(5)
-        setPaddingRelative(paddingStart, dp(8), paddingEnd, if (active) 0 else dp(8))
-    }
-
-    fun strip(content: LinearLayout) = HorizontalScrollView(activity).apply {
-        isHorizontalScrollBarEnabled = false
-        addView(content, WRAP_CONTENT, WRAP_CONTENT)
-    }
-
-    fun LinearLayout.append(view: View) {
-        addView(view, LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginEnd = dp(6) })
-    }
-
-    fun input(
-        value: String,
-        placeholder: String,
-        kind: Int = InputType.TYPE_CLASS_TEXT,
-        changed: (String) -> Unit,
-    ) = EditText(activity).apply {
-        inputType = kind
-        setSingleLine()
-        textSize = 14f
-        hint = placeholder
-        contentDescription = placeholder
-        imeOptions = EditorInfo.IME_ACTION_DONE or imeFlags
-        importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
-        isSaveEnabled = false
-        minWidth = 0
-        minHeight = dp(38)
-        pad(10, 5)
-        setTextColor(colors.primaryText)
-        setHintTextColor(colors.secondaryText)
-        background = HostActionUi.pillDrawable(colors.rowBackground, radiusPx = dp(10).toFloat())
-        setText(value)
-        setSelection(length())
-        watchText(changed)
-    }
-
-    private fun EditText.watchText(changed: (String) -> Unit) {
-        addTextChangedListener(object : TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
-            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
-            override fun afterTextChanged(s: Editable?) = changed(s.toString())
-        })
-    }
-
-    fun backButton(click: () -> Unit) = ImageButton(activity).apply {
-        contentDescription = "返回"
-        pad(0)
-        background = HostActionUi.ripplePillDrawable(Color.TRANSPARENT, ripple, dp(20).toFloat())
-        setImageDrawable(object : HostActionUi.TintableGlyphDrawable(colors.primaryText, dp(22)) {
-            override fun draw(canvas: Canvas) {
-                val unit = bounds.width() / 22f
-                paint.strokeWidth = 2.1f * unit
-                canvas.drawLine(14 * unit, 4 * unit, 7 * unit, 11 * unit, paint)
-                canvas.drawLine(7 * unit, 11 * unit, 14 * unit, 18 * unit, paint)
-            }
-        })
-        setOnClickListener { click() }
-    }
-
-    fun searchBox(edit: EditText, submit: () -> Unit) = row().apply {
-        background = HostActionUi.pillDrawable(tint, radiusPx = dp(22).toFloat())
-        edit.background = null
-        edit.imeOptions = EditorInfo.IME_ACTION_SEARCH or imeFlags
-        edit.setCompoundDrawablesRelativeWithIntrinsicBounds(
-            HostActionUi.searchDrawable(colors.secondaryText, dp(16)), null, null, null,
-        )
-        edit.compoundDrawablePadding = dp(6)
-        edit.submitOnEnterRelease()
-        edit.setOnEditorActionListener { _, actionId, event ->
-            if (event != null || actionId != EditorInfo.IME_ACTION_SEARCH) return@setOnEditorActionListener false
-            submit()
-            true
-        }
-        addView(edit, flex())
-        val clear = ImageButton(activity).apply {
-            pad(0)
-            background = HostActionUi.ripplePillDrawable(Color.TRANSPARENT, ripple, dp(18).toFloat())
-            setImageDrawable(HostActionUi.closeDrawable(colors.secondaryText, dp(17)))
-            contentDescription = "清空" + edit.hint
-            showIf(edit.length() > 0)
-            setOnClickListener {
-                edit.text.clear()
-                edit.requestFocus()
-                activity.getSystemService(InputMethodManager::class.java)?.showSoftInput(edit, 0)
-            }
-        }
-        addView(clear, dp(34), dp(38))
-        edit.watchText { clear.showIf(it.isNotEmpty()) }
-    }
-
-    @Suppress("DEPRECATION")
-    fun keyboardVisible(view: View): Boolean {
-        val insets = view.rootWindowInsets ?: return false
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            insets.isVisible(WindowInsets.Type.ime())
-        } else {
-            insets.systemWindowInsetBottom > insets.stableInsetBottom
-        }
-    }
-
-    fun hideKeyboard(view: View) {
-        activity.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(view.windowToken, 0)
-        view.findFocus()?.clearFocus()
-    }
-
-    fun flow() = SearchFlow(activity, dp(7))
+@Composable
+internal fun searchInk(accent: Color = COUITheme.colorScheme.primary): Color {
+    val surface = COUITheme.colorScheme.cardBackground
+    return remember(accent, surface) { Color(HostActionUi.accentInk(accent.toArgb(), surface.toArgb())) }
 }
 
-/** 371 的原生 EditorAction 同时接受搜索动作和回车键。消费整次按键，只交付一次搜索动作。 */
-internal fun EditText.submitOnEnterRelease() {
-    var pressedKey = KeyEvent.KEYCODE_UNKNOWN
-    var pressedAt = 0L
-    setOnKeyListener { _, code, event ->
-        if (code != KeyEvent.KEYCODE_ENTER && code != KeyEvent.KEYCODE_NUMPAD_ENTER) {
-            return@setOnKeyListener false
-        }
-        when (event.action) {
-            KeyEvent.ACTION_DOWN -> if (event.repeatCount == 0) {
-                pressedKey = code
-                pressedAt = event.downTime
+private fun AdvancedSearchDraft.hasSelection(group: SearchGroup): Boolean = when (group) {
+    SearchGroup.SCOPE -> query.fields.size != 2 || SearchField.DESCRIPTION in query.fields || query.exact ||
+        omitted.isNotBlank() || query.chapterTitle.isNotBlank() || query.bookId.isNotBlank()
+    SearchGroup.CATEGORY -> query.category != null || query.comic != null || query.inShelf != null ||
+        query.originalAuthor != null || query.bookSource.isNotBlank()
+    SearchGroup.TAGS -> query.selectedTags.isNotEmpty()
+    SearchGroup.FILTER -> query.finished != null || query.paid != null || minimum.isNotBlank() ||
+        maximum.isNotBlank() || query.updatePreset != UpdatePreset.ANY || days.isNotBlank() ||
+        query.updatedFrom != null || query.updatedTo != null || ranges.values.any { !it.empty }
+    SearchGroup.ORDER -> query.order != SearchOrder.DEFAULT || query.localOrder != LocalOrder.RELEVANCE
+}
+
+@Composable
+internal fun SearchGroups(form: SearchForm, current: SearchGroup?, choose: (SearchGroup) -> Unit) {
+    val scheme = COUITheme.colorScheme
+    val accent = searchInk()
+    Row(Modifier.fillMaxWidth().background(scheme.cardBackground).padding(horizontal = 6.dp)) {
+        for (group in SearchGroup.entries) {
+            val open = current == group
+            val color = if (open || form.draft.hasSelection(group)) accent else scheme.labelSecondary
+            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                Button(
+                    onClick = { choose(group) },
+                    modifier = Modifier.fillMaxWidth().semantics { selected = open },
+                    pressScaleEnabled = false,
+                    minWidth = 0.dp, minHeight = 42.dp,
+                    insideMargin = PaddingValues(horizontal = 1.dp),
+                    colors = ButtonDefaults.buttonColorsTransparent(color = Color.Transparent),
+                ) {
+                    Text(group.title, style = searchTextStyle(), fontSize = 14.sp, color = color, maxLines = 1)
+                    ModuleIcon(
+                        if (open) Lucide.drawable.lucide_ic_chevron_up else Lucide.drawable.lucide_ic_chevron_down,
+                        Modifier.padding(start = 2.dp).size(14.dp), tint = color,
+                    )
+                }
+                if (open) Spacer(Modifier.align(Alignment.BottomCenter).size(22.dp, 2.dp).background(accent, CircleShape))
             }
-            KeyEvent.ACTION_UP -> {
-                val matched = pressedKey == code && pressedAt == event.downTime
-                pressedKey = KeyEvent.KEYCODE_UNKNOWN
-                if (matched && !event.isCanceled && hasWindowFocus()) onEditorAction(EditorInfo.IME_ACTION_SEARCH)
-            }
         }
-        true
     }
 }
 
-internal class SearchFlow(activity: Activity, private val gap: Int) : ViewGroup(activity) {
-    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        val width = MeasureSpec.getSize(widthMeasureSpec)
-        var x = 0
-        var y = 0
-        var line = 0
-        for (index in 0 until childCount) {
-            val child = getChildAt(index)
-            if (child.visibility == GONE) continue
-            child.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.AT_MOST), MeasureSpec.UNSPECIFIED)
-            if (x > 0 && x + child.measuredWidth > width) {
-                x = 0
-                y += line + gap
-                line = 0
-            }
-            x += child.measuredWidth + gap
-            line = maxOf(line, child.measuredHeight)
-        }
-        setMeasuredDimension(width, resolveSize(y + line, heightMeasureSpec))
-    }
+@Composable
+internal fun SearchAction(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    color: Color = searchInk(),
+) {
+    TextButton(
+        text, onClick, modifier, enabled = enabled,
+        pressScaleEnabled = false,
+        minWidth = 0.dp, minHeight = 44.dp,
+        insideMargin = PaddingValues(horizontal = 8.dp),
+        textStyle = searchTextStyle().copy(fontSize = 15.sp),
+        colors = ButtonDefaults.textButtonColorsBorderless(textColor = color),
+    )
+}
 
-    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
-        var x = 0
-        var y = 0
-        var line = 0
-        for (index in 0 until childCount) {
-            val child = getChildAt(index)
-            if (child.visibility == GONE) continue
-            if (x > 0 && x + child.measuredWidth > width) {
-                x = 0
-                y += line + gap
-                line = 0
+@Composable
+internal fun SearchInput(
+    value: String,
+    label: String,
+    modifier: Modifier = Modifier,
+    keyboardType: KeyboardType = KeyboardType.Text,
+    next: FocusRequester? = null,
+    onChange: (String) -> Unit,
+) {
+    val focus = LocalFocusManager.current
+    TextField(
+        value, onChange, modifier.fillMaxWidth()
+            .background(COUITheme.colorScheme.container8, RoundedCornerShape(11.dp)),
+        backgroundMode = TextFieldMode.None,
+        label = label, singleLine = true, showClearButton = true,
+        minHeight = ModuleInput.minHeight,
+        insideMargin = ModuleInput.boxPadding,
+        useLabelAsPlaceholder = true,
+        textStyle = ModuleInput.textStyle,
+        keyboardOptions = KeyboardOptions(
+            keyboardType = keyboardType,
+            imeAction = if (next == null) ImeAction.Done else ImeAction.Next,
+        ),
+        keyboardActions = KeyboardActions(
+            onNext = { next?.requestFocus() },
+            onDone = { focus.clearFocus() },
+        ),
+    )
+}
+
+@Composable
+internal fun SearchHint(text: String, modifier: Modifier = Modifier) {
+    Text(text, modifier, style = searchHintStyle(), color = COUITheme.colorScheme.labelSecondary)
+}
+
+@Composable
+internal fun SearchOptions(
+    labels: List<String>,
+    isSelected: (Int) -> Boolean,
+    columns: Int = 3,
+    onChoose: (Int) -> Unit,
+) {
+    val focus = LocalFocusManager.current
+    val scheme = COUITheme.colorScheme
+    val ink = searchInk()
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val minWidth = if (columns == 4) 60.dp else 88.dp
+        val available = ((maxWidth + 8.dp) / (minWidth * LocalDensity.current.fontScale + 8.dp)).toInt()
+        val perRow = available.coerceIn(1, columns)
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            for (start in labels.indices step perRow) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (index in start until start + perRow) {
+                        if (index >= labels.size) {
+                            Spacer(Modifier.weight(1f))
+                            continue
+                        }
+                        val active = isSelected(index)
+                        TextButton(
+                            text = (if (active) "✓ " else "") + labels[index],
+                            onClick = {
+                                focus.clearFocus()
+                                onChoose(index)
+                            },
+                            modifier = Modifier.weight(1f).semantics { selected = active },
+                            pressScaleEnabled = false,
+                            minWidth = 0.dp, minHeight = 36.dp, cornerRadius = 11.dp,
+                            insideMargin = PaddingValues(horizontal = 3.dp, vertical = 4.dp),
+                            textStyle = searchHintStyle(),
+                            colors = ButtonDefaults.textButtonColors(
+                                color = if (active) scheme.secondary else scheme.container8,
+                                textColor = if (active) ink else scheme.labelPrimary,
+                            ),
+                        )
+                    }
+                }
             }
-            child.layout(x, y, x + child.measuredWidth, y + child.measuredHeight)
-            x += child.measuredWidth + gap
-            line = maxOf(line, child.measuredHeight)
         }
+    }
+}
+
+@Composable
+internal fun SearchSegments(labels: List<String>, selected: Int, onChoose: (Int) -> Unit) {
+    SearchOptions(labels, { it == selected }, columns = labels.size, onChoose = onChoose)
+}
+
+@Composable
+internal fun FilterCard(title: String, content: @Composable ColumnScope.() -> Unit) {
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(9.dp),
+    ) {
+        Text(title, style = searchHintStyle(), fontWeight = FontWeight.Medium, color = COUITheme.colorScheme.labelPrimary)
+        content()
+    }
+}
+
+@Composable
+internal fun TagChoice(
+    label: String,
+    mode: TagMode?,
+    onClick: () -> Unit,
+    remove: Boolean = false,
+    modifier: Modifier = Modifier,
+) {
+    val scheme = COUITheme.colorScheme
+    val ink = when (mode) {
+        TagMode.EXCLUDE -> searchInk(scheme.error)
+        TagMode.PREFER -> searchInk(scheme.orange)
+        else -> searchInk()
+    }
+    val description = if (remove) "移除$label" else label
+    TextButton(
+        text = if (remove) "$label  ×" else label,
+        onClick = onClick,
+        modifier = modifier.widthIn(max = 224.dp).semantics {
+            contentDescription = description
+            selected = mode != null
+        },
+        pressScaleEnabled = false,
+        minWidth = 52.dp,
+        minHeight = if (remove) 30.dp else 34.dp,
+        cornerRadius = 17.dp,
+        insideMargin = PaddingValues(horizontal = 12.dp, vertical = 3.dp),
+        textStyle = searchHintStyle(),
+        colors = ButtonDefaults.textButtonColors(
+            color = when (mode) {
+                null -> scheme.container8
+                TagMode.INCLUDE -> scheme.secondary
+                else -> ink.copy(alpha = 0.12f)
+            },
+            textColor = if (mode == null) scheme.labelPrimary else ink,
+        ),
+    )
+}
+
+@Composable
+internal fun Conditions(
+    conditions: List<SearchCondition>,
+    onRemove: (SearchCondition) -> Unit,
+    onClear: () -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth().background(COUITheme.colorScheme.cardBackground).padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            for (condition in conditions) {
+                TagChoice(condition.label, condition.mode, { onRemove(condition) }, remove = true)
+            }
+        }
+        SearchAction(stringResource(R.string.advanced_search_clear), onClear)
     }
 }

@@ -224,7 +224,8 @@ internal class OpenAiSpeech(private val profile: ProviderProfile) {
                 val id = if (item is String) item.trim() else field("id", "voice_id", "voiceId", "voice", "name")
                 if (id.isEmpty() || id.any(Char::isISOControl) || "://" in id) continue
                 val name = field("display_name", "displayName", "name", "voice_name", "voiceName").ifEmpty { id }
-                tones.putIfAbsent(id, ProviderTone(id, name, field("language", "locale", "lang")))
+                val gender = VoiceGender.parse(field("gender", "Gender", "sex"))
+                tones.putIfAbsent(id, ProviderTone(id, name, field("language", "locale", "lang"), gender = gender))
             }
             if (items.length() > 0 && tones.isEmpty()) invalid("目录中没有有效的音色 ID，可手动添加音色")
             return tones.values.toList()

@@ -1,69 +1,66 @@
 package com.xiyunmn.cwmhook.ui.settings
 
-import android.graphics.Color
-import android.graphics.drawable.ColorDrawable
-import android.view.Gravity
-import android.view.View
-import android.view.ViewGroup.LayoutParams.MATCH_PARENT
-import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
-import android.widget.LinearLayout
-import android.widget.PopupWindow
-import android.widget.ScrollView
-import android.widget.TextView
-import com.xiyunmn.cwmhook.ui.common.PanelTheme
-import com.xiyunmn.cwmhook.ui.common.dp
-import com.xiyunmn.cwmhook.ui.common.roundRect
+import androidx.compose.foundation.layout.Box
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import io.github.suqi8.coui.kmp.basic.DropdownItem
+import io.github.suqi8.coui.kmp.basic.Icon
+import io.github.suqi8.coui.kmp.basic.IconButton
+import io.github.suqi8.coui.kmp.icon.COUIIcons
+import io.github.suqi8.coui.kmp.icon.basic.More
+import com.xiyunmn.cwmhook.core.compose.cancelMovedTaps
+import com.xiyunmn.cwmhook.core.compose.ModuleMenu
 
-internal class SettingsMenu(private val theme: PanelTheme) {
-    private var active: PopupWindow? = null
+internal class SettingsMenu {
+    private var expanded by mutableStateOf(false)
+    private var confirmation by mutableStateOf<SettingsConfirmation?>(null)
+    private var confirming by mutableStateOf(false)
 
-    fun dismiss() {
-        active?.dismiss()
-        active = null
+    val showing get() = expanded || confirmation != null
+
+    fun dismiss(): Boolean {
+        if (!expanded && confirmation == null) return false
+        expanded = false
+        confirming = false
+        return true
     }
 
-    fun show(anchor: View, actions: List<Pair<String, () -> Unit>>) {
-        dismiss()
-        val context = anchor.context
-        val inset = dp(context, 6)
-        val column = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(inset, inset, inset, inset)
-        }
-        for ((label, action) in actions) {
-            val item = TextView(context).apply {
-                text = label
-                textSize = 14f
-                gravity = Gravity.CENTER_VERTICAL
-                setTextColor(theme.text)
-                minimumHeight = dp(context, 44)
-                setPadding(dp(context, 14), inset, dp(context, 14), inset)
-                setOnClickListener {
-                    dismiss()
-                    action()
-                }
+    fun confirm(title: String, message: String, confirmText: String, onConfirm: () -> Unit) {
+        expanded = false
+        confirmation = SettingsConfirmation(title, message, confirmText, onConfirm)
+        confirming = true
+    }
+
+    @Composable
+    fun MoreAction(onReset: () -> Unit) {
+        Box {
+            IconButton(
+                onClick = { expanded = true },
+                modifier = Modifier.cancelMovedTaps(),
+            ) {
+                Icon(COUIIcons.Basic.More, contentDescription = "更多设置")
             }
-            column.addView(item, MATCH_PARENT, WRAP_CONTENT)
+            ModuleMenu(
+                show = expanded,
+                items = listOf(
+                    DropdownItem(text = "恢复默认设置", alert = true, onClick = onReset),
+                ),
+                onDismissRequest = { expanded = false },
+            )
         }
-        val scroll = ScrollView(context).apply {
-            background = roundRect(theme.rowBackground, dp(context, 14).toFloat(), theme.separator)
-            clipToOutline = true
-            addView(column, MATCH_PARENT, WRAP_CONTENT)
-        }
-        val width = minOf(dp(context, 176), anchor.rootView.width - 4 * inset)
-        val popup = PopupWindow(scroll, width, WRAP_CONTENT, true).apply {
-            isOutsideTouchable = true
-            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-            elevation = dp(context, 8).toFloat()
-            inputMethodMode = PopupWindow.INPUT_METHOD_NOT_NEEDED
-        }
-        val available = popup.getMaxAvailableHeight(anchor) - 2 * inset
-        if (available > 0) {
-            column.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY), View.MeasureSpec.UNSPECIFIED)
-            popup.height = minOf(column.measuredHeight, available)
-        }
-        active = popup
-        popup.setOnDismissListener { if (active === popup) active = null }
-        popup.showAsDropDown(anchor, -inset, -inset, Gravity.END)
+    }
+
+    @Composable
+    fun Overlays() {
+        val prompt = confirmation ?: return
+        SettingsConfirmDialog(
+            prompt = prompt,
+            show = confirming,
+            onDismiss = { confirming = false },
+            onDismissFinished = { if (confirmation === prompt) confirmation = null },
+        )
     }
 }

@@ -36,7 +36,7 @@ object ChapterBackupFeature {
 
     fun exportCachedBooks(activity: Activity) {
         if (!ChapterBackupConfigStore.readLocal(activity).enabled) {
-            Toast.makeText(activity, "个人章节导出未启用", Toast.LENGTH_SHORT).show()
+            Toast.makeText(activity, "章节导出未启用", Toast.LENGTH_SHORT).show()
             return
         }
         hookInstaller.exportCachedBooks(
@@ -52,7 +52,7 @@ object ChapterBackupFeature {
         downloadType: String?,
     ) {
         if (!ChapterBackupConfigStore.readLocal(activity).enabled) {
-            Toast.makeText(activity, "个人章节导出未启用", Toast.LENGTH_SHORT).show()
+            Toast.makeText(activity, "章节导出未启用", Toast.LENGTH_SHORT).show()
             return
         }
         ChapterExportSelectionWindow(activity, exporter, bookInfo, downloadType).show()

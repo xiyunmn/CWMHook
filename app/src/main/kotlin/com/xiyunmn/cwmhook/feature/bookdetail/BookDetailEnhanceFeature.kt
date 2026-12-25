@@ -45,6 +45,7 @@ import com.xiyunmn.cwmhook.feature.statusbar.StatusBarWindowController
 import com.xiyunmn.cwmhook.host.CiweiMaoClasses
 import com.xiyunmn.cwmhook.host.CiweiMaoIds
 import com.xiyunmn.cwmhook.host.CiweiMaoPackages
+import com.xiyunmn.cwmhook.host.bookdetail.BookCoverHost
 import com.xiyunmn.cwmhook.host.library.LibraryActionsHost
 import com.xiyunmn.cwmhook.host.statusbar.StatusBarHost
 import io.github.libxposed.api.XposedModule
@@ -70,6 +71,7 @@ object BookDetailEnhanceFeature {
 
     private val pages = WeakHashMap<Activity, PageSession>()
     private var scrollBinding: StatusBarHost.DetailScrollBinding? = null
+    private var coverHost: BookCoverHost? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private val refreshSkin = Runnable {
         if (XposedCompat.isRetiring()) return@Runnable
@@ -102,6 +104,10 @@ object BookDetailEnhanceFeature {
                     mainHandler.post(refreshSkin)
                 }
             }
+            coverHost = runCatching { BookCoverHost(detailClass) }
+                .onSuccess { HookDiagnostics.resolved("封面原图") }
+                .onFailure { HookDiagnostics.unavailable("封面原图", it.javaClass.simpleName) }
+                .getOrNull()
             scrollBinding = runCatching { StatusBarHost.DetailScrollBinding(detailClass) }.getOrNull()
             runCatching { detailClass.getDeclaredMethod("onResume") }.getOrNull()?.let { resume ->
                 HookDiagnostics.resolved("书籍详情增强")
@@ -215,6 +221,7 @@ object BookDetailEnhanceFeature {
                 .onFailure { ModuleFileLogger.w(TAG, "Failed to restore book detail enhancements", it) }
         }
         scrollBinding = null
+        coverHost = null
     }
 
     private fun release(activity: Activity) {
@@ -266,6 +273,7 @@ object BookDetailEnhanceFeature {
         private var lastBlurH = 0
 
         private var bookId: String? = null
+        private var coverEntry: BookCoverEntry? = null
         private var gloryTagName: String? = null
         private var officialTags: List<String> = emptyList()
         private var impressionTags: List<String> = emptyList()
@@ -352,6 +360,14 @@ object BookDetailEnhanceFeature {
 
         fun applyConfig(config: LibraryToolsConfig) {
             if (activity.isFinishing || activity.isDestroyed) return
+            val host = coverHost
+            if (config.originalCover && host != null) {
+                val entry = coverEntry ?: BookCoverEntry(activity, host).also { coverEntry = it }
+                entry.bind()
+            } else {
+                coverEntry?.close()
+                coverEntry = null
+            }
             if (config.bookDetailBlur) {
                 enableBlurMode()
             } else {
@@ -879,6 +895,8 @@ object BookDetailEnhanceFeature {
         private fun dp(value: Int): Int = (value * activity.resources.displayMetrics.density).roundToInt()
 
         fun close() {
+            coverEntry?.close()
+            coverEntry = null
             disableBlurMode()
             removeClassicTagSection()
             mainLayRef = null

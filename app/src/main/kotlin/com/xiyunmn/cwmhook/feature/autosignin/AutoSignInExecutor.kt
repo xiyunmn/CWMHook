@@ -78,24 +78,39 @@ internal class AutoSignInExecutor(
         }
     }
 
-    fun triggerManual(activity: Activity) {
+    fun triggerManual(activity: Activity, onRunningChanged: (Boolean) -> Unit) {
         val appContext = appContext(activity)
         val activityRef = WeakReference(activity)
+        // 手动请求从检查登录状态开始占用同一个名额，避免连续点击排队或与自动签到竞争。
+        if (!beginRequest()) {
+            toast(activityRef, appContext, "签到请求进行中")
+            return
+        }
+        onRunningChanged(true)
+        val finished = { onRunningChanged(false) }
         val accepted = executeOnWorker("manual eligibility") {
-            val user = bridge.currentUser() ?: run {
-                toast(activityRef, appContext, "请先登录刺猬猫账号")
-                return@executeOnWorker
+            var submitted = false
+            try {
+                val user = bridge.currentUser() ?: run {
+                    toast(activityRef, appContext, "请先登录刺猬猫账号")
+                    return@executeOnWorker
+                }
+                request(
+                    activityRef,
+                    appContext,
+                    user,
+                    AutoSignInConfigStore.today(),
+                    Trigger.MANUAL,
+                    "manual",
+                    onManualFinished = finished,
+                )
+                submitted = true
+            } finally {
+                if (!submitted) endRequest(finished)
             }
-            request(
-                activityRef,
-                appContext,
-                user,
-                AutoSignInConfigStore.today(),
-                Trigger.MANUAL,
-                "manual",
-            )
         }
         if (!accepted) {
+            endRequest(finished)
             toast(activityRef, appContext, "自动签到正在重新加载，请稍后重试")
         }
     }
@@ -107,13 +122,9 @@ internal class AutoSignInExecutor(
         date: String,
         trigger: Trigger,
         reason: String,
+        onManualFinished: (() -> Unit)? = null,
     ) {
-        if (!beginRequest()) {
-            if (trigger == Trigger.MANUAL) {
-                toast(activityRef, appContext, "签到请求进行中")
-            }
-            return
-        }
+        if (trigger == Trigger.AUTO && !beginRequest()) return
         val callback = object : AutoSignInHostBridge.Callback, Runnable {
             // Each request owns its completion flag, including after a timeout and a new request.
             private val completed = AtomicBoolean()
@@ -125,10 +136,10 @@ internal class AutoSignInExecutor(
                     try {
                         action()
                     } finally {
-                        endRequest()
+                        endRequest(onManualFinished)
                     }
                 }
-                if (!accepted) endRequest()
+                if (!accepted) endRequest(onManualFinished)
             }
 
             override fun run() = onFailure("请求超时，请稍后手动重试")
@@ -162,6 +173,7 @@ internal class AutoSignInExecutor(
             override fun onSessionChanged() {
                 // No request was sent, so this does not count as today's attempt.
                 finish("session changed") {
+                    if (trigger == Trigger.MANUAL) toast(activityRef, appContext, "登录状态已变化，请重新签到")
                     ModuleFileLogger.i(TAG, "Sign-in skipped: login changed before dispatch")
                 }
             }
@@ -178,7 +190,7 @@ internal class AutoSignInExecutor(
 
     private fun beginRequest(): Boolean {
         synchronized(lock) {
-            if (inFlight) {
+            if (inFlight || shuttingDown) {
                 return false
             }
             inFlight = true
@@ -186,9 +198,14 @@ internal class AutoSignInExecutor(
         }
     }
 
-    private fun endRequest() {
+    private fun endRequest(onManualFinished: (() -> Unit)?) {
+        // 手动请求在主线程交付完成状态时才释放名额，旧回调不能清掉新请求的忙碌状态。
+        if (onManualFinished != null && Looper.myLooper() != Looper.getMainLooper()) {
+            if (mainHandler.post { endRequest(onManualFinished) }) return
+        }
         synchronized(lock) {
             inFlight = false
+            onManualFinished?.invoke()
         }
     }
 

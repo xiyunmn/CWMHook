@@ -71,21 +71,28 @@ internal object ProviderApi {
 
     fun download(
         app: Context, voice: ListeningVoice, text: String, speed: Float, target: File, http: ProviderHttp,
+        profile: ProviderProfile? = null,
     ): Float {
+        http.checkActive()
         val sample = voice.sampleUrl
+        val store = VoiceStore(app)
+        // 正文使用队列私有快照。试听仍可在用户单独确认后合成，样音始终走无认证请求。
+        if (profile != null) store.checkSnapshot(voice, profile)
+        else if (sample != null && !store.matches(voice)) invalid("音色已更改，请重新选择")
         val audio = if (sample != null) {
             // 样音使用独立的无认证请求，不能携带合成服务的密钥。
             http.request(sample, maxBytes = MAX_AUDIO)
         } else {
-            val profile = VoiceStore(app).unlocked(voice)
-            validate(profile)
+            val active = profile ?: store.unlocked(voice)
+            validate(active)
+            http.checkActive()
             val id = voice.voiceName ?: invalid("请重新选择平台音色")
-            when (profile.kind) {
-                ProviderKind.INDEXTTS -> IndexSpeech.synthesize(http, profile, id, text)
-                ProviderKind.AZURE -> AzureSpeech.synthesize(http, profile, id, text)
-                ProviderKind.MIMO -> MiMoSpeech.synthesize(app, http, profile, voice, text)
-                ProviderKind.COSYVOICE, ProviderKind.DOUBAO -> ChinaSpeech.synthesize(http, profile, id, text)
-                else -> WesternSpeech.synthesize(http, profile, id, text)
+            when (active.kind) {
+                ProviderKind.INDEXTTS -> IndexSpeech.synthesize(http, active, id, text)
+                ProviderKind.AZURE -> AzureSpeech.synthesize(http, active, id, text)
+                ProviderKind.MIMO -> MiMoSpeech.synthesize(app, http, active, voice, text)
+                ProviderKind.COSYVOICE, ProviderKind.DOUBAO -> ChinaSpeech.synthesize(http, active, id, text)
+                else -> WesternSpeech.synthesize(http, active, id, text)
             }
         }
         http.checkActive()
@@ -95,6 +102,12 @@ internal object ProviderApi {
             !header.startsWith("ftyp", 4) && !header.startsWith("RIFF") &&
             !(audio[0].toInt() == -1 && audio[1].toInt() and 0xe0 == 0xe0)
         ) invalid("语音服务返回了无法播放的音频")
+        // 网络等待期间可能已切换来源、删除音色或撤回授权。过期结果不能进入队列。
+        if (profile != null) store.checkSnapshot(voice, profile)
+        else if (voice.profileId?.let(store::profile)?.revision != voice.revision ||
+            sample != null && !store.matches(voice)
+        ) invalid("音色已更改，请重新选择")
+        http.checkActive()
         // 取消时播放器会删除预先创建的临时文件，迟到的请求没有重新创建文件的权限。
         Files.write(target.toPath(), audio, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING)
         return if (sample == null) speed else 1f

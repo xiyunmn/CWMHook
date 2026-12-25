@@ -21,11 +21,21 @@ import android.util.DisplayMetrics
 import android.util.TypedValue.COMPLEX_UNIT_DIP
 import android.view.View
 import android.widget.RemoteViews
+import com.xiyunmn.cwmhook.core.hostui.HostActionUi
 import kotlin.math.roundToInt
 
 /** 371 的小模板按权重分配文字宽度，大模板的 media_actions 横跨封面和文字两列。 */
 @TargetApi(Build.VERSION_CODES.S)
-internal class ListeningNotificationHost(private val app: Context) {
+internal class ListeningNotificationHost(
+    private val app: Context,
+    private val accent: Int,
+    private val colorOs: Boolean,
+) {
+    private val dayInk = HostActionUi.accentInk(accent, Color.WHITE)
+    private val nightInk = HostActionUi.accentInk(accent, Color.rgb(38, 42, 48))
+
+    private fun ink(night: Boolean) = if (night) nightInk else dayInk
+
     private fun resource(type: String, name: String): Int =
         app.resources.getIdentifier(name, type, app.packageName).also { require(it != 0) { "缺少通知资源" } }
 
@@ -57,6 +67,7 @@ internal class ListeningNotificationHost(private val app: Context) {
         chapter: String,
         artwork: Bitmap?,
         playing: Boolean,
+        percent: Int?,
         back: PendingIntent,
         pauseOrPlay: PendingIntent,
         forward: PendingIntent,
@@ -72,7 +83,15 @@ internal class ListeningNotificationHost(private val app: Context) {
         }
         val expanded = header(true, book, chapter, cover).apply {
             bindButton(cancel, Button.CLOSE, close)
-            setViewVisibility(divider, View.GONE)
+            // 371 的 action_divider 是控制栏上方的全宽 ImageView，利用它避免新增一层通知布局。
+            setViewVisibility(divider, if (percent == null) View.GONE else View.VISIBLE)
+            if (percent != null) {
+                setViewLayoutHeight(root, 128f, COMPLEX_UNIT_DIP)
+                setViewLayoutHeight(divider, 18f, COMPLEX_UNIT_DIP)
+                setInt(divider, "setBackgroundColor", Color.TRANSPARENT)
+                setIcons(divider) { night -> progressBitmap(percent, night) }
+                setContentDescription(divider, "本章已播 $percent%")
+            }
             setViewLayoutHeight(controls, 44f, COMPLEX_UNIT_DIP)
             setViewLayoutMargin(controls, RemoteViews.MARGIN_LEFT, 0f, COMPLEX_UNIT_DIP)
             setViewLayoutMargin(controls, RemoteViews.MARGIN_RIGHT, 0f, COMPLEX_UNIT_DIP)
@@ -80,22 +99,19 @@ internal class ListeningNotificationHost(private val app: Context) {
             addView(controls, mediaButton(toggle, pauseOrPlay))
             addView(controls, mediaButton(Button.NEXT, forward))
             if (original != null) {
-                val narrow = app.resources.configuration.screenWidthDp < 370
-                // 宽屏用一个空的等权重单元隔开原文入口，窄屏把宽度让给三个播放键。
-                if (!narrow) {
-                    val space = RemoteViews(app.packageName, textLayout)
-                    space.removeAllViews(actionContainer)
-                    space.setViewLayoutHeight(actionContainer, 0f, COMPLEX_UNIT_DIP)
-                    addView(controls, space)
-                }
-                addView(controls, originalButton(original, narrow))
+                // ColorOS 的应用图标和左右边距占用部分宽度。三个播放键共享剩余空间。
+                addView(controls, originalButton(original, contentWidth() < 238))
             }
         }
-        if (original != null) {
-            compact.setOnClickPendingIntent(root, original)
-            expanded.setOnClickPendingIntent(root, original)
-        }
+        compact.setOnClickPendingIntent(root, original)
+        expanded.setOnClickPendingIntent(root, original)
         return Views(compact, expanded)
+    }
+
+    // PJZ110 的窄通知内容区比屏幕约少 108dp。位图还会由 ImageView 按实际可用宽度等比缩放。
+    private fun contentWidth(): Int {
+        val decor = if (colorOs) 108 else 72
+        return (app.resources.configuration.screenWidthDp - decor).coerceIn(190, 288)
     }
 
     private fun header(expanded: Boolean, book: String, chapter: String, cover: Bitmap) =
@@ -120,7 +136,7 @@ internal class ListeningNotificationHost(private val app: Context) {
             removeAllViews(secondRow)
             removeAllViews(controls)
             addView(firstRow, textRow(book, title = true, expanded = expanded))
-            addView(secondRow, textRow(chapter, title = false, expanded = expanded))
+            addView(secondRow, textRow(chapter.ifBlank { "正在读取章节" }, title = false, expanded = expanded))
         }
 
     private fun textRow(value: String, title: Boolean, expanded: Boolean) =
@@ -186,7 +202,7 @@ internal class ListeningNotificationHost(private val app: Context) {
 
     private fun originalButton(pending: PendingIntent, narrow: Boolean) =
         RemoteViews(app.packageName, imageLayout).apply {
-            val width = if (narrow) 70 else 94
+            val width = if (narrow) 62 else 82
             setViewLayoutWidth(artFrame, width.toFloat(), COMPLEX_UNIT_DIP)
             setViewLayoutHeight(artFrame, 44f, COMPLEX_UNIT_DIP)
             clearIconMargins()
@@ -221,9 +237,7 @@ internal class ListeningNotificationHost(private val app: Context) {
             }
             drawRoundRect(0f, 0f, 45f, 60f, 5f, 5f, paint)
         } else {
-            paint.color = 0xff32494d.toInt()
-            drawRoundRect(0f, 0f, 45f, 60f, 5f, 5f, paint)
-            paint.color = 0xffe4f6ed.toInt()
+            paint.color = accent
             translate(22.5f, 30f)
             scale(1.6f, 1.6f)
             drawBook(paint)
@@ -240,9 +254,11 @@ internal class ListeningNotificationHost(private val app: Context) {
                 drawTriangle(-6.5f, 3.5f, paint)
             }
             Button.PLAY, Button.PAUSE -> {
-                paint.color = if (night) 0xffe5f7ef.toInt() else 0xff203d38.toInt()
-                drawCircle(0f, 0f, 18f, paint)
-                paint.color = if (night) 0xff203832.toInt() else Color.WHITE
+                paint.color = ink(night)
+                paint.style = Paint.Style.STROKE
+                paint.strokeWidth = 1.6f
+                drawCircle(0f, 0f, 15.5f, paint)
+                paint.style = Paint.Style.FILL
                 if (button == Button.PLAY) {
                     drawTriangle(-4f, 6.5f, paint)
                 } else {
@@ -268,20 +284,32 @@ internal class ListeningNotificationHost(private val app: Context) {
         }, paint)
     }
 
+    private fun progressBitmap(percent: Int, night: Boolean): Bitmap {
+        val width = contentWidth()
+        return bitmap(width, 18) { paint ->
+            val end = width - 40f
+            paint.color = if (night) 0x38ffffff else 0x26000000
+            drawRoundRect(1f, 8f, end, 10.5f, 1.25f, 1.25f, paint)
+            paint.color = accent
+            if (percent > 0) {
+                drawRoundRect(1f, 8f, 1f + (end - 1f) * percent / 100f, 10.5f, 1.25f, 1.25f, paint)
+            }
+            paint.color = if (night) 0xffdce0e5.toInt() else 0xff414951.toInt()
+            paint.textAlign = Paint.Align.RIGHT
+            paint.textSize = 11f
+            drawText("$percent%", width - 1f, 9f - (paint.ascent() + paint.descent()) / 2, paint)
+        }
+    }
+
     private fun originalBitmap(width: Int, night: Boolean) = bitmap(width, 32) { paint ->
-        paint.color = if (night) 0xff293a43.toInt() else 0xffdcefe8.toInt()
-        drawRoundRect(0f, 0f, width.toFloat(), 32f, 16f, 16f, paint)
-        paint.color = if (night) 0xffddf6ed.toInt() else 0xff214a40.toInt()
+        paint.color = ink(night)
         paint.textAlign = Paint.Align.CENTER
         paint.textSize = 13f
-        paint.typeface = Typeface.DEFAULT_BOLD
-        val withBook = width > 70
-        val center = width / 2f + if (withBook) 9f else 0f
-        drawText("查看原文", center, 16f - (paint.ascent() + paint.descent()) / 2, paint)
-        if (withBook) {
-            translate(18f, 16f)
-            drawBook(paint)
-        }
+        paint.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        val center = width / 2f + 9f
+        drawText(if (width > 70) "查看原文" else "原文", center, 16f - (paint.ascent() + paint.descent()) / 2, paint)
+        translate(if (width > 70) 8f else 13f, 16f)
+        drawBook(paint)
     }
 
     private fun Canvas.drawBook(paint: Paint) {

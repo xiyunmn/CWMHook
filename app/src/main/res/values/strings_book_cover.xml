@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="book_cover_title">书籍封面</string>
+    <string name="book_cover_save">保存到相册</string>
+    <string name="book_cover_retry">图片加载失败，点击重试</string>
+</resources>

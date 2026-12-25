@@ -46,6 +46,13 @@ internal class ProviderHttp {
         const val TIMEOUT = "语音服务连接超时，请稍后再试"
     }
 
+    var status: Int? = null
+        private set
+    var failure: ProviderFailure? = null
+        private set
+    var bodySize = 0
+        private set
+
     private val cancelled = AtomicBoolean()
     private val disconnect = AtomicReference<(() -> Unit)?>(null)
     /** 仅 HTTP 429 设置。没有有效提示时由正文队列决定退避时间。 */
@@ -79,6 +86,9 @@ internal class ProviderHttp {
     ): ByteArray {
         checkActive()
         retryAfterMs = null
+        status = null
+        failure = null
+        bodySize = body?.size ?: 0
         val uri = checkedUri(url, allowLocal)
         val connection = uri.toURL().openConnection(Proxy.NO_PROXY) as HttpURLConnection
         val started = System.nanoTime()
@@ -106,6 +116,7 @@ internal class ProviderHttp {
             if (body != null) connection.outputStream.use { it.write(body) }
             checkActive()
             val code = connection.responseCode
+            status = code
             if (code !in 200..299) responseError(connection, code)
             val length = connection.contentLengthLong
             if (length > maxBytes) invalid("服务返回的数据过大")
@@ -137,7 +148,26 @@ internal class ProviderHttp {
     }
 
     private fun responseError(connection: HttpURLConnection, code: Int): Nothing {
-        if (code == 429) {
+        // Do not reclassify an HTTP rejection as a network outage if the diagnostic body is cut short.
+        val diagnostic = runCatching {
+            connection.errorStream?.use { input ->
+                val bytes = ByteArray(4096)
+                var count = 0
+                while (count < bytes.size) {
+                    val size = input.read(bytes, count, bytes.size - count)
+                    if (size <= 0) break
+                    count += size
+                }
+                String(bytes, 0, count, Charsets.UTF_8)
+            }
+        }.getOrNull().orEmpty()
+        checkActive()
+        val reason = ProviderFailure.classify(
+            code, connection.getHeaderField("x-fish-error-code"),
+            connection.getHeaderField("x-fish-required-scope"), diagnostic,
+        )
+        failure = reason
+        if (code == 429 && (reason == ProviderFailure.RATE || reason == ProviderFailure.CONCURRENCY)) {
             val seconds = connection.getHeaderField("Retry-After")?.trim()?.toLongOrNull()
             retryAfterMs = if (seconds != null) {
                 seconds.coerceIn(0L, Long.MAX_VALUE / 1000L) * 1000L
@@ -146,24 +176,6 @@ internal class ProviderHttp {
                 (date - System.currentTimeMillis()).coerceAtLeast(0L)
             }
         }
-        val reason = when (code) {
-            401 -> when (connection.getHeaderField("x-fish-error-code")) {
-                "missing_api_key" -> "缺少 API Key，请检查认证设置"
-                "invalid_api_key" -> "API Key 无效，请更新密钥"
-                else -> "认证失败，请检查服务地址和 API Key"
-            }
-            402 -> "余额不足或已达到服务额度上限"
-            403 -> when (connection.getHeaderField("x-fish-required-scope")) {
-                "models:read" -> "缺少音色目录读取权限 models:read"
-                "tts:write" -> "缺少朗读合成权限 tts:write"
-                else -> "没有访问权限，请检查密钥权限和音色授权"
-            }
-            429 -> "服务请求过于频繁，请稍后重试"
-            400, 422 -> "请求参数有误，请检查模型和音色 ID"
-            404 -> "服务地址或音色不存在"
-            in 300..399 -> "服务返回了重定向，请检查地址"
-            else -> "语音服务暂不可用"
-        }
-        invalid("$reason（HTTP $code）")
+        invalid("${reason.hint}（HTTP $code）")
     }
 }

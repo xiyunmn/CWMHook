@@ -6,6 +6,7 @@ import android.os.Looper
 import android.util.Log
 import com.xiyunmn.cwmhook.app.ModuleSettingsFeature
 import com.xiyunmn.cwmhook.core.XposedCompat
+import com.xiyunmn.cwmhook.core.compose.ModuleComposeEnvironment
 import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
 import com.xiyunmn.cwmhook.core.runtime.HostProcessInspector
 import com.xiyunmn.cwmhook.core.runtime.ModuleLifetime
@@ -101,6 +102,7 @@ object HotReloadCoordinator {
         cleanup("glass bars") { GlassBarsFeature.prepareForHotReload() }
         cleanup("view tasks") { ModuleViewTaskRegistry.cancelAll() }
         cleanup("settings") { ModuleSettingsFeature.prepareForHotReload() }
+        cleanup("compose windows") { ModuleComposeEnvironment.releaseAll() }
         val activities = HostProcessInspector.activities()
         cleanup("status bar") { ImmersiveStatusBarFeature.prepareForHotReload(activities) }
         activities.forEach { activity ->

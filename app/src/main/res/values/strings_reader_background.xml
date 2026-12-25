@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="reader_bg_title">阅读背景</string>
+    <string name="reader_bg_enabled">自定义背景</string>
+    <string name="reader_bg_open_manager">管理</string>
+    <string name="reader_bg_dark_text">深字浅底</string>
+    <string name="reader_bg_light_text">浅字深底</string>
+    <string name="reader_bg_day">日间</string>
+    <string name="reader_bg_night">夜间</string>
+    <string name="reader_bg_night_policy">夜间背景</string>
+    <string name="reader_bg_import">导入图片</string>
+    <string name="reader_bg_new_palette">新建配色</string>
+    <string name="reader_bg_new_palette_name">我的配色</string>
+    <string name="reader_bg_custom">我的背景</string>
+    <string name="reader_bg_builtin">内置配色</string>
+    <string name="reader_bg_manage">管理%1$s</string>
+</resources>

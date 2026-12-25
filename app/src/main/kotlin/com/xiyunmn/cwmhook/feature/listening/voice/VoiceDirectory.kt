@@ -13,10 +13,15 @@ internal class VoiceDirectory(private val store: VoiceStore, private val refresh
     private val pages = mutableListOf<Page>()
     private var term = ""
     private val search = Runnable { loadMore() }
-    val voices get() = pages.flatMap { it.voices.values }
+    private var snapshot: List<ListeningVoice>? = null
+    val voices: List<ListeningVoice> get() = snapshot ?: pages.flatMap { it.voices.values }.also { snapshot = it }
     val loading get() = pages.any { it.request != null } || scheduled
     val hasMore get() = !loading && pages.any { it.more && it.error == null }
-    val failure get() = pages.firstOrNull { it.error != null }?.let { it.profile to it.error.orEmpty() }
+    fun failureFor(profileId: String): Pair<ProviderProfile, String>? {
+        if (profileId.isEmpty()) return null
+        val page = pages.firstOrNull { it.profile.id == profileId } ?: return null
+        return page.error?.let { page.profile to it }
+    }
     private var scheduled = false
 
     fun reset(profiles: List<ProviderProfile>, query: String, delay: Boolean) {
@@ -43,11 +48,18 @@ internal class VoiceDirectory(private val store: VoiceStore, private val refresh
             }) { result ->
                 if (page.request !== http) return@fetch
                 page.request = null
+                if (store.profile(page.profile.id)?.revision != page.profile.revision) {
+                    pages.remove(page)
+                    snapshot = null
+                    refresh()
+                    return@fetch
+                }
                 result.onSuccess { data ->
                     for (tone in data.tones) {
                         val value = page.profile.voice(tone)
                         page.voices[value.id] = value
                     }
+                    snapshot = null
                     page.next++
                     page.more = data.more
                 }.onFailure { page.error = it.displayProblem() }
@@ -65,5 +77,6 @@ internal class VoiceDirectory(private val store: VoiceStore, private val refresh
             page.request = null
         }
         pages.clear()
+        snapshot = null
     }
 }

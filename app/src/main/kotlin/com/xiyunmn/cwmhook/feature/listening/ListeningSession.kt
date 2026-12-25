@@ -23,6 +23,7 @@ import com.xiyunmn.cwmhook.feature.listening.voice.ProviderHttp
 import com.xiyunmn.cwmhook.feature.listening.voice.VoiceStore
 import com.xiyunmn.cwmhook.feature.listening.voice.systemVoice
 import com.xiyunmn.cwmhook.host.bookshelf.ShelfCoverLoader
+import com.xiyunmn.cwmhook.host.listening.ArtworkPalette
 import java.util.concurrent.Executors
 import java.util.UUID
 import java.util.concurrent.RejectedExecutionException
@@ -54,6 +55,7 @@ internal class ListeningSession(
     private var selectedMinutes = 0
     private var naturalEnd = false
     private var artwork: Bitmap? = null
+    private var artworkAccent: Int? = null
     val returnToken: String = UUID.randomUUID().toString()
     private var original: PendingIntent? = null
     private val artworkLoader = ShelfCoverLoader(context.classLoader)
@@ -69,7 +71,14 @@ internal class ListeningSession(
                 )
                 media.copy(Bitmap.Config.ARGB_8888, false)
             }.getOrNull()
-            playback.setArtwork(artwork)
+            val cover = artwork ?: return
+            playback.setArtwork(cover, null)
+            background({ ArtworkPalette.accent(context.classLoader, cover) }) { result ->
+                if (artwork === cover) {
+                    artworkAccent = result.getOrNull()
+                    playback.setArtwork(cover, artworkAccent)
+                }
+            }
         }
     }.apply {
         layoutParams = ViewGroup.LayoutParams(216, 288)
@@ -83,8 +92,10 @@ internal class ListeningSession(
         private set
     var chapter: ReaderChapter = chapters.first()
         private set
-    var voice = ListeningVoices.current(context, book.bookId)
+    private var configuredVoice = ListeningVoices.current(context, book.bookId)
+    var voice = configuredVoice
         private set
+    val usingFallback get() = voice == systemVoice && configuredVoice.profileId != null
     var speed = history.speed
         private set
     var following = true
@@ -101,6 +112,7 @@ internal class ListeningSession(
         private set
     var end = 0
         private set
+    val generating: Boolean get() = playing && !loading && !started && !naturalEnd && error == null && part != null
     val count: Int get() = track?.parts?.size ?: 0
     val part: ReadingTrack.Part? get() = track?.parts?.getOrNull(index)
     fun captionAt(position: Int): String {
@@ -231,7 +243,7 @@ internal class ListeningSession(
             fail(playback.startError)
             return false
         }
-        playback.setArtwork(artwork)
+        playback.setArtwork(artwork, artworkAccent)
         playback.preparing(book.bookTitle, chapter.title)
         return !closed
     }
@@ -269,7 +281,7 @@ internal class ListeningSession(
         if (selected.remote && !store.allowed(selected)) return fail("请在音色库重新确认朗读服务")
         if (!playback.start()) return fail(playback.startError)
         playback.setOriginal(original)
-        playback.setArtwork(artwork)
+        playback.setArtwork(artwork, artworkAccent)
         val text = captionAt(index)
         var from = (start - current.start).coerceIn(0, text.lastIndex)
         if (from > 0 && text[from].isLowSurrogate()) from--
@@ -278,25 +290,30 @@ internal class ListeningSession(
         val timeline = content.timeline
         // 只取这次载入并通过宿主授权的正文。跳转到相邻段也按重新定位处理。
         val window = if (selected.profileId != null) {
-            val following = (index + 1..minOf(index + SpeechWindow.AHEAD, content.parts.lastIndex))
-                .map { content.text(content.parts[it]) }
+            // 在会话线程截取时间轴快照，音频线程不读取正在校准的章节边界。
+            val last = minOf(index + SpeechWindow.MAX_AHEAD, content.parts.lastIndex)
+            val following = (index + 1..last).map { next ->
+                SpeechWindow.Upcoming(content.text(content.parts[next]), timeline.segmentDuration(next))
+            }
             val readerId = book.readerId
             val grants = store
-            SpeechWindow(index, following, continuing) {
+            SpeechWindow(index, following, continuing, onWaiting = changed) {
                 !XposedCompat.isRetiring() && ListeningReader.accountId() == readerId && grants.allowed(selected)
             }
         } else null
         timeline.locate(index, base)
         val request = ++generation
         started = false
-        changed()
+        // 队列命中时沿用朗读状态，首个范围回调直接切换正文，避免每段闪一下“正在生成”。
+        if (window?.continuing != true) changed()
         playback.speak(text.substring(from), selected, speed, book.bookTitle, chapter.title, timeline,
             window = window,
             onRange = { first, last ->
                 if (generation == request && playing && first >= 0 && last > first && base + last <= current.end) {
+                    val firstRange = !started
                     started = true
                     resumeClock()
-                    if (start != base + first || end != base + last) {
+                    if (firstRange || start != base + first || end != base + last) {
                         start = base + first
                         end = base + last
                         changed()
@@ -323,7 +340,7 @@ internal class ListeningSession(
         ) {
             // 本次会话临时切换，保留本书原来的音色设置。试听和认证失败始终显示真实错误。
             android.widget.Toast.makeText(context, "语音服务连接失败，已改用系统语音", android.widget.Toast.LENGTH_SHORT).show()
-            changeVoice(systemVoice)
+            switchOutput(systemVoice)
         } else fail(reason)
     }
 
@@ -463,9 +480,29 @@ internal class ListeningSession(
         } else restartOutput()
     }
 
-    fun changeVoice(selected: ListeningVoice) {
+    fun changeVoice(selected: ListeningVoice, explicitlySelected: Boolean) {
+        if (usingFallback && !explicitlySelected && configuredVoice.sameOutput(selected)) {
+            configuredVoice = selected
+            return
+        }
+        configuredVoice = selected
         if (voice == selected) return
+        if (voice.sameOutput(selected)) {
+            voice = selected
+            changed()
+            return
+        }
+        switchOutput(selected)
+    }
+
+    private fun switchOutput(selected: ListeningVoice) {
         voice = selected
+        // A deliberate voice change invalidates the old segment, not a chapter load in progress.
+        if (track != null && !naturalEnd) {
+            if (!playing) generation++
+            started = false
+            error = null
+        }
         restartOutput()
     }
 

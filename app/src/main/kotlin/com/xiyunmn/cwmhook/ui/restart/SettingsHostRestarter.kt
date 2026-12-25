@@ -30,7 +30,7 @@ internal object SettingsHostRestarter {
             Toast.makeText(activity, "请在刺猬猫内重启宿主", Toast.LENGTH_SHORT).show()
             return
         }
-        // Android 8–12 cannot mark the dynamic receiver as not exported.
+        // Android 9–12 cannot mark the dynamic receiver as not exported.
         val readyAction = "$ACTION_TRAMPOLINE_READY.${UUID.randomUUID()}"
         val restartPendingIntent = createHostRestartPendingIntent(activity)
         val readyPendingIntent = createTrampolineReadyPendingIntent(activity, readyAction)

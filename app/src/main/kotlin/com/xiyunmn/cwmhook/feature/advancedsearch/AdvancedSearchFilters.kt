@@ -1,551 +1,488 @@
 package com.xiyunmn.cwmhook.feature.advancedsearch
 
-import android.app.DatePickerDialog
-import android.graphics.Rect
-import android.text.InputType
-import android.text.TextUtils
-import android.view.View
-import android.view.ViewGroup.LayoutParams.MATCH_PARENT
-import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
-import android.widget.EditText
-import android.widget.LinearLayout
-import android.widget.LinearLayout.LayoutParams
-import android.widget.ScrollView
-import android.widget.TextView
+import androidx.compose.foundation.layout.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.res.stringResource
+import com.xiyunmn.cwmhook.R
+import com.xiyunmn.cwmhook.core.compose.ModuleGroup
+import com.xiyunmn.cwmhook.core.compose.ModuleChoice
+import io.github.suqi8.coui.kmp.basic.*
+import io.github.suqi8.coui.kmp.theme.COUITheme
+import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.input.KeyboardType
+import io.github.suqi8.coui.kmp.layout.DialogButtonBar
+import io.github.suqi8.coui.kmp.layout.DialogButtonBarAction
+import com.xiyunmn.cwmhook.core.compose.ModuleOverlayDialog
 import java.time.LocalDate
 import java.time.ZoneId
 
-internal class AdvancedSearchFilters(
-    private val ui: AdvancedSearchViews,
-    private val draft: AdvancedSearchDraft,
-    val group: SearchGroup,
-    private var state: AdvancedSearchState,
-    private val retryMetadata: () -> Unit,
-    cancel: () -> Unit,
-    apply: () -> Unit,
+@Composable
+internal fun AdvancedSearchFilters(
+    form: SearchForm,
+    group: SearchGroup,
+    state: AdvancedSearchState,
+    message: String?,
+    retry: () -> Unit,
+    onDate: (DateEndpoint) -> Unit,
+    onCancel: () -> Unit,
+    onApply: () -> Unit,
+    modifier: Modifier = Modifier,
+    compactHeader: (@Composable () -> Unit)? = null,
 ) {
-    private var query: AdvancedSearchQuery
-        get() = draft.query
-        set(value) {
-            draft.query = value
-            message.visibility = View.GONE
-        }
-
-    private val body = ui.column()
-    private val scroll = object : ScrollView(ui.activity) {
-        override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
-            super.onLayout(changed, left, top, right, bottom)
-            if (changed) (findFocus() as? EditText)?.revealInput()
-        }
-    }
-    private val controls = ui.row()
-    private val message = ui.label("", 12, ui.negative)
-    private var renderedSection = draft.section
-    private var renderedMetric = draft.metric
-    private var picker: DatePickerDialog? = null
-    private var tags: AdvancedSearchTags? = null
-    private var refreshCategoryChoices: (() -> Unit)? = null
-    private val root = object : LinearLayout(ui.activity) {
-        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-            val available = MeasureSpec.getSize(heightMeasureSpec)
-            // 极矮横屏至少保留一行输入。标签页还要容纳查找框及候选，收键盘后恢复操作栏。
-            val minimum = ui.dp(if (group == SearchGroup.TAGS) 198 else 102)
-            val errorHeight = if (message.visibility == View.VISIBLE) {
-                message.measure(widthMeasureSpec, MeasureSpec.UNSPECIFIED)
-                message.measuredHeight
-            } else 0
-            val showControls = available >= minimum + errorHeight || !ui.keyboardVisible(this)
-            with(ui) { controls.showIf(showControls) }
-            // 保留一部分原列表。小窗口及输入法弹起时优先让出面板操作空间。
-            val limit = if (available < ui.dp(480)) available else minOf(available - ui.dp(96), ui.dp(512))
-            val spec = if (group == SearchGroup.TAGS) {
-                // 首次打开还没有书目。把空白留给标签，已有结果时仍可看到下方列表。
-                val height = if (state.pages == 0) available else minOf(limit, ui.dp(504))
-                MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY)
+    val focus = LocalFocusManager.current
+    var resetCount by remember { mutableIntStateOf(0) }
+    val colors = COUITheme.colorScheme
+    Column(
+        modifier.fillMaxWidth().clip(RoundedCornerShape(bottomStart = 20.dp, bottomEnd = 20.dp))
+            .background(colors.cardBackground)
+            // 面板空白处也参与命中测试，避免触发背后遮罩的取消操作。
+            .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } },
+    ) {
+        key(resetCount) {
+            if (group == SearchGroup.TAGS) {
+                AdvancedSearchTags(form, state, retry, Modifier.weight(1f), compactHeader)
             } else {
-                MeasureSpec.makeMeasureSpec(limit, MeasureSpec.AT_MOST)
-            }
-            super.onMeasure(widthMeasureSpec, spec)
-        }
-    }
-    val view: View get() = root
-
-    init {
-        with(ui) {
-            root.orientation = LinearLayout.VERTICAL
-            root.isClickable = true
-            root.setBackgroundColor(colors.mainBackground)
-            root.elevation = dp(5).toFloat()
-            scroll.addView(body, MATCH_PARENT, WRAP_CONTENT)
-            root.addView(scroll, LayoutParams(MATCH_PARENT, WRAP_CONTENT, 1f))
-            message.pad(14, 4)
-            message.showIf(false)
-            root.addView(message, MATCH_PARENT, WRAP_CONTENT)
-            controls.apply {
-                setBackgroundColor(colors.rowBackground)
-                pad(10, 7)
-                addView(action("取消", colors.secondaryText, cancel))
-                addView(action("重置本项", colors.primaryText) {
-                    hideKeyboard(root)
-                    draft.reset(group)
-                    message.showIf(false)
-                    render()
-                })
-                addView(primary("完成", apply), flex().apply { marginStart = dp(10) })
-            }
-            root.addView(controls, MATCH_PARENT, WRAP_CONTENT)
-        }
-        render()
-    }
-
-    fun update(snapshot: AdvancedSearchState) {
-        val changed = state.categories != snapshot.categories || state.bookSources != snapshot.bookSources ||
-            state.metadataLoading != snapshot.metadataLoading || state.metadataError != snapshot.metadataError
-        state = snapshot
-        if (changed) refreshCategoryChoices?.invoke()
-        tags?.update(snapshot)
-    }
-
-    fun error(text: String) {
-        // 校验会把草稿切到出错项。同一项只更新提示，保留原输入框、选区和滚动位置。
-        val metricChanged = draft.section == FilterSection.METRIC && renderedMetric != draft.metric
-        if (group == SearchGroup.FILTER && (renderedSection != draft.section || metricChanged)) {
-            ui.hideKeyboard(root)
-            render()
-        }
-        message.text = text
-        message.visibility = View.VISIBLE
-    }
-
-    fun close() {
-        picker?.dismiss()
-        picker = null
-    }
-
-    private fun EditText.revealInput() {
-        val bounds = Rect()
-        getDrawingRect(bounds)
-        requestRectangleOnScreen(bounds, true)
-    }
-
-    private fun render(resetScroll: Boolean = true): Unit = with(ui) {
-        body.removeAllViews()
-        body.pad(14, 10)
-        if (resetScroll) scroll.scrollTo(0, 0)
-        when (group) {
-            SearchGroup.SCOPE -> scope()
-            SearchGroup.CATEGORY -> categories()
-            SearchGroup.TAGS -> {
-                tags?.let { root.removeView(it.view) }
-                scroll.showIf(false)
-                val panel = AdvancedSearchTags(ui, draft, retryMetadata)
-                tags = panel
-                root.addView(panel.view, 0, remaining())
-                panel.update(state)
-            }
-            SearchGroup.FILTER -> filters()
-            SearchGroup.ORDER -> sort()
-        }
-    }
-
-    private fun title(text: String) = with(ui) {
-        body.addView(label(text, 14, bold = true).apply {
-            setPadding(0, if (body.childCount == 0) 0 else dp(15), 0, dp(8))
-        })
-    }
-
-    private fun <T> options(
-        choices: List<Pair<T, String>>,
-        active: (T) -> Boolean,
-        parent: LinearLayout = body,
-        change: (T) -> Unit,
-    ): () -> Unit = with(ui) {
-        val flow = flow()
-        val buttons = mutableListOf<Pair<T, TextView>>()
-        val refresh = {
-            buttons.forEach { (value, button) ->
-                val selected = active(value)
-                if (button.isSelected != selected) button.mark(selected)
-            }
-        }
-        for ((value, title) in choices) {
-            val button = chip(title, active(value)) {
-                change(value)
-                refresh()
-            }
-            buttons.add(value to button)
-            flow.addView(button)
-        }
-        parent.addView(flow, MATCH_PARENT, WRAP_CONTENT)
-        refresh
-    }
-
-    private fun scope() = with(ui) {
-        title("搜索范围 · 可多选")
-        val all = SearchField.entries.toSet()
-        options(
-            listOf(null to "全部") + SearchField.entries.map { it to it.label },
-            { if (it == null) query.fields == all else it in query.fields },
-        ) { field ->
-            val fields = query.fields
-            query = query.copy(fields = when {
-                field == null -> all
-                field in fields -> fields - field
-                else -> fields + field
-            })
-        }
-        title("匹配方式")
-        options(listOf(false to "包含", true to "完全一致"), { query.exact == it }) {
-            query = query.copy(exact = it)
-        }
-        title("排除词")
-        body.addView(input(draft.omitted, "多个词用空格或逗号分隔") {
-            draft.omitted = it
-            message.showIf(false)
-        }, MATCH_PARENT, WRAP_CONTENT)
-        title("最新章节")
-        body.addView(input(query.chapterTitle, "章名包含") {
-            query = query.copy(chapterTitle = it)
-        }, MATCH_PARENT, WRAP_CONTENT)
-        title("书籍 ID · 仅筛选已查作品")
-        body.addView(input(query.bookId, "输入完整 ID，可搭配书名缩小范围", InputType.TYPE_CLASS_NUMBER) {
-            query = query.copy(bookId = it)
-        }, MATCH_PARENT, WRAP_CONTENT)
-    }
-
-    private fun categories() = with(ui) {
-        title("作品分类")
-        val catalog = column()
-        body.addView(catalog, MATCH_PARENT, WRAP_CONTENT)
-        categoryRow("作品类型", false to "小说", true to "漫画", { query.comic }) {
-            query = query.copy(comic = it)
-        }
-        categoryRow("我的书架", true to "已在架", false to "未在架", { query.inShelf }) {
-            query = query.copy(inShelf = it)
-        }
-        categoryRow("作者类型", true to "原创作者", false to "UP主", { query.originalAuthor }) {
-            query = query.copy(originalAuthor = it)
-        }
-        title("首发来源")
-        val sources = column()
-        var markSource: () -> Unit = {}
-        val sourceInput = input(query.bookSource, "手填完整来源名称") {
-            query = query.copy(bookSource = it)
-            markSource()
-        }
-        sourceInput.addOnLayoutChangeListener { _, _, top, _, _, _, oldTop, _, _ ->
-            if (top != oldTop && sourceInput.hasFocus()) sourceInput.revealInput()
-        }
-        body.addView(sources, MATCH_PARENT, WRAP_CONTENT)
-        body.addView(sourceInput, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(7) })
-
-        // 补查会带回新的来源，只更新选项，保留手填框、光标和输入法状态。
-        refreshCategoryChoices = {
-            catalog.removeAllViews()
-            val choices = (state.categories + listOfNotNull(query.category)).distinctBy { it.id }
-            options(listOf(null to "不限") + choices.map { it to it.name }, { it?.id == query.category?.id }, catalog) {
-                query = query.copy(category = it)
-            }
-            if (state.metadataLoading && state.categories.isEmpty()) {
-                catalog.addView(label("正在加载分类…", ink = colors.secondaryText).apply { pad(0, 6) })
-            } else if (!state.metadataLoading && (state.categories.isEmpty() || state.metadataError != null)) {
-                catalog.addView(action("分类或标签加载不完整，重试", negative, retryMetadata))
-            }
-            sources.removeAllViews()
-            val names = state.bookSources.map(::normalizeBookSource).filter(String::isNotBlank).distinct()
-            markSource = options(
-                listOf("" to "不限") + names.map { it to it },
-                { normalizeBookSource(query.bookSource) == it }, sources,
-            ) { name ->
-                hideKeyboard(root)
-                sourceInput.setText(name)
-                sourceInput.setSelection(sourceInput.length())
-            }
-        }
-        refreshCategoryChoices?.invoke()
-    }
-
-    private fun categoryRow(
-        name: String,
-        first: Pair<Boolean, String>,
-        second: Pair<Boolean, String>,
-        current: () -> Boolean?,
-        change: (Boolean?) -> Unit,
-    ) = with(ui) {
-        val controls = column()
-        options(listOf(null to "不限", first, second), { current() == it }, controls, change)
-        body.addView(row().apply {
-            addView(label(name, 14, bold = true))
-            addView(controls, flex().apply { marginStart = dp(12) })
-        }, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(10) })
-    }
-
-    private fun sort() = with(ui) {
-        title("站内排序")
-        options(SearchOrder.entries.map { it to it.label }, { query.order == it }) {
-            query = query.copy(order = it)
-        }
-        title("已查作品排序")
-        val orders = LocalOrder.entries.filterNot { it.byMetric }.map { it to it.label }
-        options(orders, { query.localOrder == it }) {
-            query = query.copy(localOrder = it, sortMetric = SearchMetric.CHAPTERS)
-            render(resetScroll = false)
-        }
-        title("按数值排序")
-        val direction = segmentBar()
-        var selected = query.localOrder.takeIf { it.byMetric }
-        lateinit var openChoices: () -> Unit
-        val buttons = mutableMapOf<LocalOrder, TextView>()
-        for (order in listOf(LocalOrder.METRIC_DESC, LocalOrder.METRIC_ASC)) {
-            val name = if (order == LocalOrder.METRIC_DESC) "↓ 从高到低" else "↑ 从低到高"
-            val button = action(name) {
-                selected = order
-                buttons.forEach { (value, item) -> item.selectSegment(value == order) }
-                // 先点方向时引导选择指标，避免无意间按章节数排序。
-                if (query.localOrder.byMetric) query = query.copy(localOrder = order) else openChoices()
-            }
-            button.selectSegment(selected == order)
-            buttons[order] = button
-            direction.addView(button, flex())
-        }
-        openChoices = metricPicker(query.sortMetric.takeIf { selected != null }, direction) {
-            query = query.copy(sortMetric = it, localOrder = selected ?: LocalOrder.METRIC_DESC)
-        }
-    }
-
-    private fun filters() = with(ui) {
-        renderedSection = draft.section
-        renderedMetric = draft.metric
-        val tabs = row()
-        for (section in FilterSection.entries) {
-            val tab = chip(section.title, draft.section == section) {
-                if (draft.section != section) {
-                    hideKeyboard(root)
-                    draft.section = section
-                    message.showIf(false)
-                    render()
-                }
-            }
-            tab.pad(2, 5)
-            tabs.addView(tab, flex().apply { if (tabs.childCount > 0) marginStart = dp(6) })
-        }
-        body.addView(tabs, MATCH_PARENT, WRAP_CONTENT)
-        when (draft.section) {
-            FilterSection.BASIC -> basic()
-            FilterSection.DATE -> dates()
-            FilterSection.METRIC -> metrics()
-        }
-    }
-
-    private fun basic() {
-        title("连载状态")
-        options(listOf(null to "不限", false to "连载中", true to "已完结"), { query.finished == it }) {
-            query = query.copy(finished = it)
-        }
-        title("付费状态")
-        options(listOf(null to "不限", false to "免费", true to "VIP"), { query.paid == it }) {
-            query = query.copy(paid = it)
-        }
-        words()
-    }
-
-    private fun metricPicker(
-        metric: SearchMetric?,
-        trailing: View,
-        choose: (SearchMetric) -> Unit,
-    ): () -> Unit = with(ui) {
-        val choices = column().apply { showIf(false) }
-        val field = row()
-        val name = metric?.label ?: "选择指标"
-        lateinit var selector: TextView
-        fun expand(open: Boolean) {
-            if (open) hideKeyboard(root)
-            if (open && choices.childCount == 0) {
-                for (group in SearchMetric.entries.chunked(3)) {
-                    val line = row()
-                    for (item in group) {
-                        val button = action(item.label) {
-                            choose(item)
-                            render(resetScroll = false)
-                        }.apply {
-                            metricField(item == metric)
-                            textSize = 13f
-                            pad(3, 6)
-                            minHeight = dp(42)
-                        }
-                        line.addView(button, flex().apply { if (line.childCount > 0) marginStart = dp(7) })
-                    }
-                    line.weightSum = 3f
-                    choices.addView(line, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(7) })
-                }
-            }
-            selector.text = name + if (open) "   ▴" else "   ▾"
-            selector.contentDescription = name + if (open) "，收起指标" else "，展开指标"
-            selector.metricField(open || metric != null)
-            choices.showIf(open)
-        }
-        selector = action("") { expand(choices.visibility != View.VISIBLE) }.apply {
-            minHeight = dp(44)
-            pad(3, 5)
-        }
-        field.addView(selector, flex().apply { marginEnd = dp(8) })
-        field.addView(trailing, flex().apply { weight = 1.6f })
-        body.addView(field, MATCH_PARENT, WRAP_CONTENT)
-        choices.addOnLayoutChangeListener { view, _, _, _, _, _, _, _, _ ->
-            if (view.isShown && view.bottom > scroll.scrollY + scroll.height) {
-                scroll.smoothScrollTo(0, field.top)
-            }
-        }
-        body.addView(choices, MATCH_PARENT, WRAP_CONTENT)
-        expand(false)
-        return@with { expand(true) }
-    }
-
-    private fun metrics() = with(ui) {
-        val metric = draft.metric
-        val current = draft.ranges.getOrPut(metric) { MetricInput() }
-        metricPicker(metric, label("可叠加多个条件", 12, colors.secondaryText)) {
-            draft.metric = it
-        }
-        val active = flow()
-        fun refreshRanges() {
-            message.showIf(false)
-            active.removeAllViews()
-            for ((key, bounds) in draft.ranges) {
-                if (bounds.empty) continue
-                val title = key.rangeLabel(bounds.low, bounds.high)
-                active.addView(chip("$title  ×", true) {
-                    hideKeyboard(root)
-                    draft.ranges.remove(key)
-                    render(resetScroll = false)
-                }.apply {
-                    ellipsize = TextUtils.TruncateAt.MIDDLE
-                    contentDescription = "移除$title"
-                })
-            }
-        }
-        body.addView(row().apply {
-            addView(input(current.low, "最低", InputType.TYPE_CLASS_NUMBER) {
-                current.low = it
-                refreshRanges()
-            }, flex())
-            addView(label("  至  ", ink = colors.secondaryText))
-            addView(input(current.high, "最高", InputType.TYPE_CLASS_NUMBER) {
-                current.high = it
-                refreshRanges()
-            }, flex())
-        }, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(10) })
-        body.addView(active, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(10) })
-        refreshRanges()
-    }
-
-    private fun words() = with(ui) {
-        title("字数范围（万字，含上下限）")
-        val kind = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
-        var updatePresets: () -> Unit = {}
-        val low = input(draft.minimum, "最低万字", kind) {
-            draft.minimum = it
-            message.showIf(false)
-            updatePresets()
-        }
-        val high = input(draft.maximum, "最高万字", kind) {
-            draft.maximum = it
-            message.showIf(false)
-            updatePresets()
-        }
-        val ranges = listOf(("" to "") to "不限") + WordBand.entries.map {
-            (it.min?.inTenThousands().orEmpty() to it.max?.inTenThousands().orEmpty()) to it.label
-        }
-        updatePresets = options(ranges, { it.first == draft.minimum && it.second == draft.maximum }) {
-            low.setText(it.first)
-            high.setText(it.second)
-        }
-        body.addView(row().apply {
-            addView(low, flex())
-            addView(label("  至  ", ink = colors.secondaryText))
-            addView(high, flex())
-        }, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) })
-        body.addView(label("可只填一端，最多四位小数，如 45.1234", 12, colors.secondaryText).apply { pad(0, 5) })
-    }
-
-    private fun dates() = with(ui) {
-        title("最近更新")
-        val dates = row()
-        val recent = chip("天内", !draft.earlier) {}
-        val earlier = chip("天前及更早", draft.earlier) {}
-        fun selectDirection(before: Boolean) {
-            draft.earlier = before
-            recent.mark(!before)
-            earlier.mark(before)
-        }
-        recent.setOnClickListener { selectDirection(false) }
-        earlier.setOnClickListener { selectDirection(true) }
-        lateinit var dayInput: EditText
-        var updatePresets: () -> Unit = {}
-        fun refreshDates() {
-            dates.removeAllViews()
-            for (start in listOf(true, false)) {
-                val date = if (start) query.updatedFrom else query.updatedTo
-                val name = if (start) "起始日期" else "结束日期"
-                val button = chip(date?.toString() ?: name, date != null) {
-                    selectDate(date) { selected ->
-                        dayInput.text.clear()
-                        query = if (start) query.copy(updatedFrom = selected, updatePreset = UpdatePreset.ANY)
-                        else query.copy(updatedTo = selected, updatePreset = UpdatePreset.ANY)
-                        updatePresets()
-                        refreshDates()
+                val section = form.draft.section.takeIf { group == SearchGroup.FILTER }
+                val scroll = rememberScrollState()
+                LaunchedEffect(section) { scroll.scrollTo(0) }
+                Column(
+                    Modifier.weight(1f, fill = false).fillMaxWidth().verticalScroll(scroll).padding(vertical = 6.dp),
+                ) {
+                    compactHeader?.invoke()
+                    when (group) {
+                        SearchGroup.SCOPE -> Scope(form)
+                        SearchGroup.CATEGORY -> Categories(form, state, retry)
+                        SearchGroup.FILTER -> Filters(form, onDate)
+                        SearchGroup.ORDER -> Sort(form)
+                        SearchGroup.TAGS -> Unit
                     }
                 }
-                dates.addView(button, flex())
-                if (date != null) {
-                    dates.addView(action("×", colors.secondaryText) {
-                        query = if (start) query.copy(updatedFrom = null) else query.copy(updatedTo = null)
-                        updatePresets()
-                        refreshDates()
-                    }.apply { contentDescription = "清除$name" })
-                }
-                if (start) dates.addView(label(" 至 ", ink = colors.secondaryText))
             }
         }
-        updatePresets = options(
-            UpdatePreset.entries.map { it to it.label },
-            { draft.days.isEmpty() && query.updatedFrom == null && query.updatedTo == null && query.updatePreset == it },
+        Spacer(Modifier.fillMaxWidth().height(0.5.dp).background(colors.divider))
+        message?.let {
+            Text(it, Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                color = COUITheme.colorScheme.error, style = searchHintStyle())
+        }
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            dayInput.text.clear()
-            query = query.copy(updatePreset = it, updatedFrom = null, updatedTo = null)
-            refreshDates()
+            SearchAction(stringResource(R.string.advanced_search_cancel), onCancel,
+                color = COUITheme.colorScheme.labelSecondary)
+            SearchAction(stringResource(R.string.advanced_search_reset), {
+                focus.clearFocus()
+                form.edit { reset(group) }
+                resetCount++
+            })
+            Spacer(Modifier.weight(1f))
+            TextButton(
+                stringResource(R.string.advanced_search_apply), onApply,
+                minWidth = 76.dp, minHeight = 36.dp, cornerRadius = 18.dp,
+                insideMargin = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                textStyle = searchTextStyle().copy(fontSize = 14.sp),
+                pressScaleEnabled = false,
+                colors = ButtonDefaults.textButtonColorsPrimary(),
+            )
         }
-        dayInput = input(draft.days, "天数", InputType.TYPE_CLASS_NUMBER) {
-            draft.days = it
-            message.showIf(false)
-            if (it.isNotEmpty() && (query.updatePreset != UpdatePreset.ANY ||
-                    query.updatedFrom != null || query.updatedTo != null)
-            ) {
-                query = query.copy(updatePreset = UpdatePreset.ANY, updatedFrom = null, updatedTo = null)
-                refreshDates()
-            }
-            updatePresets()
-        }
-        body.addView(row().apply {
-            addView(dayInput, flex().apply { marginEnd = dp(8) })
-            append(recent)
-            addView(earlier)
-        }, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(10) })
-        title("指定日期")
-        refreshDates()
-        body.addView(dates, MATCH_PARENT, WRAP_CONTENT)
     }
+}
 
-    private fun selectDate(date: LocalDate?, select: (LocalDate) -> Unit) = with(ui) {
-        hideKeyboard(root)
-        val current = date ?: LocalDate.now(ZoneId.of("Asia/Shanghai"))
-        val theme = if (colors.night) android.R.style.Theme_Material_Dialog_Alert
-            else android.R.style.Theme_Material_Light_Dialog_Alert
-        val dialog = DatePickerDialog(activity, theme, { _, year, month, day ->
-            if (root.isAttachedToWindow) select(LocalDate.of(year, month + 1, day))
-        }, current.year, current.monthValue - 1, current.dayOfMonth)
-        picker = dialog
-        dialog.setOnDismissListener { if (picker === dialog) picker = null }
-        dialog.show()
+@Composable
+private fun Scope(form: SearchForm) {
+    val query = form.draft.query
+    val chapter = remember { FocusRequester() }
+    val bookId = remember { FocusRequester() }
+    FilterCard("搜索范围 · 可多选") {
+        val fields = SearchField.entries
+        val all = fields.toSet()
+        SearchOptions(listOf("全部") + fields.map { it.label },
+            { if (it == 0) query.fields == all else query.fields != all && fields[it - 1] in query.fields },
+            columns = 4,
+        ) { index ->
+            val field = fields.getOrNull(index - 1)
+            form.edit {
+                this.query = query.copy(fields = when {
+                    field == null -> all
+                    query.fields == all -> setOf(field)
+                    field in query.fields -> query.fields - field
+                    else -> query.fields + field
+                })
+            }
+        }
+        SearchHint("匹配方式")
+        SearchSegments(listOf("包含", "完全一致"), if (query.exact) 1 else 0) { index ->
+            form.edit { this.query = query.copy(exact = index == 1) }
+        }
+    }
+    FilterCard("排除词") {
+        SearchInput(form.draft.omitted, "多个词用空格或逗号分隔", next = chapter) { value ->
+            form.edit { omitted = value }
+        }
+    }
+    FilterCard("最新章节") {
+        SearchInput(query.chapterTitle, "章名包含", Modifier.focusRequester(chapter), next = bookId) { value ->
+            form.edit { this.query = query.copy(chapterTitle = value) }
+        }
+    }
+    FilterCard("书籍 ID") {
+        SearchInput(query.bookId, "输入完整 ID", Modifier.focusRequester(bookId), KeyboardType.Number) { value ->
+            form.edit { this.query = query.copy(bookId = value) }
+        }
+        SearchHint("仅在已查作品中匹配 ID")
+    }
+}
+
+@Composable
+private fun Categories(form: SearchForm, state: AdvancedSearchState, retry: () -> Unit) {
+    val query = form.draft.query
+    val focus = LocalFocusManager.current
+    FilterCard("作品分类") {
+        val categories = remember(state.categories, query.category) {
+            (state.categories + listOfNotNull(query.category)).distinctBy { it.id }
+        }
+        SearchOptions(listOf("不限") + categories.map { it.name }, {
+            categories.getOrNull(it - 1)?.id == query.category?.id
+        }) { index ->
+            form.edit { this.query = query.copy(category = categories.getOrNull(index - 1)) }
+        }
+        if (state.metadataLoading && state.categories.isEmpty()) {
+            SearchHint("正在加载分类…")
+        } else if (!state.metadataLoading && (state.categories.isEmpty() || state.metadataError != null)) {
+            SearchAction("分类或标签加载不完整，重试", retry, color = COUITheme.colorScheme.error)
+        }
+    }
+    ChoiceOptions("作品类型", "小说", "漫画", query.comic) { value ->
+        form.edit { this.query = query.copy(comic = value) }
+    }
+    CardListGroup {
+        item {
+            ChoiceRow("我的书架", "已在架", "未在架", query.inShelf, firstValue = true) { value ->
+                form.edit { this.query = query.copy(inShelf = value) }
+            }
+        }
+        item {
+            ChoiceRow("作者类型", "原创作者", "UP主", query.originalAuthor) { value ->
+                form.edit { this.query = query.copy(originalAuthor = value) }
+            }
+        }
+    }
+    FilterCard("首发来源") {
+        val names = remember(state.bookSources) {
+            listOf("") + state.bookSources.map(::normalizeBookSource).filter(String::isNotBlank).distinct()
+        }
+        val source = normalizeBookSource(query.bookSource)
+        var manual by remember { mutableStateOf(source !in names) }
+        val labels = names.map { it.ifEmpty { "不限" } } + "手动填写"
+        SearchOptions(labels, { if (manual) it == names.size else names.getOrNull(it) == source }, columns = 2) { index ->
+            focus.clearFocus()
+            if (!manual || index != names.size) {
+                manual = index == names.size
+                form.edit { this.query = query.copy(bookSource = names.getOrNull(index).orEmpty()) }
+            }
+        }
+        if (manual) SearchInput(query.bookSource, "输入完整来源名称") { value ->
+            form.edit { this.query = query.copy(bookSource = value) }
+        }
+    }
+}
+
+@Composable
+private fun ChoiceOptions(title: String, first: String, second: String, value: Boolean?, set: (Boolean?) -> Unit) {
+    FilterCard(title) {
+        val selected = when (value) {
+            null -> 0
+            false -> 1
+            true -> 2
+        }
+        SearchOptions(listOf("不限", first, second), { it == selected }) { index ->
+            set(if (index == 0) null else index == 2)
+        }
+    }
+}
+
+@Composable
+private fun ChoiceRow(
+    title: String,
+    first: String,
+    second: String,
+    current: Boolean?,
+    firstValue: Boolean = false,
+    onChange: (Boolean?) -> Unit,
+) {
+    val focus = LocalFocusManager.current
+    ModuleChoice(
+        title = title,
+        items = listOf("不限", first, second),
+        selectedIndex = when (current) {
+            null -> 0
+            firstValue -> 1
+            else -> 2
+        },
+        onExpandedChange = { if (it) focus.clearFocus() },
+        onSelectedIndexChange = { onChange(if (it == 0) null else (it == 1) == firstValue) },
+    )
+}
+
+@Composable
+private fun Sort(form: SearchForm) {
+    val query = form.draft.query
+    val orders = LocalOrder.entries.filterNot { it.byMetric }
+    ModuleChoice(
+        title = "站内排序",
+        items = SearchOrder.entries.map { it.label },
+        selectedIndex = query.order.ordinal,
+        onSelectedIndexChange = { index ->
+            form.edit { this.query = query.copy(order = SearchOrder.entries[index]) }
+        },
+    )
+    FilterCard("已查作品排序") {
+        SearchOptions(orders.map { it.label } + "按数值排序", {
+            if (it == orders.size) query.localOrder.byMetric else orders[it] == query.localOrder
+        }, columns = 2) { index ->
+            val order = orders.getOrNull(index) ?: query.localOrder.takeIf { it.byMetric } ?: LocalOrder.METRIC_DESC
+            form.edit {
+                this.query = query.copy(
+                    localOrder = order,
+                    sortMetric = if (order.byMetric) query.sortMetric else SearchMetric.CHAPTERS,
+                )
+            }
+        }
+    }
+    if (query.localOrder.byMetric) {
+        ModuleChoice(
+            title = "排序指标",
+            items = SearchMetric.entries.map { it.label },
+            selectedIndex = query.sortMetric.ordinal,
+            onSelectedIndexChange = { index ->
+                form.edit { this.query = query.copy(sortMetric = SearchMetric.entries[index]) }
+            },
+        )
+        FilterCard("排序方向") {
+            SearchSegments(listOf("从高到低", "从低到高"), if (query.localOrder == LocalOrder.METRIC_ASC) 1 else 0) { index ->
+                val order = if (index == 0) LocalOrder.METRIC_DESC else LocalOrder.METRIC_ASC
+                form.edit { this.query = query.copy(localOrder = order) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Filters(form: SearchForm, onDate: (DateEndpoint) -> Unit) {
+    val focus = LocalFocusManager.current
+    val draft = form.draft
+    TabRow(
+        tabs = FilterSection.entries.map { it.title },
+        selectedTabIndex = draft.section.ordinal,
+        onTabSelected = { index ->
+            focus.clearFocus()
+            form.edit { section = FilterSection.entries[index] }
+        },
+        colors = TabRowDefaults.underlineColors(selectedContentColor = searchInk(), indicatorColor = searchInk()),
+        modifier = Modifier.fillMaxWidth(), height = 40.dp, minWidth = 0.dp, horizontalMargin = 8.dp,
+    )
+    when (draft.section) {
+        FilterSection.BASIC -> Basic(form)
+        FilterSection.DATE -> Dates(form, onDate)
+        FilterSection.METRIC -> Metrics(form)
+    }
+}
+
+@Composable
+private fun Basic(form: SearchForm) {
+    val draft = form.draft
+    val query = draft.query
+    ChoiceOptions("连载状态", "连载中", "已完结", query.finished) { value ->
+        form.edit { this.query = query.copy(finished = value) }
+    }
+    ChoiceOptions("付费状态", "免费", "VIP", query.paid) { value ->
+        form.edit { this.query = query.copy(paid = value) }
+    }
+    FilterCard("字数范围（万字，含上下限）") {
+        val ranges = remember {
+            listOf("" to "") + WordBand.entries.map {
+                it.min?.inTenThousands().orEmpty() to it.max?.inTenThousands().orEmpty()
+            }
+        }
+        SearchOptions(listOf("不限") + WordBand.entries.map { it.label.replace(" ", "").replace("～", "–") }, {
+            ranges[it] == (draft.minimum to draft.maximum)
+        }) { index ->
+            form.edit {
+                minimum = ranges[index].first
+                maximum = ranges[index].second
+            }
+        }
+        RangeInputs(draft.minimum, draft.maximum, KeyboardType.Decimal, "最低万字", "最高万字",
+            onLow = { value -> form.edit { minimum = value } },
+            onHigh = { value -> form.edit { maximum = value } },
+        )
+        SearchHint("可只填一端，最多四位小数")
+    }
+}
+
+@Composable
+private fun RangeInputs(
+    low: String,
+    high: String,
+    type: KeyboardType,
+    lowLabel: String,
+    highLabel: String,
+    onLow: (String) -> Unit,
+    onHigh: (String) -> Unit,
+) {
+    val upper = remember { FocusRequester() }
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        SearchInput(low, lowLabel, Modifier.weight(1f), type, next = upper, onChange = onLow)
+        SearchHint("至")
+        SearchInput(high, highLabel, Modifier.weight(1f).focusRequester(upper), type, onChange = onHigh)
+    }
+}
+
+@Composable
+private fun Metrics(form: SearchForm) {
+    val draft = form.draft
+    val metric = draft.metric
+    val focus = LocalFocusManager.current
+    ModuleGroup("章节与热度") {
+        ModuleChoice(
+            title = "筛选指标",
+            items = SearchMetric.entries.map { it.label },
+            selectedIndex = metric.ordinal,
+            onExpandedChange = { if (it) focus.clearFocus() },
+            onSelectedIndexChange = { index -> form.edit { this.metric = SearchMetric.entries[index] } },
+        )
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            val current = draft.ranges[metric]
+            key(metric) {
+                RangeInputs(current?.low.orEmpty(), current?.high.orEmpty(), KeyboardType.Number, "最低", "最高",
+                    onLow = { value -> form.edit { ranges.getOrPut(metric) { MetricInput() }.low = value } },
+                    onHigh = { value -> form.edit { ranges.getOrPut(metric) { MetricInput() }.high = value } },
+                )
+            }
+            SearchHint("可叠加多个条件")
+            ChipGroup(animationsEnabled = false) {
+                for ((key, bounds) in draft.ranges) {
+                    if (bounds.empty) continue
+                    TagChoice(key.rangeLabel(bounds.low, bounds.high), TagMode.INCLUDE, {
+                        focus.clearFocus()
+                        form.edit { ranges.remove(key) }
+                    }, remove = true)
+                }
+            }
+        }
+    }
+}
+
+internal enum class DateEndpoint(val title: String) {
+    START("起始日期"), END("结束日期"),
+}
+
+@Composable
+private fun Dates(form: SearchForm, onDate: (DateEndpoint) -> Unit) {
+    val draft = form.draft
+    val query = draft.query
+    val focus = LocalFocusManager.current
+    FilterCard("最近更新") {
+        SearchOptions(UpdatePreset.entries.map { it.label }, {
+            draft.days.isEmpty() && query.updatedFrom == null && query.updatedTo == null &&
+                query.updatePreset == UpdatePreset.entries[it]
+        }) { index ->
+            form.edit {
+                days = ""
+                this.query = query.copy(updatePreset = UpdatePreset.entries[index], updatedFrom = null, updatedTo = null)
+            }
+        }
+        SearchInput(draft.days, "天数", keyboardType = KeyboardType.Number) { value ->
+            form.edit {
+                days = value
+                if (value.isNotEmpty()) {
+                    this.query = query.copy(updatePreset = UpdatePreset.ANY, updatedFrom = null, updatedTo = null)
+                }
+            }
+        }
+        SearchSegments(listOf("天内", "天前及更早"), if (draft.earlier) 1 else 0) { index ->
+            form.edit { earlier = index == 1 }
+        }
+    }
+    ModuleGroup("指定日期") {
+        CardListGroup {
+            for (endpoint in DateEndpoint.entries) {
+                item {
+                    val start = endpoint == DateEndpoint.START
+                    val date = if (start) query.updatedFrom else query.updatedTo
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(endpoint.title, Modifier.weight(1f), style = searchTextStyle())
+                        SearchAction(date?.toString() ?: stringResource(R.string.advanced_search_choose), {
+                            focus.clearFocus()
+                            onDate(endpoint)
+                        })
+                        if (date != null) {
+                            SearchAction(stringResource(R.string.advanced_search_remove), {
+                                form.edit {
+                                    this.query = if (start) query.copy(updatedFrom = null) else query.copy(updatedTo = null)
+                                }
+                            }, color = COUITheme.colorScheme.labelSecondary)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun DateDialog(
+    endpoint: DateEndpoint,
+    query: AdvancedSearchQuery,
+    show: Boolean,
+    onDismiss: () -> Unit,
+    onDismissFinished: (LocalDate?) -> Unit,
+) {
+    val date = (if (endpoint == DateEndpoint.START) query.updatedFrom else query.updatedTo)
+        ?: LocalDate.now(ZoneId.of("Asia/Shanghai"))
+    var value by remember(endpoint) { mutableStateOf(DateValue(date.year, date.monthValue, date.dayOfMonth)) }
+    var confirmed by remember(endpoint) { mutableStateOf<LocalDate?>(null) }
+    ModuleOverlayDialog(
+        show = show,
+        title = endpoint.title,
+        onDismissRequest = onDismiss,
+        onDismissFinished = { onDismissFinished(confirmed) },
+        customContent = {
+            DatePicker(
+                value = value,
+                onValueChange = { value = it },
+                yearLabel = { "${it}年" }, monthLabel = { "${it}月" }, dayLabel = { "${it}日" },
+                fieldOrder = DateFieldOrder.YearMonthDay,
+            )
+        },
+    ) {
+        DialogButtonBar(
+            negative = DialogButtonBarAction(
+                stringResource(R.string.advanced_search_cancel), enabled = show, onClick = onDismiss,
+            ),
+            positive = DialogButtonBarAction(stringResource(R.string.advanced_search_done), enabled = show) {
+                confirmed = LocalDate.of(value.year, value.month, value.day)
+                onDismiss()
+            },
+        )
     }
 }

@@ -6,6 +6,7 @@ import android.content.Context
 import android.os.Bundle
 import android.util.Log
 import com.xiyunmn.cwmhook.core.XposedCompat
+import com.xiyunmn.cwmhook.core.compose.ModuleComposeEnvironment
 import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
 import com.xiyunmn.cwmhook.core.runtime.HookDiagnostics
 import com.xiyunmn.cwmhook.core.runtime.HostProcessInspector
@@ -31,6 +32,7 @@ class CiweiMaoHookModule : XposedModule() {
         processName = param.processName
         if (!CiweiMaoHookPlanner.supports(processName)) return
         XposedCompat.attach(this)
+        ModuleComposeEnvironment.configure(moduleApplicationInfo)
         StartupTimelineProbe.mark("moduleLoaded", processName)
         log(Log.INFO, TAG, "Module loaded in process $processName")
         log(Log.INFO, TAG, "Framework $frameworkName $frameworkVersionCode, API $apiVersion")
@@ -73,6 +75,7 @@ class CiweiMaoHookModule : XposedModule() {
             return
         }
         XposedCompat.attach(this)
+        ModuleComposeEnvironment.configure(moduleApplicationInfo)
         val application = HostProcessInspector.currentApplication()
         if (application != null) {
             ModuleFileLogger.init(application, processName)

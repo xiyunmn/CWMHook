@@ -4,10 +4,8 @@ import android.app.Activity
 import android.app.Dialog
 import android.graphics.Color
 import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import android.text.Editable
 import android.text.InputType
-import android.text.TextUtils
 import android.text.TextWatcher
 import android.util.TypedValue
 import android.view.Gravity
@@ -16,8 +14,6 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
-import android.view.Window
-import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
@@ -27,12 +23,37 @@ import android.widget.LinearLayout
 import android.widget.RelativeLayout
 import android.widget.TextView
 import android.widget.Toast
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.unit.dp
+import com.xiyunmn.cwmhook.R
+import com.xiyunmn.cwmhook.core.compose.ModuleInput
 import com.xiyunmn.cwmhook.core.XposedCompat
+import com.xiyunmn.cwmhook.core.compose.ModuleOverlayDialog
+import com.xiyunmn.cwmhook.core.compose.setModuleOverlayContent
 import com.xiyunmn.cwmhook.core.hostui.HostActionUi
 import com.xiyunmn.cwmhook.core.hostui.HostSkinPalette
 import com.xiyunmn.cwmhook.core.hostui.followTitleColor
 import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
 import com.xiyunmn.cwmhook.host.library.LibraryActionsHost as Host
+import io.github.suqi8.coui.kmp.basic.TextField
+import io.github.suqi8.coui.kmp.layout.DialogButtonBar
+import io.github.suqi8.coui.kmp.layout.DialogButtonBarAction
 import kotlin.math.roundToInt
 
 /**
@@ -285,165 +306,65 @@ internal class TagSearchAction private constructor(
 
     private fun showFallbackDialog() {
         if (!canOperate() || dialog?.isShowing == true) return
-        val palette = HostSkinPalette.from(activity)
-        val fill = if (palette.night) 0xFF2B2B2B.toInt() else 0xFFF2F3F5.toInt()
-        val stroke = if (palette.night) 0xFF424242.toInt() else 0xFFE2E4E8.toInt()
-        val ripple = HostActionUi.withAlpha(palette.primaryText, 0x20)
-        val badgeFill = HostActionUi.withAlpha(palette.accent, if (palette.night) 0x30 else 0x1A)
-
-        val prompt = Dialog(activity)
-        prompt.requestWindowFeature(Window.FEATURE_NO_TITLE)
-
-        val input = EditText(activity).apply {
-            background = null
-            hint = "输入书名或关键词"
-            setTextColor(palette.primaryText)
-            setHintTextColor(palette.tertiaryText)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-            setSingleLine()
-            inputType = InputType.TYPE_CLASS_TEXT
-            imeOptions = EditorInfo.IME_ACTION_SEARCH
-            originalInput?.let { setText(it.text.toString()) }
-            selectAll()
-        }
-        val clearBtn = ImageView(activity).apply {
-            setImageDrawable(HostActionUi.closeDrawable(palette.secondaryText, dp(15)))
-            scaleType = ImageView.ScaleType.CENTER
-            background = HostActionUi.ripplePillDrawable(Color.TRANSPARENT, ripple, dp(16).toFloat())
-            visibility = if (input.text.isNullOrEmpty()) View.GONE else View.VISIBLE
-            setOnClickListener { input.setText("") }
-        }
-        input.addTextChangedListener(object : TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
-            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
-            override fun afterTextChanged(s: Editable?) {
-                clearBtn.visibility = if (s.isNullOrEmpty()) View.GONE else View.VISIBLE
+        val prompt = Dialog(activity, android.R.style.Theme_Material_NoActionBar)
+        val initial = originalInput?.text?.toString().orEmpty()
+        var show by mutableStateOf(true)
+        var submitted: String? = null
+        prompt.setModuleOverlayContent(activity, onBack = { show = false }) {
+            var input by remember { mutableStateOf(TextFieldValue(initial, TextRange(0, initial.length))) }
+            val focus = remember { FocusRequester() }
+            val keyboard = LocalSoftwareKeyboardController.current
+            fun submit() {
+                if (!show || !canOperate() || !prompt.isShowing) return
+                submitted = input.text.trim().takeIf { it.isNotEmpty() } ?: return
+                keyboard?.hide()
+                show = false
             }
-        })
-
-        val errorLabel = TextView(activity).apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setTextColor(0xFFE5534B.toInt())
-            visibility = View.GONE
-            setPadding(dp(4), dp(6), dp(4), 0)
-        }
-
-        fun submit() {
-            if (!canOperate() || !prompt.isShowing) return
-            val keyword = input.text.toString().trim()
-            if (keyword.isEmpty()) {
-                errorLabel.text = "请输入搜索关键词"
-                errorLabel.visibility = View.VISIBLE
-                return
-            }
-            if (openSearchResult(keyword)) {
-                prompt.dismiss()
-            }
-        }
-
-        input.setOnEditorActionListener { _, action, event ->
-            val trigger = action == EditorInfo.IME_ACTION_SEARCH ||
-                (event?.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_UP)
-            if (trigger) {
-                submit()
-                true
-            } else {
-                event?.keyCode == KeyEvent.KEYCODE_ENTER
+            ModuleOverlayDialog(
+                show = show,
+                title = stringResource(R.string.tag_search_title, tagName),
+                handleInsets = true,
+                onDismissRequest = { show = false },
+                onDismissFinished = {
+                    val keyword = submitted
+                    submitted = null
+                    if (dialog === prompt && prompt.isShowing) {
+                        if (keyword == null || !canOperate() || openSearchResult(keyword)) prompt.dismiss()
+                        else show = true
+                    }
+                },
+                customContent = {
+                    TextField(
+                        value = input,
+                        onValueChange = { input = it },
+                        label = stringResource(R.string.tag_search_hint),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 6.dp).focusRequester(focus),
+                        minHeight = ModuleInput.minHeight,
+                        insideMargin = ModuleInput.linePadding,
+                        useLabelAsPlaceholder = true,
+                        textStyle = ModuleInput.textStyle,
+                        showClearButton = true,
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { submit() }),
+                    )
+                    LaunchedEffect(focus) {
+                        focus.requestFocus()
+                        keyboard?.show()
+                    }
+                },
+            ) {
+                DialogButtonBar(
+                    negative = DialogButtonBarAction(stringResource(android.R.string.cancel), enabled = show) { show = false },
+                    positive = DialogButtonBarAction(
+                        stringResource(R.string.tag_search_submit), enabled = show && input.text.isNotBlank(), recommended = true,
+                    ) { submit() },
+                )
             }
         }
-
-        val inputBox = LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            background = HostActionUi.pillDrawable(fill, stroke, dp(1).coerceAtLeast(1), dp(12).toFloat())
-            setPaddingRelative(dp(12), 0, dp(6), 0)
-            addView(ImageView(activity).apply {
-                setImageDrawable(HostActionUi.searchDrawable(palette.secondaryText, dp(16)))
-                scaleType = ImageView.ScaleType.CENTER
-            }, LinearLayout.LayoutParams(dp(20), dp(20)).apply { marginEnd = dp(8) })
-            addView(input, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f))
-            addView(clearBtn, LinearLayout.LayoutParams(dp(30), dp(30)))
-        }
-
-        val tagBadge = TextView(activity).apply {
-            text = "# $tagName"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setTextColor(palette.accentText)
-            typeface = Typeface.DEFAULT_BOLD
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-            background = HostActionUi.pillDrawable(badgeFill, radiusPx = dp(10).toFloat())
-            setPadding(dp(10), dp(4), dp(10), dp(4))
-        }
-
-        val cancelBtn = TextView(activity).apply {
-            text = "取消"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-            setTextColor(palette.secondaryText)
-            gravity = Gravity.CENTER
-            background = HostActionUi.ripplePillDrawable(Color.TRANSPARENT, ripple, dp(10).toFloat())
-            setPadding(dp(16), dp(9), dp(16), dp(9))
-            setOnClickListener { prompt.dismiss() }
-        }
-        val confirmBtn = TextView(activity).apply {
-            text = "搜索"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(palette.buttonText)
-            gravity = Gravity.CENTER
-            background = HostActionUi.ripplePillDrawable(
-                fillColor = palette.accent,
-                rippleColor = HostActionUi.withAlpha(palette.buttonText, 0x33),
-                radiusPx = dp(10).toFloat(),
-            )
-            setPadding(dp(20), dp(9), dp(20), dp(9))
-            setOnClickListener { submit() }
-        }
-
-        val root = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(18), dp(20), dp(16))
-            addView(LinearLayout(activity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                addView(TextView(activity).apply {
-                    text = "标签内搜索"
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
-                    typeface = Typeface.DEFAULT_BOLD
-                    setTextColor(palette.primaryText)
-                }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-                addView(tagBadge, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
-            }, MATCH_PARENT, WRAP_CONTENT)
-            addView(inputBox, LinearLayout.LayoutParams(MATCH_PARENT, dp(42)).apply {
-                topMargin = dp(14)
-            })
-            addView(errorLabel, MATCH_PARENT, WRAP_CONTENT)
-            addView(LinearLayout(activity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.END or Gravity.CENTER_VERTICAL
-                addView(cancelBtn, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
-                addView(confirmBtn, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
-                    marginStart = dp(8)
-                })
-            }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
-                topMargin = dp(16)
-            })
-        }
-
-        prompt.setContentView(root)
         prompt.setOnDismissListener { if (dialog === prompt) dialog = null }
-        prompt.window?.apply {
-            setBackgroundDrawable(GradientDrawable().apply {
-                setColor(palette.rowBackground)
-                cornerRadius = dp(18).toFloat()
-            })
-            setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
-        }
         prompt.show()
-        val width = (activity.window.decorView.width * 0.88f).roundToInt().coerceAtLeast(dp(280))
-        prompt.window?.setLayout(width, WRAP_CONTENT)
         dialog = prompt
-        input.requestFocus()
     }
 
     private fun openSearchResult(keyword: String): Boolean =

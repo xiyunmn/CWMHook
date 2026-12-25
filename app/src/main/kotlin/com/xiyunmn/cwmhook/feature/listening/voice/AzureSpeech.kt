@@ -57,7 +57,8 @@ internal object AzureSpeech {
         if (page < 1) invalid("音色页码有误")
         val keyword = query.trim()
         val matches = directory(http, profile, refresh = false).filter {
-            it.name.contains(keyword, true) || it.id.contains(keyword, true) || it.language.contains(keyword, true)
+            it.name.contains(keyword, true) || it.id.contains(keyword, true) || it.language.contains(keyword, true) ||
+                it.gender?.label?.contains(keyword) == true
         }
         val start = ((page - 1L) * PAGE_SIZE).coerceAtMost(matches.size.toLong()).toInt()
         val end = minOf(start + PAGE_SIZE, matches.size)
@@ -91,13 +92,9 @@ internal object AzureSpeech {
             if (!shortName.matches(id)) continue
             val name = row.string("LocalName").ifBlank { row.string("DisplayName") }.ifBlank { id }
             val locale = row.string("Locale").ifBlank { localeOf(id) }
-            val gender = when (row.string("Gender")) {
-                "Female" -> "女声"
-                "Male" -> "男声"
-                else -> ""
-            }
-            val info = listOf(language(locale), gender, id.substringAfter(':', ""))
-            tones[id] = ProviderTone(id, name, info.filter(String::isNotBlank).joinToString(" · "))
+            val gender = VoiceGender.parse(row.string("Gender"))
+            val info = listOf(language(locale), id.substringAfter(':', ""))
+            tones[id] = ProviderTone(id, name, info.filter(String::isNotBlank).joinToString(" · "), gender = gender)
         }
         if (tones.isEmpty()) invalid("当前 Azure 区域未返回可用音色")
         return tones.values.sortedBy { !it.id.startsWith("zh-", ignoreCase = true) }

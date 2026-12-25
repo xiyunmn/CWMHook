@@ -53,7 +53,7 @@ internal fun Collection<SearchTag>.tagLabels(included: Set<SearchTag>, preferred
         included.any { it.name == tag.name && (it.type == TagType.UNKNOWN || it.type == tag.type) }
     }
     return preferred.map { "★ " + it.label(counts[it.name] != 1 || it.type == TagType.IMPRESSION) } +
-        matched.map { it.label(counts[it.name] != 1 || it.type == TagType.IMPRESSION) } +
+        matched.map { "✓ " + it.label(counts[it.name] != 1 || it.type == TagType.IMPRESSION) } +
         rest.map { it.label(counts[it.name] != 1) }
 }
 

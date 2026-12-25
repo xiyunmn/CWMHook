@@ -7,7 +7,6 @@ import com.xiyunmn.cwmhook.feature.advancedsearch.AdvancedSearchQuery
 import com.xiyunmn.cwmhook.feature.advancedsearch.SearchCategory
 import com.xiyunmn.cwmhook.feature.advancedsearch.SearchOrder
 import com.xiyunmn.cwmhook.feature.advancedsearch.SearchTag
-import com.xiyunmn.cwmhook.feature.advancedsearch.TagType
 import com.xiyunmn.cwmhook.feature.advancedsearch.UpdatePreset
 import com.xiyunmn.cwmhook.feature.advancedsearch.WordBand
 import com.xiyunmn.cwmhook.host.CiweiMaoClasses
@@ -20,8 +19,14 @@ internal object AdvancedSearchHost {
     const val SEARCH_BL = LibraryActionsHost.SEARCH_BL
     const val SEARCH_RESULT = LibraryActionsHost.SEARCH_RESULT
     const val SEARCH_FRAGMENT = "$NOVEL.activity.search.SearchBookFrag"
-    const val TAG_DETAIL = LibraryActionsHost.TAG_DETAIL
-    const val TAG_RANK = LibraryActionsHost.TAG_RANK
+
+    // 标签内搜索也会复用普通结果页，按本次启动参数区分。
+    fun hasSearchEntry(activity: Activity): Boolean = when (activity.javaClass.name) {
+        SEARCH_HOME -> true
+        SEARCH_BL -> LibraryActionsHost.tagName(activity) == null
+        SEARCH_RESULT -> activity.intent?.getBooleanExtra(LibraryActionsHost.EXTRA_MODULE_TAG_SEARCH, false) != true
+        else -> false
+    }
 
     private fun Any.field(name: String): Any? = runCatching {
         javaClass.getDeclaredField(name).apply { isAccessible = true }.get(this)
@@ -36,51 +41,39 @@ internal object AdvancedSearchHost {
         val input = (activity.field(LibraryActionsHost.SEARCH_INPUT) as? TextView)?.text?.toString()
         val keyword = input ?: source.field("key") as? String ?: activity.intent?.getStringExtra("key").orEmpty()
         val tags = linkedSetOf<SearchTag>()
-        fun addTag(name: String?, type: TagType = TagType.UNKNOWN) {
+        fun addTag(name: String?) {
             val trimmed = name?.trim().orEmpty()
-            if (trimmed.isNotEmpty() && trimmed != "[]") tags += SearchTag(trimmed, type)
+            if (trimmed.isNotEmpty() && trimmed != "[]") tags += SearchTag(trimmed)
         }
-        when (page) {
-            TAG_RANK -> addTag(LibraryActionsHost.tagName(activity), TagType.IMPRESSION)
-            TAG_DETAIL -> {
-                val type = if (activity.intent?.getStringExtra("from") == "icon") TagType.HONOR else TagType.UNKNOWN
-                addTag(source.field("tagName_title") as? String ?: LibraryActionsHost.tagName(activity), type)
-                (source.field("tagSelectedList") as? List<*>)?.forEach { addTag(it as? String) }
-            }
-            SEARCH_RESULT, SEARCH_BL -> {
-                val submitted = (source.field("tags") as? String)?.let { runCatching { JSONArray(it) }.getOrNull() }
-                if (submitted != null) {
-                    for (index in 0 until submitted.length()) {
-                        addTag(submitted.optJSONObject(index)?.opt("tag") as? String)
-                    }
-                } else if (page == SEARCH_BL) {
-                    addTag(LibraryActionsHost.tagName(activity))
-                } else {
-                    addTag(activity.intent?.getStringExtra("tag"))
+        if (page == SEARCH_RESULT || page == SEARCH_BL) {
+            val submitted = (source.field("tags") as? String)?.let { runCatching { JSONArray(it) }.getOrNull() }
+            if (submitted != null) {
+                for (index in 0 until submitted.length()) {
+                    addTag(submitted.optJSONObject(index)?.opt("tag") as? String)
                 }
+            } else if (page == SEARCH_RESULT) {
+                addTag(activity.intent?.getStringExtra("tag"))
             }
         }
-        val index = source.field(if (page == TAG_DETAIL) "category_index" else "feileiIndex") as? Int
+        val index = source.field("feileiIndex") as? Int
         val category = index?.takeIf { it > 0 }?.let {
             val name = (source.field("category_name") as? String)?.takeIf { name -> name.isNotBlank() }
             SearchCategory(it.toString(), name ?: "分类 $it")
         }
         val wordKey = source.field("filter_word")
         val band = WordBand.entries.find { it.key == wordKey }
-        val legacyType = if (page == TAG_RANK) source.field("type") else null
         val orderKey = source.field("order")
         val timeKey = source.field("filter_uptime")
         return AdvancedSearchQuery(
             keyword = keyword.trim(),
             includeTags = tags,
             category = category,
-            finished = if (legacyType == 3) true else flag(source.field("up_status")),
-            paid = if (legacyType == 4) false else flag(source.field("is_paid")),
+            finished = flag(source.field("up_status")),
+            paid = flag(source.field("is_paid")),
             minWords = band?.min,
             maxWords = band?.max,
             updatePreset = UpdatePreset.entries.find { it.key == timeKey } ?: UpdatePreset.ANY,
-            order = if (legacyType == 2) SearchOrder.UPDATED
-                else SearchOrder.entries.find { it.key == orderKey } ?: SearchOrder.DEFAULT,
+            order = SearchOrder.entries.find { it.key == orderKey } ?: SearchOrder.DEFAULT,
         )
     }
 

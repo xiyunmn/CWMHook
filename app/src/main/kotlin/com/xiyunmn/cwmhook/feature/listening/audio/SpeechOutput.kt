@@ -49,7 +49,7 @@ internal class SpeechOutput(context: Context) {
         onDone: () -> Unit,
         onError: (String) -> Unit,
     ) {
-        if (window?.continuing != true || current != null || queue?.voice != voice) stop()
+        if (window?.continuing != true || current != null || queue?.voice?.sameOutput(voice) != true) stop()
         if (released) return onError("朗读已结束")
         if (text.isBlank()) return onError("当前片段没有可朗读的内容")
         if (!speed.isFinite()) return onError("朗读语速无效")
@@ -168,12 +168,19 @@ internal class SpeechOutput(context: Context) {
             if (buffered != null && window != null) {
                 // 队列对每次请求单独计时，等待限流解除期间不占用播放超时。
                 audio.post {
-                    if (active) buffered.take(window, text, onReady = { output ->
-                        if (active) {
+                    if (!active) return@post
+                    val waiting = buffered.take(window, text, onReady = { output ->
+                        if (output == null) {
+                            // Fish 无法朗读纯标点分隔行，走自然段末回调，保留已预取的后文。
+                            finish()
+                        } else if (active) {
                             file = output
                             play(output)
                         } else output.delete()
                     }, onError = { finish(it) })
+                    if (waiting && window.continuing) {
+                        main.post { if (current === this && !paused && !finished) window.onWaiting() }
+                    }
                 }
             } else if (voice.remote) {
                 watch(60_000L, "在线语音下载超时")
@@ -261,7 +268,7 @@ internal class SpeechOutput(context: Context) {
                     onRange(rangeStart, rangeEnd)
                 }
             }
-            if (!value) buffered?.started()
+            if (!value) buffered?.started(rate)
         }
 
         private fun clearWatch() {

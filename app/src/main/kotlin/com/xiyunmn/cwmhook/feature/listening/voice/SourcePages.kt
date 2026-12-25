@@ -1,67 +1,104 @@
 package com.xiyunmn.cwmhook.feature.listening.voice
 
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.res.stringResource
+import com.composables.icons.lucide.R as Lucide
+import com.xiyunmn.cwmhook.R
 import com.xiyunmn.cwmhook.feature.listening.PlayerIcon
+import io.github.suqi8.coui.kmp.basic.BasicComponent
 import org.json.JSONObject
 
-/** 进入子页时由当前页持有窗口，添加、编辑和删除只提交数据，不改变音色库筛选。 */
+/** 同一平台的每个实例独立管理。来源列表只展示现有配置，新增时才展示供应商。 */
 internal class SourcePages(private val manager: VoiceManager) {
     fun add(parent: VoiceSheet) {
         val menu = parent.page("添加来源")
         val editor = ProviderEditor(manager, menu)
         val custom = SourceManager(manager, menu)
-        fun provider(kind: ProviderKind, detail: String) {
-            val icon = when (kind) {
-                ProviderKind.INDEXTTS -> PlayerIcon.HEADPHONES
-                ProviderKind.AZURE -> PlayerIcon.VOICE
-                ProviderKind.MIMO -> PlayerIcon.TEXT
-                else -> PlayerIcon.AUDIO
-            }
-            menu.item(icon, kind.label, detail) { editor.edit(kind) }
+        fun provider(kind: ProviderKind, summary: String) {
+            menu.item(kind.label, summary, leading = { PlatformIcon(kind) }) { editor.edit(kind) }
         }
-        menu.section("网络来源")
-        provider(ProviderKind.INDEXTTS, "自建服务 · 参考音频")
-        provider(ProviderKind.OPENAI, "标准语音 · 对话语音")
-        provider(ProviderKind.AZURE, "区域与订阅密钥")
         menu.section("平台直连")
-        provider(ProviderKind.MIMO, "预置、设计与参考音频")
-        provider(ProviderKind.FISH, "按音色 ID 或链接添加")
-        provider(ProviderKind.MINIMAX, "")
-        provider(ProviderKind.COSYVOICE, "")
-        provider(ProviderKind.DOUBAO, "")
-        menu.section("本机应用")
-        menu.item(PlayerIcon.VOICE, "Android 语音应用", "已安装的引擎") { apps(menu) }
-        menu.item(PlayerIcon.HEADPHONES, "本机 HTTP 服务") { custom.local() }
-        menu.item(PlayerIcon.LIST, "tts-server-android", "读取音色目录") { custom.localDirectory() }
+        provider(ProviderKind.FISH, "搜索公共音色或填写 ID")
+        provider(ProviderKind.MIMO, "预置音色、文字设计、参考音频")
+        provider(ProviderKind.MINIMAX, "平台目录或音色 ID")
+        provider(ProviderKind.COSYVOICE, "百炼预置音色或账号音色")
+        provider(ProviderKind.DOUBAO, "语音模型与资源 ID")
+        provider(ProviderKind.AZURE, "服务区域与订阅密钥")
+        menu.section("兼容接口与自建服务")
+        provider(ProviderKind.OPENAI, "标准语音或对话语音")
+        provider(ProviderKind.INDEXTTS, "服务端音色与参考音频")
+        menu.section("本机")
+        menu.item("Android 语音应用", "直接使用已安装的引擎", leading = { manager.SourceIcon("system") }) { apps(menu) }
+        menu.item("本机 HTTP 服务", "回环地址与端口", leading = { LocalServiceIcon() }) { custom.local() }
+        menu.item("tts-server-android", "从本机目录选择音色", leading = { LocalServiceIcon() }) { custom.localDirectory() }
         menu.section("自定义朗读源")
         menu.item(PlayerIcon.FILE, "导入朗读源", "文件或剪贴板") { custom.chooseImport() }
-        menu.item(PlayerIcon.ADD, "手动填写", "表单或 JSON") { custom.edit() }
+        menu.item(PlayerIcon.ADD, "手动填写", "请求参数或 JSON") { custom.edit() }
         menu.open()
     }
 
-    fun manage(parent: VoiceSheet) {
+    fun manage(parent: VoiceSheet, onClose: () -> Unit) {
         val menu = parent.page("管理来源")
+        menu.onClose = onClose
         val editor = ProviderEditor(manager, menu)
         val custom = SourceManager(manager, menu)
-        menu.headerAction("＋ 添加") { add(menu) }
-        menu.bindList {
-            section("网络来源")
-            if (manager.profiles.isEmpty()) outline("添加网络来源") { add(menu) }
-            for (profile in manager.profiles) {
-                row(profile.name + "\n" + profile.detail,
-                    "编辑" to { editor.edit(profile.kind, profile) },
-                    "删除" to { manager.removeProfile(menu, profile) },
-                ) { tones(menu, profile) }
+        menu.headerButton(R.string.listening_voice_add_source, Lucide.drawable.lucide_ic_plus) { add(menu) }
+        menu.bindList(devices = true) {
+            val instances = manager.store.sourceInstances(manager.engines, manager.sources, manager.damaged)
+            val engines = manager.engines.associateBy { it.sourceId }
+            fun group(kind: VoiceSourceKind, title: String, render: (VoiceSource) -> Unit) {
+                val entries = instances.filter { it.kind == kind }
+                if (entries.isEmpty()) return
+                section(title)
+                entries.forEach(render)
+            }
+            group(VoiceSourceKind.PLATFORM, "平台与服务") { source ->
+                val kind = source.providerKind ?: return@group
+                val details = listOf(kind.label, source.detail)
+                    .filter { it.isNotBlank() && it != source.name }.distinct()
+                item(source.name, details.joinToString(" · "), leading = { manager.SourceIcon(source.id) }) {
+                    manager.profiles.firstOrNull { it.id == source.id }?.let { editor.edit(kind, it) }
+                }
             }
             section("本机应用")
-            item(PlayerIcon.VOICE, "Android 语音应用", manager.engines.size.toString() + " 个应用") { apps(menu) }
-            section("自定义朗读源")
-            item(PlayerIcon.FILE, "管理朗读源", manager.sources.size.toString() + " 项") { custom.manageAll() }
-            for ((id, raw) in manager.damaged) {
-                val obj = runCatching { JSONObject(raw) }.getOrDefault(JSONObject())
-                val name = obj.optString("name").ifBlank { "无法解析的朗读源" }
-                row(name, "修复" to { custom.edit(id, obj) }, "删除" to {
-                    confirm("删除朗读源？", name, "删除") { manager.update(mapOf(id to null)) {} }
-                })
+            rowContent {
+                BasicComponent(
+                    title = systemVoice.label,
+                    startAction = { manager.SourceIcon(systemVoice.id) },
+                    endActions = { PreviewAction(systemVoice, menu) },
+                )
+            }
+            for (source in instances) {
+                if (source.kind == VoiceSourceKind.ENGINE) engines[source.id]?.let { engineRow(menu, it) }
+            }
+            if (engines.isEmpty()) outline("刷新本机应用", manager::scanApps)
+            val http = instances.filter { it.kind == VoiceSourceKind.HTTP }
+            val local = http.filter { manager.sources[it.id]?.isLocal == true }
+            val remote = http - local.toSet()
+            fun httpRows(title: String, sources: List<VoiceSource>) {
+                if (sources.isEmpty()) return
+                section(title)
+                for (source in sources) {
+                    item(source.name, source.detail, leading = { manager.SourceIcon(source.id) }) {
+                        custom.manage(source.id)
+                    }
+                }
+            }
+            httpRows("本机 HTTP 服务", local)
+            httpRows("自定义朗读源", remote)
+            if (manager.sources.isNotEmpty()) {
+                section("导出")
+                outline("脱敏导出全部") { custom.export(manager.sources.values.toList()) }
+            }
+            group(VoiceSourceKind.DAMAGED_HTTP, "待修复") { source ->
+                val raw = manager.damaged[source.id] ?: return@group
+                row(source.name, "修复" to {
+                    custom.edit(source.id, runCatching { JSONObject(raw) }.getOrDefault(JSONObject()))
+                }, "删除" to {
+                    confirm("删除朗读源？", source.name, "删除", destructive = true) {
+                        manager.update(mapOf(source.id to null)) {}
+                    }
+                }, destructiveLast = true, leading = { manager.SourceIcon(source.id) })
             }
         }
         menu.open()
@@ -69,62 +106,59 @@ internal class SourcePages(private val manager: VoiceManager) {
 
     private fun apps(parent: VoiceSheet) {
         val page = parent.page("本机语音应用")
-        page.headerAction("刷新", manager::scanApps)
-        page.bindList {
+        page.headerAction("刷新", click = manager::scanApps)
+        page.bindList(devices = true) {
             if (manager.engines.isEmpty()) note("暂无可用的语音应用")
-            for (engine in manager.engines) {
-                val voices = manager.appVoices(engine.enginePackage)
-                val detail = if (voices.isEmpty()) "应用默认音色" else voices.size.toString() + " 个音色"
-                item(PlayerIcon.VOICE, engine.label, detail) {
-                    val list = page.page(engine.label)
-                    list.row("应用默认音色", "试听" to { manager.preview(engine, list) })
-                    for (voice in voices) list.row(voice.label, "试听" to { manager.preview(voice, list) })
-                    list.open()
-                }
-            }
+            for (engine in manager.engines) engineRow(page, engine)
         }
         page.open()
     }
 
-    private fun tones(parent: VoiceSheet, profile: ProviderProfile) {
-        val page = parent.page(profile.name)
-        val editor = ProviderEditor(manager, page)
-        page.headerAction("＋ 添加音色") { addTone(page, profile) }
-        page.bindList {
-            val voices = manager.managedTones(profile.id)
-            val removed = manager.removed.filter { it.profileId == profile.id }
-            if (voices.isEmpty()) outline("添加音色") { addTone(page, profile) }
-            else section("已添加或使用的音色")
-            for (voice in voices) {
-                fun edit() {
-                    if (voice.design.isNotBlank()) editor.design(profile, voice) else editor.link(profile, voice)
+    private fun engineRow(parent: VoiceSheet, engine: ListeningVoice) {
+        val count = manager.appVoices(engine.enginePackage).size
+        val detail = if (count == 0) "应用默认音色" else "$count 个音色"
+        parent.item(engine.label, detail, leading = { manager.SourceIcon(engine.sourceId) }) {
+            val page = parent.page(engine.label)
+            page.headerAction("刷新", click = manager::scanApps)
+            page.bindList(devices = true) {
+                val current = manager.engines.firstOrNull { it.id == engine.id }
+                if (current == null) {
+                    note("未找到该引擎")
+                    return@bindList
                 }
-                row(voice.label, "编辑" to ::edit, "删除" to { manager.removeTone(page, voice) }, select = ::edit)
+                rowContent {
+                    BasicComponent(
+                        title = "应用默认音色",
+                        startAction = { manager.SourceIcon(current.sourceId) },
+                        endActions = { PreviewAction(current, page) },
+                    )
+                }
+                for (voice in manager.appVoices(current.enginePackage)) {
+                    rowContent {
+                        BasicComponent(
+                            title = voice.label,
+                            startAction = { manager.SourceIcon(voice.sourceId) },
+                            summary = voice.language.ifBlank { null },
+                            endActions = {
+                                GenderMark(voice.displayGender)
+                                PreviewAction(voice, page)
+                            },
+                        )
+                    }
+                }
             }
-            if (removed.isNotEmpty()) section("已从平台目录隐藏")
-            for (voice in removed) row(voice.label, "重新添加" to {
-                VoiceTasks.run({ manager.store.saveTone(voice) }) { result ->
-                    result.onSuccess { manager.addedTone(voice) }.onFailure { activity.notice(it.displayProblem()) }
-                }
-            })
+            page.open()
         }
-        page.open()
+    }
+
+    @Composable
+    private fun PreviewAction(voice: ListeningVoice, page: VoiceSheet) {
+        val playing = manager.audition == voice.id
+        val label = stringResource(if (playing) R.string.listening_voice_stop_preview else R.string.listening_voice_preview)
+        SheetLink(label, { manager.preview(voice, page) })
     }
 
     fun addTone(parent: VoiceSheet, source: ProviderProfile) {
-        if (source.kind != ProviderKind.MIMO && source.kind != ProviderKind.INDEXTTS) {
-            ProviderEditor(manager, parent).link(source)
-            return
-        }
-        val menu = parent.page("添加音色")
-        val editor = ProviderEditor(manager, menu)
-        if (source.kind == ProviderKind.MIMO) {
-            menu.item(PlayerIcon.TEXT, "文字设计", "描述声音和语气") { editor.design(source) }
-            menu.item(PlayerIcon.FILE, "导入参考音频", "WAV、MP3 · 4 MB") { manager.chooseReference(source, menu) }
-        } else {
-            menu.item(PlayerIcon.FILE, "上传参考音频", "WAV、MP3") { manager.chooseReference(source, menu) }
-            menu.item(PlayerIcon.ADD, "填写已有音色 ID") { editor.link(source) }
-        }
-        menu.open()
+        ProviderEditor(manager, parent).addTone(source)
     }
 }

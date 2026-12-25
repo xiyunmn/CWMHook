@@ -49,6 +49,24 @@ internal object HostActionUi {
     fun withAlpha(color: Int, alpha: Int): Int =
         Color.argb(alpha.coerceIn(0, 255), Color.red(color), Color.green(color), Color.blue(color))
 
+    /** 主题色用于小字和细线时，保持色相并按实际底色补足对比度。 */
+    fun accentInk(accent: Int, surface: Int): Int {
+        val background = Color.luminance(surface) + .05f
+        val darken = background > .23f
+        val target = if (darken) 0 else 255
+        val red = Color.red(accent)
+        val green = Color.green(accent)
+        val blue = Color.blue(accent)
+        for (step in 0..9) {
+            fun mix(channel: Int) = channel + (target - channel) * step / 10
+            val ink = Color.rgb(mix(red), mix(green), mix(blue))
+            val luminance = Color.luminance(ink) + .05f
+            val ratio = if (darken) background / luminance else luminance / background
+            if (ratio >= 4.5f) return ink
+        }
+        return Color.rgb(target, target, target)
+    }
+
     fun searchDrawable(color: Int, sizePx: Int): TintableGlyphDrawable =
         SearchGlyphDrawable(color, sizePx)
 

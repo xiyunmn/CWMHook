@@ -98,6 +98,7 @@ internal object ModuleSettingsSaver {
         // 即时操作只提交自身依赖的项，其他编辑仍是草稿。
         val draft = when (action) {
             SettingsAction.Apply, SettingsAction.Restart -> edits
+            is SettingsAction.SaveBackground -> old.copy(readerBackground = action.config)
             SettingsAction.ImportFonts -> old.copy(readerFont = edits.readerFont)
             SettingsAction.ExportChapters -> old.copy(chapterBackup = edits.chapterBackup)
             SettingsAction.ClearDirectory -> old.copy(

@@ -21,6 +21,7 @@ import android.os.Looper
 import android.os.SystemClock
 import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
 import com.xiyunmn.cwmhook.feature.listening.ChapterTimeline
+import com.xiyunmn.cwmhook.core.hostui.HostSkinPalette
 import com.xiyunmn.cwmhook.feature.listening.spokenLine
 import com.xiyunmn.cwmhook.host.listening.ListeningNotificationHost
 import org.json.JSONObject
@@ -40,12 +41,15 @@ internal class ListeningMedia(
         PendingIntent.getActivity(app, ID, it, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
     }
     private val session = MediaSession(app, "CWMHook 听书")
-    private val tray by lazy {
-        if (Build.VERSION.SDK_INT >= 31) runCatching { ListeningNotificationHost(app) }.getOrNull() else null
-    }
+    private val colorOs = Build.MANUFACTURER.lowercase(Locale.ROOT) in setOf("oppo", "oneplus", "realme")
+    private var themeAccent = HostSkinPalette.from(app).accent
+    private var coverAccent: Int? = null
+    private val accent get() = coverAccent ?: themeAccent
+    private var tray = createTray()
     private var original: PendingIntent? = null
     private var lastCard: ChapterCard? = null
-    private val colorOs = Build.MANUFACTURER.lowercase(Locale.ROOT) in setOf("oppo", "oneplus", "realme")
+    private var lastPercent: Int? = null
+    private val updateProgress = Runnable { notifyChapter() }
     private var closed = false
     private var canNotify = false
     private var book = ""
@@ -60,6 +64,25 @@ internal class ListeningMedia(
     private var lastNotify = 0L
     private val postNotification = Runnable { deliverContent() }
     private var lastContent: MediaContent? = null
+
+    private fun createTray(): ListeningNotificationHost? {
+        if (Build.VERSION.SDK_INT < 31) return null
+        return runCatching { ListeningNotificationHost(app, accent, colorOs) }.getOrNull()
+    }
+
+    fun refreshTheme() {
+        if (closed) return
+        val next = HostSkinPalette.from(app).accent
+        if (next == themeAccent) return
+        themeAccent = next
+        if (coverAccent != null) return
+        tray = createTray()
+        lastCard = null
+        if (state != PlaybackState.STATE_NONE) {
+            notifyPlayer()
+            notifyChapter()
+        }
+    }
 
     private fun command(value: PlaybackCommand) {
         if (!closed) transport(value)
@@ -100,7 +123,10 @@ internal class ListeningMedia(
     }
 
     private fun resetClip(title: String, chapterTitle: String, text: String, clock: ChapterTimeline?) {
-        if (clock == null || timeline !== clock) clip++
+        if (clock == null || timeline !== clock) {
+            clip++
+            main.removeCallbacks(updateProgress)
+        }
         timeline = clock
         book = title.ifBlank { "刺猬猫阅读" }
         chapter = chapterTitle
@@ -110,16 +136,24 @@ internal class ListeningMedia(
         if (colorOs && text.isNotEmpty()) appendLyric(text)
     }
 
-    fun setArtwork(image: Bitmap?) {
-        if (artwork === image) return
+    fun setArtwork(image: Bitmap?, color: Int?) {
+        if (artwork === image && coverAccent == color) return
+        val previous = accent
         artwork = image
-        if (image != null && state != PlaybackState.STATE_NONE) queueContent()
+        coverAccent = color
+        if (accent != previous) {
+            tray = createTray()
+            lastCard = null
+            lastContent = null
+        }
+        if (state != PlaybackState.STATE_NONE) queueContent()
     }
 
     fun setOriginal(intent: PendingIntent?) {
         if (original == intent) return
         original = intent
         session.setSessionActivity(intent ?: link)
+        if (state != PlaybackState.STATE_NONE) queueContent()
     }
 
     fun prepare(title: String, chapterTitle: String) {
@@ -218,11 +252,12 @@ internal class ListeningMedia(
     private fun deliverContent() {
         if (closed || line.isBlank()) return
         val content = MediaContent(clip, chapter, line, timeline?.duration, artwork, original, state != PlaybackState.STATE_PAUSED)
-        if (lastContent == content) return
-        lastContent = content
-        lastNotify = SystemClock.uptimeMillis()
-        metadata()
-        notifyPlayer()
+        if (lastContent != content) {
+            lastContent = content
+            lastNotify = SystemClock.uptimeMillis()
+            metadata()
+            notifyPlayer()
+        }
         notifyChapter()
     }
 
@@ -273,6 +308,7 @@ internal class ListeningMedia(
                 else button(PlaybackCommand.PLAY, android.R.drawable.ic_media_play, "继续")
             val notification = Notification.Builder(app, CHANNEL)
                 .setCategory(Notification.CATEGORY_TRANSPORT)
+                .setColor(accent).setColorized(false)
                 .setContentTitle(book).setContentText(line).setContentIntent(original ?: link)
                 .setLargeIcon(artwork)
                 .setSmallIcon(android.R.drawable.ic_media_play)
@@ -295,16 +331,35 @@ internal class ListeningMedia(
         val original: PendingIntent?,
     )
 
-    // Android 11 起系统媒体控件与普通通知分区。章卡无需在每次换句时重绘。
+    // 独立于逐句字幕，只在进度跨过整数百分比时更新章卡。暂停、跳转和换章立即重新校准。
+    private fun chapterProgress(): Int? {
+        main.removeCallbacks(updateProgress)
+        val clock = timeline ?: return null
+        val duration = clock.duration
+        if (tray == null || duration <= 0L) return null
+        val position = clock.position(SystemClock.elapsedRealtime()).coerceIn(0L, duration)
+        val percent = (position * 100L / duration).toInt()
+        if (state == PlaybackState.STATE_PLAYING && clock.running && percent < 100) {
+            val next = (duration * (percent + 1) + 99L) / 100L
+            val delay = ((next - position) / clock.rate.coerceAtLeast(.1f)).toLong()
+            main.postDelayed(updateProgress, delay.coerceIn(2_000L, 15_000L))
+        }
+        return percent
+    }
+
     @SuppressLint("MissingPermission")
     private fun notifyChapter() {
-        if (Build.VERSION.SDK_INT < 30 || !canNotify || notifications == null) return
+        if (closed || Build.VERSION.SDK_INT < 30 || !canNotify || notifications == null) return
         val playing = state != PlaybackState.STATE_PAUSED
         val card = ChapterCard(book, chapter, artwork, playing, original)
-        if (card == lastCard) return
+        if (card == lastCard && playing && main.hasCallbacks(updateProgress)) return
+        val percent = chapterProgress()
+        if (card == lastCard && percent == lastPercent) return
         runCatching {
             if (!notifications.areNotificationsEnabled()) {
                 lastCard = card
+                lastPercent = percent
+                main.removeCallbacks(updateProgress)
                 return
             }
             val toggle = if (playing) PlaybackCommand.PAUSE else PlaybackCommand.PLAY
@@ -313,10 +368,11 @@ internal class ListeningMedia(
                 .setContentTitle(book).setContentText(chapter).setContentIntent(original ?: link)
                 .setShowWhen(false).setOnlyAlertOnce(true).setOngoing(playing)
                 .setCategory(Notification.CATEGORY_SERVICE)
+                .setColor(accent).setColorized(false)
             val views = if (Build.VERSION.SDK_INT >= 31) {
                 runCatching {
                     tray?.content(
-                        book, chapter, artwork, playing,
+                        book, chapter, artwork, playing, percent,
                         control(PlaybackCommand.PREVIOUS_CHAPTER), control(toggle),
                         control(PlaybackCommand.NEXT_CHAPTER), control(PlaybackCommand.STOP), original,
                     )
@@ -341,7 +397,11 @@ internal class ListeningMedia(
             }
             notifications.notify(CHANNEL, CHAPTER_ID, builder.build())
             lastCard = card
-        }.onFailure { ModuleFileLogger.w("CWMHook.Listening", "听书章卡发送失败") }
+            lastPercent = percent
+        }.onFailure {
+            main.removeCallbacks(updateProgress)
+            ModuleFileLogger.w("CWMHook.Listening", "听书章卡发送失败")
+        }
     }
 
     private fun notificationFailure(failure: Throwable) {

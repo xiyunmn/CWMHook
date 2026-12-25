@@ -1,7 +1,10 @@
-name: Build Release
+name: Release
 
 on:
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   build:
@@ -9,49 +12,61 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up JDK 17
-        uses: actions/setup-java@v4
+      - uses: actions/checkout@v4
         with:
-          java-version: '17'
-          distribution: 'temurin'
+          fetch-depth: 0
+          persist-credentials: false
 
-      - name: Set up Gradle cache
-        uses: actions/cache@v4
+      - uses: actions/setup-java@v4
         with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-          key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
-          restore-keys: |
-            ${{ runner.os }}-gradle-
+          java-version: '21'
+          distribution: temurin
+          cache: gradle
 
-      - name: Read module version
-        id: version
-        shell: bash
-        run: |
-          version="$(grep '^version=' app/src/main/resources/META-INF/xposed/module.prop | cut -d= -f2)"
-          echo "version=${version}" >> "$GITHUB_OUTPUT"
-
-      - name: Decode signing keystore
-        run: echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 --decode > key.jks
-
-      - name: Make Gradle executable
-        run: chmod +x gradlew
-
-      - name: Build Release APK
+      - name: Build signed APK
         env:
-          ORG_GRADLE_PROJECT_RELEASE_STORE_FILE: ../key.jks
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          ORG_GRADLE_PROJECT_RELEASE_STORE_FILE: ${{ runner.temp }}/cwmhook-key.jks
           ORG_GRADLE_PROJECT_RELEASE_STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           ORG_GRADLE_PROJECT_RELEASE_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           ORG_GRADLE_PROJECT_RELEASE_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: ./gradlew verifyArchitecture assembleRelease --stacktrace
+        run: |
+          set -euo pipefail
+          : "${KEYSTORE_BASE64:?Missing KEYSTORE_BASE64}"
+          : "${ORG_GRADLE_PROJECT_RELEASE_STORE_PASSWORD:?Missing KEYSTORE_PASSWORD}"
+          : "${ORG_GRADLE_PROJECT_RELEASE_KEY_ALIAS:?Missing KEY_ALIAS}"
+          : "${ORG_GRADLE_PROJECT_RELEASE_KEY_PASSWORD:?Missing KEY_PASSWORD}"
+          umask 077
+          trap 'rm -f -- "$ORG_GRADLE_PROJECT_RELEASE_STORE_FILE"' EXIT
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$ORG_GRADLE_PROJECT_RELEASE_STORE_FILE"
+          unset KEYSTORE_BASE64
+          chmod +x gradlew
+          ./gradlew :app:assembleRelease --no-daemon --stacktrace \
+            -Dorg.gradle.jvmargs="-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" \
+            -Dkotlin.daemon.jvmargs="-Xmx2g"
 
-      - name: Upload Release APK
-        uses: actions/upload-artifact@v4
+      - name: Read APK output
+        id: artifact
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          directory = Path('app/build/outputs/apk/release')
+          metadata = json.loads((directory / 'output-metadata.json').read_text())
+          output, = metadata['elements']
+          apk = directory / output['outputFile']
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as stream:
+              print(f'apk={apk}', file=stream)
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as stream:
+              print(f"APK: {apk.name}\n\nVersion: {output['versionName']} / {output['versionCode']}", file=stream)
+          PY
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v7
         with:
-          name: CWMHook-v${{ steps.version.outputs.version }}-release
-          path: app/build/outputs/apk/release/CWMHook-v${{ steps.version.outputs.version }}-release.apk
+          path: ${{ steps.artifact.outputs.apk }}
+          archive: false
+          if-no-files-found: error
           retention-days: 90

@@ -1,40 +1,44 @@
 package com.xiyunmn.cwmhook.feature.listening.voice
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.speech.tts.TextToSpeech
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
-/** 先展示每个应用的默认项，再逐个读取具体音色。界面状态和 refresh 都归主线程。 */
-internal class DeviceVoices(private val app: Context, private val defaultsOnly: Boolean, refresh: () -> Unit) {
+/** 只复用进程内的本机音色目录。每次打开都重新核对引擎，旧请求不能覆盖新一轮结果。 */
+internal class DeviceVoices(private val app: Context, private val defaultsOnly: Boolean) {
     private val main = VoiceTasks.main
-    private var notifyUi: (() -> Unit)? = refresh
+    private var notifyUi: (() -> Unit)? = null
     private val problems = mutableMapOf<String, String>()
     private var generation = 0L
     private var scanning = false
     private var scanError: String? = null
-    private var probe: Probe? = null
-    private val timeout = Runnable {
-        val pending = probe
-        if (pending == null) {
-            generation++
-            scanning = false
-            scanError = "读取语音应用超时，请刷新"
-            notifyUi?.invoke()
-        } else {
-            pending.cancel()
-            complete(pending, emptyList(), "读取音色超时，可尝试应用默认音色")
-        }
+    private val pending = mutableMapOf<Probe, Runnable>()
+    private var nextIndex = 0
+    private val scanTimeout = Runnable {
+        generation++
+        scanning = false
+        scanError = "读取语音应用超时，请刷新"
+        notifyUi?.invoke()
     }
 
-    val engines = mutableListOf<ListeningVoice>()
-    val voices = mutableListOf<ListeningVoice>()
-    val loading: Boolean get() = scanning || probe != null
+    var icons = lastIcons
+        private set
+    var engines = lastEngines
+        private set
+    var voices = if (defaultsOnly) emptyList() else lastVoices
+        private set
+    val loading: Boolean get() = scanning || pending.isNotEmpty()
     val error: String? get() = scanError
 
     fun problem(pkg: String): String? = problems[pkg]
 
-    fun load() {
+    fun attach(refresh: () -> Unit) {
+        notifyUi = refresh
         if (generation == 0L) reload()
     }
 
@@ -45,63 +49,95 @@ internal class DeviceVoices(private val app: Context, private val defaultsOnly: 
         scanning = true
         scanError = null
         problems.clear()
-        engines.clear()
-        voices.clear()
-        main.postDelayed(timeout, TIMEOUT_MS)
+        nextIndex = 0
+        main.postDelayed(scanTimeout, TIMEOUT_MS)
         VoiceTasks.run({
             val pm = app.packageManager
-            DeviceEngine.services(app).map { service ->
+            val size = (app.resources.displayMetrics.density * 26).toInt().coerceIn(26, 128)
+            val images = mutableMapOf<String, ImageBitmap>()
+            val found = DeviceEngine.services(app).map { service ->
                 val pkg = service.packageName
                 val name = runCatching { service.applicationInfo.loadLabel(pm).toString().trim() }
                     .getOrNull().orEmpty().ifBlank { pkg }
-                engineVoice(pkg, name).copy(engineName = name)
+                val engine = engineVoice(pkg, name).copy(engineName = name)
+                if (engine.sourceId == DeviceEngine.ACCESSIBILITY_SOURCE) return@map engine
+                // 在扫描线程一次性栅格化自适应图标。每个引擎的所有音色共用一张小图。
+                runCatching {
+                    val icon = service.applicationInfo.loadIcon(pm)
+                    val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+                    icon.setBounds(0, 0, size, size)
+                    icon.draw(Canvas(bitmap))
+                    images[engine.sourceId] = bitmap.asImageBitmap()
+                }
+                engine
             }.sortedBy { it.label }
+            found to images
         }) { result ->
             if (request != generation) return@run
-            main.removeCallbacks(timeout)
+            main.removeCallbacks(scanTimeout)
             scanning = false
-            engines.addAll(result.getOrDefault(emptyList()))
-            if (result.isFailure) scanError = "读取语音应用失败，请刷新"
-            if (defaultsOnly) notifyUi?.invoke() else advance(0)
-        }
-        main.post { if (request == generation && scanning) notifyUi?.invoke() }
-    }
-
-    private fun advance(index: Int) {
-        val engine = engines.getOrNull(index)
-        if (engine == null) {
+            result.onSuccess { (found, images) ->
+                icons = images
+                lastIcons = images
+                engines = found
+                lastEngines = found
+                val packages = found.mapTo(hashSetOf()) { it.enginePackage }
+                lastVoices = lastVoices.filter { it.enginePackage in packages }
+                if (!defaultsOnly) {
+                    voices = lastVoices
+                    startProbes()
+                }
+            }.onFailure { scanError = "读取语音应用失败，请刷新" }
             notifyUi?.invoke()
-            return
         }
-        val next = Probe(index, engine)
-        probe = next
-        main.postDelayed(timeout, TIMEOUT_MS)
-        VoiceTasks.fetch({ next.read(app) }) { result ->
-            if (probe !== next) return@fetch
-            val found = result.getOrDefault(emptyList())
-            val message = when {
-                result.isFailure -> (result.exceptionOrNull() as? VoiceProblem)?.message
-                    ?: "读取音色失败，可尝试应用默认音色"
-                found.isEmpty() -> "应用未提供音色列表，可尝试默认音色"
-                else -> null
-            }
-            complete(next, found, message)
-        }
-        notifyUi?.invoke()
     }
 
-    private fun complete(done: Probe, found: List<ListeningVoice>, message: String?) {
+    private fun startProbes() {
+        // 复用目录线程池，慢引擎不会挡住下一个应用。每个连接单独计时、取消和释放。
+        while (pending.size < 2 && nextIndex < engines.size) {
+            val probe = Probe(engines[nextIndex++])
+            val timeout = Runnable {
+                probe.cancel()
+                complete(probe, emptyList(), "读取音色超时，可尝试应用默认音色")
+            }
+            pending[probe] = timeout
+            main.postDelayed(timeout, TIMEOUT_MS)
+            VoiceTasks.fetch({ probe.read(app) }) { result ->
+                val found = result.getOrDefault(emptyList())
+                val message = when {
+                    result.isFailure -> (result.exceptionOrNull() as? VoiceProblem)?.message
+                        ?: "读取音色失败，可尝试应用默认音色"
+                    found.isEmpty() -> "应用未提供音色列表，可尝试默认音色"
+                    else -> null
+                }
+                complete(probe, found, message)
+            }
+        }
+    }
+
+    private fun complete(probe: Probe, found: List<ListeningVoice>, message: String?) {
+        val timeout = pending.remove(probe) ?: return
         main.removeCallbacks(timeout)
-        probe = null
-        if (message != null) problems[done.pkg] = message
-        voices.addAll(found)
-        advance(done.index + 1)
+        if (message != null) problems[probe.pkg] = message
+        val byPackage = voices.groupBy { it.enginePackage }
+        val changed = found != byPackage[probe.pkg].orEmpty()
+        if (changed) {
+            voices = engines.flatMap { engine ->
+                if (engine.enginePackage == probe.pkg) found else byPackage[engine.enginePackage].orEmpty()
+            }
+            lastVoices = voices
+        }
+        startProbes()
+        if (changed || message != null || !loading) notifyUi?.invoke()
     }
 
     private fun cancel() {
-        main.removeCallbacks(timeout)
-        probe?.cancel()
-        probe = null
+        main.removeCallbacks(scanTimeout)
+        pending.forEach { (probe, timeout) ->
+            main.removeCallbacks(timeout)
+            probe.cancel()
+        }
+        pending.clear()
     }
 
     fun close() {
@@ -112,7 +148,7 @@ internal class DeviceVoices(private val app: Context, private val defaultsOnly: 
     }
 
     // 初始化回调可能早于构造函数返回。读取和 shutdown 都可能等 Binder，始终在工作线程执行。
-    private class Probe(val index: Int, private val engine: ListeningVoice) {
+    private class Probe(private val engine: ListeningVoice) {
         val pkg = checkNotNull(engine.enginePackage)
         private val initialized = CountDownLatch(1)
         private var ready = false
@@ -147,7 +183,11 @@ internal class DeviceVoices(private val app: Context, private val defaultsOnly: 
         }
     }
 
-    private companion object {
-        const val TIMEOUT_MS = 10_000L
+    companion object {
+        private const val TIMEOUT_MS = 10_000L
+        private var lastIcons = emptyMap<String, ImageBitmap>()
+        private var lastEngines = emptyList<ListeningVoice>()
+        private var lastVoices = emptyList<ListeningVoice>()
+        val hasCachedVoices get() = lastVoices.isNotEmpty()
     }
 }

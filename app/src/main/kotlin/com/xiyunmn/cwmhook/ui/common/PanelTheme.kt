@@ -23,8 +23,9 @@ data class PanelTheme(
     val buttonText: Int,
 ) {
     companion object {
-        fun from(context: Context): PanelTheme {
-            val host = HostSkinPalette.from(context)
+        fun from(context: Context): PanelTheme = from(HostSkinPalette.from(context))
+
+        internal fun from(host: HostSkinPalette): PanelTheme {
             val night = host.night
             return if (night) {
                 PanelTheme(

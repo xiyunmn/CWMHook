@@ -1,7 +1,9 @@
 package com.xiyunmn.cwmhook.feature.advancedsearch
 
 import android.app.Activity
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.Typeface
 import android.view.Gravity
 import android.view.inputmethod.InputMethodManager
@@ -39,7 +41,7 @@ object AdvancedSearchFeature {
             pages[activity]?.pauseSearch()
         }
 
-        for (name in listOf(Host.SEARCH_HOME, Host.SEARCH_BL, Host.SEARCH_RESULT, Host.TAG_DETAIL, Host.TAG_RANK)) {
+        for (name in listOf(Host.SEARCH_HOME, Host.SEARCH_BL, Host.SEARCH_RESULT)) {
             val type = XposedCompat.findClassOrNull(name, classLoader) ?: continue
             val resume = runCatching { type.getDeclaredMethod("onResume") }.getOrNull()
             if (resume == null) {
@@ -84,7 +86,7 @@ object AdvancedSearchFeature {
     }
 
     private fun refresh(activity: Activity) {
-        if (activity.isFinishing || activity.isDestroyed || XposedCompat.isRetiring()) {
+        if (activity.isFinishing || activity.isDestroyed || XposedCompat.isRetiring() || !Host.hasSearchEntry(activity)) {
             pages.remove(activity)?.close()
             return
         }
@@ -98,15 +100,14 @@ object AdvancedSearchFeature {
 
         private fun styleEntry(button: TextView, activity: Activity) {
             val colors = HostSkinPalette.from(activity)
-            val ui = AdvancedSearchViews(activity, colors)
-            val coloredBar = colors.skinKey == "green" || colors.skinKey == "pink"
-            val fill = if (coloredBar) Color.WHITE else ui.tint
-            button.setTextColor(ui.warm)
-            button.setCompoundDrawablesRelativeWithIntrinsicBounds(
-                HostActionUi.filtersDrawable(ui.warm, ui.dp(16)), null, null, null,
-            )
+            val density = activity.resources.displayMetrics.density
+            val ink = HostActionUi.accentInk(colors.accent, colors.rowBackground)
+            val compact = activity.resources.configuration.let { it.screenWidthDp < 345 || it.fontScale > 1.2f }
+            button.setTextColor(ink)
+            val icon = if (compact) null else HostActionUi.filtersDrawable(ink, (15 * density).roundToInt())
+            button.setCompoundDrawablesRelativeWithIntrinsicBounds(icon, null, null, null)
             button.background = HostActionUi.ripplePillDrawable(
-                fill, HostActionUi.withAlpha(ui.warm, 0x26), ui.dp(15).toFloat(),
+                Color.TRANSPARENT, HostActionUi.withAlpha(ink, 0x24), 15 * density,
             )
         }
 
@@ -118,7 +119,16 @@ object AdvancedSearchFeature {
             }
             removeEntry()
             val density = activity.resources.displayMetrics.density
-            val button = TextView(activity).apply {
+            val button = object : TextView(activity) {
+                private val divider = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeWidth = density.coerceAtLeast(1f) }
+
+                override fun onDraw(canvas: Canvas) {
+                    super.onDraw(canvas)
+                    divider.color = HostActionUi.withAlpha(currentTextColor, 0x55)
+                    val center = height / 2f
+                    canvas.drawLine(density, center - 7 * density, density, center + 7 * density, divider)
+                }
+            }.apply {
                 text = "高级"
                 contentDescription = "高级搜索"
                 textSize = 13f
@@ -128,7 +138,7 @@ object AdvancedSearchFeature {
                 includeFontPadding = false
                 isFocusable = true
                 setSingleLine()
-                val inset = (10 * density).roundToInt()
+                val inset = (9 * density).roundToInt()
                 setPadding(inset, 0, inset, 0)
             }
             styleEntry(button, activity)

@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chapter_export_title">章节导出</string>
+    <string name="chapter_export_select_all">全选</string>
+    <string name="chapter_export_unselect_all">取消全选</string>
+    <string name="chapter_export_empty">没有读取到章节目录</string>
+    <string name="chapter_export_breakdown">已缓存 %1$d · 待下载 %2$d</string>
+    <string name="chapter_export_locked">未解锁 %1$d</string>
+    <string name="chapter_export_selected">已选</string>
+    <string name="chapter_export_available_total">/ %1$d 章</string>
+    <string name="chapter_export_available_only">仅看可导出</string>
+    <string name="chapter_export_division">%1$d 章 · 已选 %2$d/%3$d</string>
+    <string name="chapter_export_division_locked">%1$d 章 · 无可导出章节</string>
+    <string name="chapter_export_expand">展开本卷</string>
+    <string name="chapter_export_collapse">收起本卷</string>
+    <string name="chapter_export_select_division">选择或取消选择 %1$s</string>
+    <string name="chapter_export_cached">已缓存</string>
+    <string name="chapter_export_pending">待下载</string>
+    <string name="chapter_export_blocked">不可导出</string>
+    <string name="chapter_export_change">修改导出目录</string>
+    <string name="chapter_export_change_short">修改</string>
+    <string name="chapter_export_file_name">输入导出文件名</string>
+    <string name="chapter_export_action">导出</string>
+    <string name="chapter_export_action_count">导出 (%1$d)</string>
+</resources>

@@ -42,7 +42,7 @@ internal class GlassBarSafeArea(binding: GlassBarBinding, ownership: GlassViewOw
             val ime = insets?.getInsets(WindowInsets.Type.ime())?.bottom ?: 0
             if (ime > 0) visibleBottom = minOf(visibleBottom, windowBounds.bottom - ime)
         } else {
-            val cutout = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) insets?.displayCutout else null
+            val cutout = insets?.displayCutout
             navigationInset = maxOf(insets?.stableInsetBottom ?: 0, cutout?.safeInsetBottom ?: 0)
             leftInset = maxOf(insets?.stableInsetLeft ?: 0, cutout?.safeInsetLeft ?: 0)
             rightInset = maxOf(insets?.stableInsetRight ?: 0, cutout?.safeInsetRight ?: 0)

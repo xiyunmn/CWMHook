@@ -10,6 +10,8 @@ import com.xiyunmn.cwmhook.host.CiweiMaoClasses
 import io.github.libxposed.api.XposedModule
 import java.util.Collections
 import java.util.WeakHashMap
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 object AutoSignInFeature {
     private const val TAG = "CWMHook.AutoSignInFeature"
@@ -22,6 +24,8 @@ object AutoSignInFeature {
     private val hookInstaller = AutoSignInHookInstaller(::scheduleAutoSignIn)
     private val pendingActivities = Collections.newSetFromMap(WeakHashMap<Activity, Boolean>())
     private var executor: AutoSignInExecutor? = null
+    private val manualRunning = MutableStateFlow(false)
+    internal val manualInProgress = manualRunning.asStateFlow()
 
     fun install(module: XposedModule, classLoader: ClassLoader) {
         ensureExecutor(classLoader)
@@ -57,7 +61,7 @@ object AutoSignInFeature {
             ModuleFileLogger.w(TAG, "Manual sign-in skipped, executor unavailable")
             return
         }
-        currentExecutor.triggerManual(activity)
+        currentExecutor.triggerManual(activity) { manualRunning.value = it }
     }
 
     private fun ensureExecutor(classLoader: ClassLoader) {

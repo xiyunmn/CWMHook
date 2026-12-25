@@ -1,33 +1,37 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
+    id("org.jetbrains.kotlin.plugin.compose")
 }
 
-val majorVersion = 1
+val majorVersion = 2
 val minorVersion = 0
-val patchVersion = 1
+val patchVersion = 0
 
-val releaseVersionCode = majorVersion * 10000 + minorVersion * 100 + patchVersion
-val betaVersionCode = releaseVersionCode + 50
-val debugVersionCode = releaseVersionCode + 99
 val baseVersionName = "$majorVersion.$minorVersion.$patchVersion"
+val gitCommitCount = providers.exec {
+    workingDir(rootProject.projectDir)
+    commandLine("git", "-c", "safe.directory=${rootProject.projectDir.invariantSeparatorsPath}", "rev-list", "--count", "HEAD")
+}.standardOutput.asText.get().trim().toInt()
+val revisionVersionCode = 100_000 + gitCommitCount * 2
+val ciRevision = providers.gradleProperty("CI_VERSION_NAME").orNull
+require(ciRevision == null || ciRevision.matches(Regex("r$gitCommitCount[.][0-9a-f]{7,40}"))) {
+    "CI_VERSION_NAME must be r$gitCommitCount.<short SHA> for this checkout."
+}
+val ciVersionName = ciRevision?.let { "$baseVersionName.$it" }
 
-fun versionNameForBuildType(buildType: String) = when (buildType) {
+fun versionNameForBuildType(buildType: String) = ciVersionName ?: when (buildType) {
     "debug" -> "$baseVersionName-debug"
     "beta" -> "$baseVersionName-beta"
     else -> baseVersionName
 }
 
-fun versionCodeForBuildType(buildType: String) = when (buildType) {
-    "debug" -> debugVersionCode
-    "beta" -> betaVersionCode
-    else -> releaseVersionCode
-}
+fun versionCodeForBuildType(buildType: String) =
+    revisionVersionCode + if (buildType == "release" && ciVersionName == null) 1 else 0
 
-fun apkFileNameForBuildType(buildType: String) = when (buildType) {
-    "debug" -> "CWMHook-v${baseVersionName}-debug.apk"
-    "beta" -> "CWMHook-v${baseVersionName}-beta.apk"
-    else -> "CWMHook-v${baseVersionName}-release.apk"
-}
+fun apkFileNameForBuildType(buildType: String) =
+    if (ciVersionName != null) "CWMHook-$ciVersionName.apk" else "CWMHook-v$baseVersionName-$buildType.apk"
 
 android {
     namespace = "com.xiyunmn.cwmhook"
@@ -35,6 +39,7 @@ android {
 
     buildFeatures {
         buildConfig = true
+        compose = true
     }
 
     val releaseStoreFile = providers.gradleProperty("RELEASE_STORE_FILE").orNull
@@ -71,20 +76,20 @@ android {
 
     defaultConfig {
         applicationId = "com.xiyunmn.cwmhook"
-        minSdk = 26
-        targetSdk = 36
-        versionCode = releaseVersionCode
-        versionName = baseVersionName
+        minSdk = 28
+        targetSdk = 37
+        versionCode = versionCodeForBuildType("release")
+        versionName = ciVersionName ?: baseVersionName
     }
 
     compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_17
-        targetCompatibility = JavaVersion.VERSION_17
+        sourceCompatibility = JavaVersion.VERSION_21
+        targetCompatibility = JavaVersion.VERSION_21
     }
 
     kotlin {
         compilerOptions {
-            jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+            jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_21)
         }
     }
 
@@ -129,27 +134,49 @@ android {
 
 androidComponents {
     onVariants { variant ->
+        val buildType = variant.buildType ?: "release"
+        val moduleVersionName = versionNameForBuildType(buildType)
         variant.outputs.forEach { output ->
-            val buildType = variant.buildType ?: "release"
-            output.versionName.set(versionNameForBuildType(buildType))
+            output.versionName.set(moduleVersionName)
             output.versionCode.set(versionCodeForBuildType(buildType))
+            output.outputFileName.set(apkFileNameForBuildType(buildType))
+        }
+
+        val suffix = variant.name.replaceFirstChar { it.uppercase() }
+        tasks.withType<Sync>().matching { it.name == "process${suffix}JavaRes" }.configureEach {
+            inputs.property("moduleVersionName", moduleVersionName)
+            filteringCharset = "UTF-8"
+            filesMatching("META-INF/xposed/module.prop") {
+                filter { line -> if (line.startsWith("version=")) "version=$moduleVersionName" else line }
+            }
         }
     }
 }
 
 val validateModulePropVersion = tasks.register("validateModulePropVersion") {
-    val modulePropFile = layout.projectDirectory.file("src/main/resources/META-INF/xposed/module.prop")
-    inputs.file(modulePropFile)
+    val xposed = layout.projectDirectory.dir("src/main/resources/META-INF/xposed")
+    val moduleProp = xposed.file("module.prop").asFile
+    val javaInit = xposed.file("java_init.list").asFile
+    val nativeInit = xposed.file("native_init.list").asFile
+    inputs.files(moduleProp, javaInit, nativeInit)
+    inputs.property("baseVersionName", baseVersionName)
 
     doLast {
-        val actual = modulePropFile.asFile.readLines()
-            .firstOrNull { it.trim().startsWith("version=") }
-            ?.substringAfter("=")
-            ?.trim()
-        if (actual != baseVersionName) {
-            throw GradleException(
-                "module.prop version must match baseVersionName. expected=$baseVersionName actual=$actual",
-            )
+        val entries = javaInit.readLines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }
+        if (entries != listOf("com.xiyunmn.cwmhook.entry.CiweiMaoHookModule") || nativeInit.exists()) {
+            throw GradleException("CWMHook requires CiweiMaoHookModule as its only Xposed entry point.")
+        }
+
+        val properties = Properties().apply { moduleProp.reader().use(::load) }
+        val expected = mapOf(
+            "version" to baseVersionName,
+            "minApiVersion" to "102",
+            "targetApiVersion" to "102",
+            "autoHotReload" to "true",
+        )
+        for ((key, value) in expected) {
+            val actual = properties.getProperty(key)
+            if (actual != value) throw GradleException("module.prop requires $key=$value, found $actual")
         }
     }
 }
@@ -158,50 +185,18 @@ tasks.matching { it.name == "preBuild" }.configureEach {
     dependsOn(validateModulePropVersion)
 }
 
-listOf("debug", "beta", "release").forEach { buildType ->
-    val capitalizedBuildType = buildType.replaceFirstChar { it.uppercase() }
-    val apkFileName = apkFileNameForBuildType(buildType)
-    val apkDirProvider = layout.buildDirectory.dir("outputs/apk/$buildType")
-    val renameTask = tasks.register("rename${capitalizedBuildType}Apk") {
-        inputs.dir(apkDirProvider)
-        outputs.file(apkDirProvider.map { it.file(apkFileName) })
-
-        doLast {
-            val apkDir = apkDirProvider.get().asFile
-            if (!apkDir.isDirectory) return@doLast
-
-            val target = apkDir.resolve(apkFileName)
-            val sourceApks = apkDir.listFiles { file ->
-                file.isFile && file.extension == "apk" && file.name != apkFileName
-            }.orEmpty()
-            if (sourceApks.isEmpty()) return@doLast
-            if (sourceApks.size > 1) {
-                throw GradleException(
-                    "Expected one APK in ${apkDir.path}, found: ${sourceApks.joinToString { it.name }}"
-                )
-            }
-
-            val sourceApk = sourceApks.single()
-            sourceApk.copyTo(target, overwrite = true)
-            sourceApk.delete()
-
-            val metadataFile = apkDir.resolve("output-metadata.json")
-            if (metadataFile.isFile) {
-                metadataFile.writeText(
-                    metadataFile.readText().replace(sourceApk.name, target.name)
-                )
-            }
-        }
-    }
-
-    tasks.matching { it.name == "assemble$capitalizedBuildType" }.configureEach {
-        finalizedBy(renameTask)
-    }
-}
-
 dependencies {
     compileOnly("io.github.libxposed:api:102.0.0")
     lintChecks("io.github.libxposed:lint:1.0.0")
+    implementation("androidx.compose.ui:ui:1.11.2")
+    implementation("androidx.compose.foundation:foundation:1.11.2")
+    implementation("androidx.compose.animation:animation:1.11.2")
+    implementation("androidx.lifecycle:lifecycle-runtime:2.11.0")
+    implementation("androidx.savedstate:savedstate:1.4.0")
+    implementation("androidx.navigationevent:navigationevent-compose:1.1.2")
+    implementation("io.github.suqi8.coui.kmp:coui-ui-android:2.3.0")
+    implementation("io.github.suqi8.coui.kmp:coui-preference-android:2.3.0")
+    implementation("com.composables:icons-lucide-android:2.2.1")
     testImplementation("junit:junit:4.13.2")
-    testImplementation("org.robolectric:robolectric:4.16.1")
+    testImplementation("org.json:json:20240303")
 }

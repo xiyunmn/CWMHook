@@ -2,7 +2,6 @@ package com.xiyunmn.cwmhook.host.library
 
 import android.app.Activity
 import android.os.Bundle
-import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -39,78 +38,69 @@ internal object AdvancedSearchEntryHost {
     fun attach(activity: Activity, button: TextView): Entry? {
         fun px(value: Int) = (value * activity.resources.displayMetrics.density).roundToInt()
         fun id(name: String) = LibraryActionsHost.id(activity, name)
-        if (activity.javaClass.name == LibraryActionsHost.TAG_DETAIL || activity.javaClass.name == LibraryActionsHost.TAG_RANK) {
-            val title = activity.findViewById<View>(id(LibraryActionsHost.TITLE)) as? TextView ?: return null
-            val parent = title.parent as? RelativeLayout ?: return null
-            val params = RelativeLayout.LayoutParams(WRAP_CONTENT, px(30)).apply {
-                addRule(RelativeLayout.ALIGN_PARENT_END)
-                addRule(RelativeLayout.CENTER_VERTICAL)
-                marginEnd = if (parent.findViewWithTag<View>("cwmhook_tag_search") != null) px(48) else px(10)
-            }
-            val originalMax = title.maxWidth
-            val listener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-                // 原位搜索会隐藏原标题。两项开关独立，按现有入口留出右侧空间。
-                val visible = if (title.visibility == View.VISIBLE) View.VISIBLE else View.GONE
-                if (button.visibility != visible) button.visibility = visible
-                val margin = if (parent.findViewWithTag<View>("cwmhook_tag_search") != null) px(48) else px(10)
-                if (params.marginEnd != margin) {
-                    params.marginEnd = margin
-                    button.layoutParams = params
-                }
-                val available = (parent.width - 2 * (margin + button.measuredWidth + px(4))).coerceAtLeast(px(52))
-                val max = if (originalMax > 0) minOf(originalMax, available) else available
-                if (button.measuredWidth > 0 && title.maxWidth != max) title.maxWidth = max
-            }
-            parent.addOnLayoutChangeListener(listener)
-            parent.addView(button, params)
-            return Entry(title, button) {
-                parent.removeOnLayoutChangeListener(listener)
-                title.maxWidth = if (originalMax >= 0) originalMax else Int.MAX_VALUE
-            }
-        }
         val bar = activity.findViewById<View>(id(LibraryActionsHost.SEARCH_BAR)) as? ViewGroup ?: return null
         val input = bar.findViewById<View>(id(LibraryActionsHost.SEARCH_INPUT)) as? EditText ?: return null
         val box = input.parent as? RelativeLayout ?: return null
         if (box.parent !== bar) return null
-        when (bar) {
+        val clear = box.findViewById<View>(id("clearIv")) ?: return null
+        if (clear.parent !== box) return null
+        val clearLayout = clear.layoutParams as? RelativeLayout.LayoutParams ?: return null
+        val original = box.layoutParams
+        val adjusted = when (bar) {
             is RelativeLayout -> {
-                val search = bar.findViewById<View>(id("searchTv")) as? TextView ?: return null
-                if (search.parent !== bar) return null
-                val original = box.layoutParams as? RelativeLayout.LayoutParams ?: return null
-                button.id = View.generateViewId()
-                val adjusted = RelativeLayout.LayoutParams(original).apply {
+                val search = bar.findViewById<View>(id("searchTv")) ?: return null
+                if (search.parent !== bar || original !is RelativeLayout.LayoutParams) return null
+                RelativeLayout.LayoutParams(original).apply {
                     leftMargin = px(42)
-                    rightMargin = px(6)
-                    addRule(RelativeLayout.LEFT_OF, button.id)
-                }
-                bar.addView(button, RelativeLayout.LayoutParams(WRAP_CONTENT, px(28)).apply {
-                    addRule(RelativeLayout.LEFT_OF, search.id)
-                    addRule(RelativeLayout.CENTER_VERTICAL)
                     rightMargin = px(8)
-                })
-                box.layoutParams = adjusted
-                return Entry(input, button) {
-                    if (box.layoutParams === adjusted) box.layoutParams = original
+                    addRule(RelativeLayout.LEFT_OF, search.id)
                 }
             }
             is LinearLayout -> {
-                val original = box.layoutParams as? LinearLayout.LayoutParams ?: return null
-                if (bar.orientation != LinearLayout.HORIZONTAL || original.weight <= 0f) return null
-                // 保留输入框权重和原有“搜标签”兄弟节点，收窄两侧空白。
-                val adjusted = LinearLayout.LayoutParams(original).apply {
+                if (bar.orientation != LinearLayout.HORIZONTAL || original !is LinearLayout.LayoutParams ||
+                    original.weight <= 0f
+                ) return null
+                LinearLayout.LayoutParams(original).apply {
                     leftMargin = px(6)
-                    rightMargin = px(6)
-                }
-                bar.addView(button, LinearLayout.LayoutParams(WRAP_CONTENT, px(28)).apply {
-                    gravity = Gravity.CENTER_VERTICAL
-                    marginEnd = px(8)
-                })
-                box.layoutParams = adjusted
-                return Entry(input, button) {
-                    if (box.layoutParams === adjusted) box.layoutParams = original
+                    rightMargin = px(12)
                 }
             }
             else -> return null
+        }
+
+        button.id = View.generateViewId()
+        val movedClear = RelativeLayout.LayoutParams(clearLayout).apply {
+            removeRule(RelativeLayout.ALIGN_PARENT_RIGHT)
+            removeRule(RelativeLayout.ALIGN_PARENT_END)
+            addRule(RelativeLayout.LEFT_OF, button.id)
+            rightMargin = px(7)
+        }
+        val originalPadding = input.paddingRight
+        // 371 的三个入口都由满宽输入框绘制胶囊。保留清空键原有的输入留白，另加按钮实宽。
+        var reserved = originalPadding
+        fun reserveWidth(width: Int) {
+            reserved = originalPadding + width
+            if (input.paddingRight != reserved) {
+                input.setPadding(input.paddingLeft, input.paddingTop, reserved, input.paddingBottom)
+            }
+        }
+        button.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED)
+        reserveWidth(button.measuredWidth)
+        val reserve = View.OnLayoutChangeListener { _, left, _, right, _, _, _, _, _ -> reserveWidth(right - left) }
+        button.addOnLayoutChangeListener(reserve)
+        box.addView(button, RelativeLayout.LayoutParams(WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT).apply {
+            addRule(RelativeLayout.ALIGN_PARENT_RIGHT)
+            addRule(RelativeLayout.CENTER_VERTICAL)
+        })
+        clear.layoutParams = movedClear
+        box.layoutParams = adjusted
+        return Entry(input, button) {
+            button.removeOnLayoutChangeListener(reserve)
+            if (input.paddingRight == reserved) {
+                input.setPadding(input.paddingLeft, input.paddingTop, originalPadding, input.paddingBottom)
+            }
+            if (clear.layoutParams === movedClear) clear.layoutParams = clearLayout
+            if (box.layoutParams === adjusted) box.layoutParams = original
         }
     }
 }

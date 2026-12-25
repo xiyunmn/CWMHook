@@ -1,26 +1,34 @@
 package com.xiyunmn.cwmhook.feature.listening
 
 import android.app.Activity
-import android.graphics.Color
-import android.graphics.Typeface
-import android.text.TextUtils
-import android.view.Gravity
-import android.view.View
-import android.view.ViewGroup
-import android.view.ViewGroup.LayoutParams.MATCH_PARENT
-import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
-import android.widget.BaseAdapter
-import android.widget.LinearLayout
-import android.widget.LinearLayout.LayoutParams
-import android.widget.ListView
-import android.widget.TextView
-import com.xiyunmn.cwmhook.core.hostui.HostActionUi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import com.xiyunmn.cwmhook.R
 import com.xiyunmn.cwmhook.feature.listening.voice.VoiceSheet
+import io.github.suqi8.coui.kmp.basic.BasicComponent
+import io.github.suqi8.coui.kmp.basic.ButtonDefaults
+import io.github.suqi8.coui.kmp.basic.Text
+import io.github.suqi8.coui.kmp.basic.TextButton
+import io.github.suqi8.coui.kmp.theme.COUITheme
 
 /** 在听书页内完成调速、定时和选章，目录独立滚动并复用行。 */
-internal class ListeningOptions(private val activity: Activity, private val session: ListeningSession) {
+internal class ListeningOptions(
+    private val activity: Activity,
+    private val session: ListeningSession,
+    private val currentChapterId: () -> String,
+) {
     private var active: VoiceSheet? = null
-    private fun dp(value: Int) = activity.listenDp(value)
 
     private fun open(sheet: VoiceSheet) {
         dismiss()
@@ -36,25 +44,24 @@ internal class ListeningOptions(private val activity: Activity, private val sess
 
     private fun choices(title: String, rows: List<List<String>>, selected: String, choose: (String) -> Unit) {
         val sheet = VoiceSheet(activity, title)
-        val colors = sheet.colors
         for (items in rows) {
-            val row = LinearLayout(activity)
-            for (value in items) {
-                val current = selected == value
-                val chip = sheet.label(value).apply {
-                    gravity = Gravity.CENTER
-                    minHeight = dp(46)
-                    isSelected = current
-                    background = HostActionUi.ripplePillDrawable(
-                        if (current) colors.soft else colors.quiet, colors.ripple, dp(12).toFloat(),
-                        if (current) colors.accent else Color.TRANSPARENT, dp(1),
-                    )
-                    if (current) setTextColor(colors.link)
-                    setOnClickListener { dismiss(); choose(value) }
+            sheet.rowContent {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)) {
+                    for (value in items) {
+                        TextButton(
+                            text = value,
+                            onClick = { dismiss(); choose(value) },
+                            modifier = Modifier.weight(1f),
+                            pressScaleEnabled = false,
+                            minWidth = 0.dp,
+                            colors = if (value == selected) ButtonDefaults.textButtonColorsPrimary()
+                            else ButtonDefaults.textButtonColorsBorderless(),
+                            textStyle = COUITheme.textStyles.buttonM,
+                            insideMargin = PaddingValues(horizontal = 4.dp),
+                        )
+                    }
                 }
-                row.addView(chip, LayoutParams(0, WRAP_CONTENT, 1f).apply { setMargins(dp(4), dp(4), dp(4), dp(4)) })
             }
-            sheet.body.addView(row, MATCH_PARENT, WRAP_CONTENT)
         }
         open(sheet)
     }
@@ -77,33 +84,35 @@ internal class ListeningOptions(private val activity: Activity, private val sess
 
     fun catalog() {
         val sheet = VoiceSheet(activity, "章节目录")
-        val data = session.chapters
         val index = session.chapterIndex
-        val list = ListView(activity).apply {
-            divider = null
-            adapter = object : BaseAdapter() {
-                override fun getCount() = data.size
-                override fun getItem(position: Int) = data[position]
-                override fun getItemId(position: Int) = position.toLong()
-                override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
-                    val view = convertView as? TextView ?: sheet.label("", 15).apply {
-                        setSingleLine()
-                        ellipsize = TextUtils.TruncateAt.END
-                        minHeight = dp(48)
-                        setPadding(dp(10), 0, dp(10), 0)
+        sheet.content {
+            // 自动续章时更新选中项，保留用户已浏览的目录位置。
+            val current = currentChapterId()
+            val data = session.chapters
+            val height = activity.resources.displayMetrics.run { (heightPixels / density).dp }
+            Column(Modifier.fillMaxWidth().background(COUITheme.colorScheme.backgroundWithCard)) {
+                Text(
+                    stringResource(R.string.listening_voice_catalog),
+                    Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                    style = COUITheme.textStyles.headlineXS,
+                )
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth().heightIn(max = height * .57f),
+                    state = rememberLazyListState(initialFirstVisibleItemIndex = (index - 1).coerceAtLeast(0)),
+                ) {
+                    if (data.isEmpty()) item {
+                        Text("暂无可用章节", Modifier.padding(20.dp), color = COUITheme.colorScheme.labelSecondary)
                     }
-                    view.text = data[position].title
-                    view.isSelected = index == position
-                    view.setTypeface(null, if (view.isSelected) Typeface.BOLD else Typeface.NORMAL)
-                    view.setTextColor(if (view.isSelected) sheet.colors.link else sheet.colors.text)
-                    return view
+                    itemsIndexed(data) { _, chapter ->
+                        BasicComponent(
+                            title = chapter.title,
+                            selected = chapter.id == current,
+                            onClick = { dismiss(); session.openChapter(chapter) },
+                        )
+                    }
                 }
             }
-            setOnItemClickListener { _, _, at, _ -> dismiss(); session.openChapter(data[at]) }
-            setSelectionFromTop(index.coerceAtLeast(0), dp(60))
         }
-        val height = minOf(dp(50) * data.size, (activity.resources.displayMetrics.heightPixels * .57f).toInt())
-        sheet.useList(list, height)
         open(sheet)
     }
 }

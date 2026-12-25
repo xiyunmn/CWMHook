@@ -39,8 +39,10 @@ internal object ReaderBackgroundImporter {
         draftOnly: Boolean = false,
         onImported: ((Activity, ReaderBgPreset) -> Unit)? = null,
     ) {
-        val intent = buildPreferredPhotoPickerIntent(activity)
-        ModuleFilePicker.launch(activity, ModuleFilePicker.Request.BACKGROUND, intent) { context, data ->
+        ModuleFilePicker.launch(
+            activity, ModuleFilePicker.Request.BACKGROUND,
+            resolve = { ModuleFilePicker.Target(buildPreferredPhotoPickerIntent(it)) },
+        ) { context, data ->
             val uri = data?.data ?: return@launch ModuleFilePicker.Result("未选择图片")
             val preset = importImage(context, uri, targetNightSlot, draftOnly)
                 ?: return@launch ModuleFilePicker.Result("导入失败：图片无法解析")
@@ -76,7 +78,13 @@ internal object ReaderBackgroundImporter {
             val saved = draft.copy(customItems = items, version = if (old.version == Int.MAX_VALUE) 1 else old.version + 1)
             synchronized(ReaderBackgroundConfigStore) {
                 if (ReaderBackgroundConfigStore.readLocal(context) != old) return null
-                if (!ReaderBackgroundConfigStore.writeLocal(context, saved)) return null
+                if (!ReaderBackgroundConfigStore.writeLocal(context, saved)) {
+                    // commit 失败仍可能改变内存偏好，在同一把锁内恢复旧引用再清理新副本。
+                    if (!ReaderBackgroundConfigStore.writeLocal(context, old)) {
+                        ModuleFileLogger.w(TAG, "Cannot restore previous background preferences")
+                    }
+                    return null
+                }
                 committed = true
             }
             copies.forEach { (path, file) ->
@@ -119,7 +127,7 @@ internal object ReaderBackgroundImporter {
      */
     @Suppress("DEPRECATION")
     private fun buildPreferredPhotoPickerIntent(context: Context): Intent {
-        val vendorTokens = deviceVendorTokens()
+        val vendorTokens = ModuleFilePicker.deviceVendorTokens()
 
         // 1. 优先匹配 OEM 厂商相册（ACTION_PICK）
         val pickIntent = Intent(Intent.ACTION_PICK, MediaStore.Images.Media.EXTERNAL_CONTENT_URI).apply {
@@ -175,7 +183,7 @@ internal object ReaderBackgroundImporter {
             val act = info.activityInfo ?: return@filter false
             val app = act.applicationInfo ?: return@filter false
             val sysFlags = ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP
-            val isVendor = isVendorPackage(act.packageName, vendorTokens)
+            val isVendor = ModuleFilePicker.isVendorPackage(act.packageName, vendorTokens)
             act.enabled && act.exported && app.enabled &&
                 act.packageName != context.packageName &&
                 !isFrameworkResolver(act.packageName, act.name) &&
@@ -195,41 +203,14 @@ internal object ReaderBackgroundImporter {
         val pkg = info.activityInfo?.packageName?.lowercase(Locale.ROOT) ?: return Int.MIN_VALUE
         val isGallery = pkg.contains("gallery") || pkg.contains("photos") || pkg.contains("album") || pkg.contains("media")
         val isDocumentsUi = pkg.contains("documentsui")
-        return (if (isVendorPackage(pkg, vendorTokens)) 1_000 else 0) +
+        return (if (ModuleFilePicker.isVendorPackage(pkg, vendorTokens)) 1_000 else 0) +
             (if (isGallery) 300 else 0) +
             (if (!isDocumentsUi) 100 else 0) +
             (if (info.isDefault) 20 else 0)
     }
 
-    private fun isVendorPackage(pkg: String, vendorTokens: Set<String>): Boolean =
-        pkg.lowercase(Locale.ROOT).split('.').any { it in vendorTokens }
-
     private fun isFrameworkResolver(pkg: String, name: String): Boolean =
         pkg == "android" || name.contains("ResolverActivity", true) || name.contains("ChooserActivity", true)
-
-    private fun deviceVendorTokens(): Set<String> {
-        val raw = setOf(Build.MANUFACTURER, Build.BRAND)
-            .map { it.lowercase(Locale.ROOT).trim() }
-            .filter { it.isNotBlank() }
-        return buildSet {
-            addAll(raw)
-            raw.forEach { v ->
-                when {
-                    v.contains("oppo") || v.contains("realme") || v.contains("oneplus") ->
-                        addAll(setOf("oppo", "oplus", "coloros", "realme", "oneplus", "heytap"))
-                    v.contains("xiaomi") || v.contains("redmi") || v.contains("poco") ->
-                        addAll(setOf("xiaomi", "mi", "miui", "redmi", "poco"))
-                    v.contains("huawei") || v.contains("honor") ->
-                        addAll(setOf("huawei", "honor", "hihonor"))
-                    v.contains("vivo") || v.contains("iqoo") ->
-                        addAll(setOf("vivo", "iqoo", "bbk"))
-                    v.contains("samsung") -> addAll(setOf("samsung", "sec"))
-                    v.contains("meizu") -> addAll(setOf("meizu", "flyme"))
-                    v.contains("google") -> addAll(setOf("google", "pixel"))
-                }
-            }
-        }
-    }
 
     private fun initialAlpha(night: Boolean) = if (night) 145 else 110
 

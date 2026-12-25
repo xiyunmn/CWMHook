@@ -44,7 +44,7 @@ internal class LocalTtsDirectory(address: String) {
         return Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes.toByteArray())).toString()
     }
 
-    class Entry(val name: String, val label: String, val locale: String, val number: Int)
+    class Entry(val name: String, val label: String, val locale: String, val number: Int, val gender: VoiceGender? = null)
 
     fun entries(raw: String, voices: Boolean): List<Entry> {
         val items = runCatching { parseVoiceJson(raw) as? JSONArray }.getOrNull()
@@ -55,7 +55,8 @@ internal class LocalTtsDirectory(address: String) {
                 val name = obj.field("name") ?: continue
                 val locale = if (voices) obj.field("locale") ?: continue else ""
                 val label = if (voices) obj.field("localeName") ?: locale else obj.field("label") ?: name
-                add(Entry(name, label, locale, index + 1))
+                val gender = if (voices) VoiceGender.parse(obj.field("gender")) ?: VoiceGender.fromId(name) else null
+                add(Entry(name, label, locale, index + 1, gender))
             }
         }
         if (items.length() > 0 && entries.isEmpty()) invalid("目录中没有有效项目")
@@ -78,7 +79,7 @@ internal class LocalTtsDirectory(address: String) {
         val tone = if (voice == null) "默认音色" else voice.label.take(24) + " " + voice.number
         val label = engine.label.take(26) + " · " + tone
         return JSONObject().put("name", label).put("url", "$origin/api/tts")
-            .put("method", "POST").put("body", template)
+            .put("gender", voice?.gender?.name).put("method", "POST").put("body", template)
             .put("contentType", "audio/x-wav").put("concurrentRate", "100")
     }
 }

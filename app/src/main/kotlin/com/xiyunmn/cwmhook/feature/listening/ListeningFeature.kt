@@ -17,12 +17,16 @@ import com.xiyunmn.cwmhook.feature.listening.reader.ReaderAnchor
 import com.xiyunmn.cwmhook.feature.listening.voice.ListeningVoice
 import com.xiyunmn.cwmhook.feature.listening.voice.ListeningVoices
 import com.xiyunmn.cwmhook.feature.listening.voice.SheetTile
+import com.xiyunmn.cwmhook.feature.listening.voice.VoiceHost
+import com.xiyunmn.cwmhook.feature.listening.voice.VoiceLibraryState
 import com.xiyunmn.cwmhook.feature.listening.voice.VoiceSheet
+import com.xiyunmn.cwmhook.feature.statusbar.StatusBarSceneResolver
 import com.xiyunmn.cwmhook.host.CiweiMaoClasses
+import com.xiyunmn.cwmhook.host.CiweiMaoPackages
 import io.github.libxposed.api.XposedModule
 import java.lang.ref.WeakReference
 
-/** 只有阅读器与书架持有界面。后台播放状态不依赖正在显示的 Activity。 */
+/** 悬浮播放器跟随当前宿主页，后台朗读会话独立于页面生命周期。 */
 object ListeningFeature {
     private const val TAG = "CWMHook.Listening"
     private val main = Handler(Looper.getMainLooper())
@@ -61,6 +65,7 @@ object ListeningFeature {
         }
         XposedCompat.hookAfter(module, Activity::class.java.getDeclaredMethod("onDestroy"), "$TAG.destroy") { chain ->
             val activity = chain.thisObject as? Activity ?: return@hookAfter
+            if (foreground.get() === activity) foreground.clear()
             if (entry?.activity === activity) entry?.close()
             if (player?.activity === activity) player?.dismiss()
             if (mini?.activity === activity) {
@@ -81,16 +86,13 @@ object ListeningFeature {
     }
 
     internal fun refreshTheme() {
+        playback?.refreshTheme()
         ListeningVoices.refreshTheme()
         mini?.refreshTheme()
         val shown = player ?: return
         val activity = shown.activity
         if (activity.isFinishing || activity.isDestroyed || activity !== foreground.get()) return
-        val current = ListeningTheme(activity)
-        if (shown.theme.host == current.host && shown.theme.skin == current.skin) return
-        player = null
-        shown.dismiss()
-        openPlayer(activity, animate = false)
+        shown.refreshTheme()
     }
 
     internal fun applyRuntimeConfig(activity: Activity) {
@@ -105,8 +107,7 @@ object ListeningFeature {
         }
     }
 
-    private fun Activity.isReader() = javaClass.name == CiweiMaoClasses.READER_ACTIVITY ||
-        javaClass.name == CiweiMaoClasses.READER_LANDSCAPE
+    private fun Activity.isReader() = StatusBarSceneResolver.reader(this)
 
     private fun resumePage(activity: Activity) {
         if (activity.isDestroyed || activity.isFinishing || XposedCompat.isRetiring()) return
@@ -115,7 +116,12 @@ object ListeningFeature {
             leavingReader = null
             if (reading && activity.javaClass.name != previous) returning = true else session?.browse()
         }
-        if (!reading && activity.javaClass.name != CiweiMaoClasses.MAIN_FRAME_ACTIVITY) return
+        if (!reading && activity.javaClass.name != CiweiMaoClasses.MAIN_FRAME_ACTIVITY) {
+            // 普通宿主页只在有朗读会话时接管小窗，跳过第三方窗口和透明弹层。
+            if (session == null || !activity.javaClass.name.startsWith("${CiweiMaoPackages.NOVEL}.") ||
+                StatusBarSceneResolver.floating(activity)
+            ) return
+        }
         foreground = WeakReference(activity)
         enabled = LibraryToolsConfigStore.readLocal(activity).listening
         if (!enabled) return
@@ -167,7 +173,7 @@ object ListeningFeature {
         var resume = false
         fun render() {
             if (!sheet.alive) return
-            sheet.body.removeAllViews()
+            sheet.clearRows()
             sheet.tabs("CWMHook", "刺猬猫原生", !original) {
                 original = !it
                 render()
@@ -201,7 +207,7 @@ object ListeningFeature {
                 ))
             }
             sheet.item(PlayerIcon.AUDIO, "朗读音色", ListeningVoices.current(activity, anchor?.bookId).label) {
-                manageVoices(activity, anchor?.bookId, sheet, ::render)
+                manageVoices(activity, anchor?.bookId, sheet, refresh = ::render)
             }
             if (anchor != null) {
                 val position = saved.takeIf { canResume && resume }
@@ -247,27 +253,33 @@ object ListeningFeature {
         }
     }.also { playback = it }
 
+    internal fun prepareVoiceLibrary(context: Context) = ListeningVoices.prepareLibrary(context)
+
+    internal fun captureVoiceLibrary(activity: Activity): VoiceLibraryState? = ListeningVoices.captureLibrary(activity)
+
     internal fun manageVoices(
         activity: Activity,
         bookId: String? = null,
         owner: VoiceSheet? = null,
         refresh: (() -> Unit)? = null,
+        repair: String? = null,
+        restore: VoiceLibraryState? = null,
+        settingsHost: VoiceHost? = null,
     ) {
-        val repair = session?.takeIf {
-            it.book.bookId == bookId && it.voice.remote && it.error != null && owner == null
-        }?.error
-        ListeningVoices.show(activity, bookId, owner, repair, { voice ->
+        val active = session?.takeIf { it.book.bookId == bookId }
+        ListeningVoices.show(activity, bookId, owner, repair, active?.usingFallback == true, restore, settingsHost, { voice ->
             if (voice != null) preview(activity, voice) else if (previewing) endPreview(resumeAfterPreview)
-        }) {
+        }) { explicitlySelected ->
             refresh?.invoke()
             val current = session
             val resume = previewing && resumeAfterPreview
             if (previewing) endPreview(false)
             if (current != null) {
                 val selected = ListeningVoices.current(activity, current.book.bookId)
-                current.changeVoice(selected)
+                current.changeVoice(selected, explicitlySelected && current === active)
                 if (resume) current.resume()
             }
+            current === active && current?.usingFallback == true
         }
     }
 
@@ -341,6 +353,7 @@ object ListeningFeature {
         player?.dismiss()
         val dialog = ListeningPlayer(activity, current, onToggle = ::toggle, onStop = { stop(animate = true) },
             onVoice = { manageVoices(activity, current.book.bookId) },
+            onRepair = { manageVoices(activity, current.book.bookId, repair = current.error) },
             onOriginal = { backToText(activity, current) }, onHere = {
                 val anchor = ListeningReader.anchor(activity)
                 if (anchor != null) start(activity, anchor, null) else notice(activity, "请先打开要朗读的章节")

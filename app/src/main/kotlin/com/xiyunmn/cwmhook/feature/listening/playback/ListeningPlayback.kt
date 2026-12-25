@@ -73,8 +73,12 @@ internal class ListeningPlayback(
         media?.position(book, chapter, text, timeline)
     }
 
-    fun setArtwork(image: Bitmap?) {
-        media?.setArtwork(image)
+    fun refreshTheme() {
+        media?.refreshTheme()
+    }
+
+    fun setArtwork(image: Bitmap?, accent: Int?) {
+        media?.setArtwork(image, accent)
     }
 
     fun setOriginal(intent: PendingIntent?) {

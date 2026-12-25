@@ -1,39 +1,35 @@
 package com.xiyunmn.cwmhook.feature.readerfont
 
 import android.app.Activity
-import android.content.ClipData
+import android.app.Dialog
 import android.content.Context
 import android.content.Intent
-import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.Paint
-import android.graphics.RectF
 import android.graphics.Typeface
-import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
-import android.os.Build
 import android.text.TextUtils
 import android.view.Gravity
-import android.view.DragEvent
 import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.PopupWindow
 import android.widget.RelativeLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import com.xiyunmn.cwmhook.config.readerfont.ReaderFontConfigStore
+import com.xiyunmn.cwmhook.core.compose.setModuleOverlayContent
 import com.xiyunmn.cwmhook.core.hostui.HostSkinResolver
-import com.xiyunmn.cwmhook.core.icons.CommonIconPainter
 import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
 import com.xiyunmn.cwmhook.core.runtime.ModuleFilePicker
 import com.xiyunmn.cwmhook.core.runtime.ModuleViewTaskRegistry
 import com.xiyunmn.cwmhook.host.CiweiMaoClasses
 import java.io.File
-import kotlin.math.min
 
 internal class ReaderFontSettingsInjector(
     private val typefaceProvider: ReaderFontTypefaceProvider,
@@ -46,7 +42,7 @@ internal class ReaderFontSettingsInjector(
     private val scrollContentTag = "cwmhook_reader_font_scroll_content"
     private val customRowTagPrefix = "cwmhook_reader_font_row:"
     private val customCheckTagPrefix = "cwmhook_reader_font_check:"
-    private val manageRowTagPrefix = "cwmhook_reader_font_manage_row:"
+    private var fontManager: Dialog? = null
 
     private data class HostPalette(
         val skinKey: String,
@@ -300,324 +296,80 @@ internal class ReaderFontSettingsInjector(
     }
 
     private fun showFontManager(activity: Activity, activityClass: Class<*>) {
-        if (managedFontPaths(activity).isEmpty()) {
+        if (activity.isFinishing || activity.isDestroyed || fontManager != null) return
+        var paths by mutableStateOf(managedFontPaths(activity))
+        if (paths.isEmpty()) {
             Toast.makeText(activity, "暂无已添加字体", Toast.LENGTH_SHORT).show()
             return
         }
-        val palette = hostPalette(activity)
-        val metrics = activity.resources.displayMetrics
-        val popupWidth = (metrics.widthPixels - dp(activity, 32)).coerceAtMost(dp(activity, 460))
-        val popupHeight = (metrics.heightPixels * 7 / 10).coerceAtMost(dp(activity, 560))
-        val content = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(activity, 18), dp(activity, 16), dp(activity, 18), dp(activity, 14))
-            background = rounded(palette.rowBackground, dp(activity, 10).toFloat())
+        fun selectedPath(): String? {
+            val current = typefaceProvider.currentTextTypePath(activity)
+            return paths.firstOrNull { sameFontPath(it, current) }
         }
-        content.addView(TextView(activity).apply {
-            text = "管理本地字体"
-            textSize = 18f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(palette.titleText)
-        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        content.addView(TextView(activity).apply {
-            text = "点击切换字体，长按拖动排序；删除仅移除本地副本"
-            textSize = 12f
-            setTextColor(palette.subText)
-            setPadding(0, dp(activity, 4), 0, dp(activity, 10))
-        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-
-        val list = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
+        var selected by mutableStateOf(selectedPath())
+        val dialog = Dialog(activity, android.R.style.Theme_Material_NoActionBar)
+        var open by mutableStateOf(true)
+        dialog.setOwnerActivity(activity)
+        dialog.setOnDismissListener {
+            if (fontManager === dialog) fontManager = null
         }
-        lateinit var popup: PopupWindow
-        fun renderList() {
-            list.removeAllViews()
-            managedFontPaths(activity).forEach { path ->
-                list.addView(
-                    createManagerRow(
-                        activity = activity,
-                        path = path,
-                        palette = palette,
-                        onSelect = {
+        fontManager = dialog
+        runCatching {
+            dialog.setModuleOverlayContent(activity, onBack = { open = false }) {
+                ReaderFontManager(
+                    show = open,
+                    paths = paths,
+                    selected = selected,
+                    typefaceProvider = typefaceProvider,
+                    onSelect = { path ->
+                        if (open && path != selected && File(path).isFile) {
                             selectCustomFont(activity, activityClass, path)
-                            renderList()
-                        },
-                        onDelete = {
+                            selected = selectedPath()
+                        }
+                    },
+                    onDelete = { path ->
+                        if (open && path in paths && fontManager === dialog && dialog.isShowing) {
                             deleteManagedFont(activity, activityClass, path)
-                            if (managedFontPaths(activity).isEmpty()) {
-                                popup.dismiss()
+                            val remaining = managedFontPaths(activity)
+                            if (remaining.isEmpty()) {
+                                // 退场期间保留原布局，避免最后一行消失时面板突然缩短。
+                                open = false
                             } else {
-                                renderList()
+                                paths = remaining
+                                selected = selectedPath()
                             }
-                        },
-                    ),
-                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(activity, 64)).apply {
-                        bottomMargin = dp(activity, 8)
+                        }
                     },
+                    onOrderChanged = { ordered ->
+                        if (open && ordered != paths) {
+                            saveManagerOrder(activity, activityClass, ordered)
+                            paths = managedFontPaths(activity)
+                        }
+                    },
+                    onDone = { open = false },
+                    onDismissFinished = { if (fontManager === dialog) dialog.dismiss() },
                 )
             }
-        }
-        val scrollView = ScrollView(activity).apply {
-            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
-            addView(list, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        }
-        content.addView(
-            scrollView,
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f),
-        )
-        val doneButton = TextView(activity).apply {
-            text = "完成"
-            textSize = 14f
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
-            setTextColor(Color.WHITE)
-            val backgroundId = skinnedButtonDrawableId(activity, palette.skinKey)
-            if (backgroundId != 0) {
-                setBackgroundResource(backgroundId)
-            } else {
-                background = rounded(palette.accent, dp(activity, 8).toFloat())
-            }
-            isClickable = true
-            setOnClickListener {
-                performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
-                popup.dismiss()
-            }
-        }
-        content.addView(doneButton, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(activity, 42)).apply {
-            topMargin = dp(activity, 8)
-        })
-        attachManagerDragListener(activity, activityClass, list, scrollView, content, doneButton)
-
-        popup = PopupWindow(content, popupWidth, popupHeight, true).apply {
-            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-            isOutsideTouchable = true
-            elevation = dp(activity, 10).toFloat()
-        }
-        renderList()
-        popup.showAtLocation(activity.window.decorView, Gravity.CENTER, 0, 0)
-    }
-
-    private fun createManagerRow(
-        activity: Activity,
-        path: String,
-        palette: HostPalette,
-        onSelect: () -> Unit,
-        onDelete: () -> Unit,
-    ): View {
-        val file = File(path)
-        val selected = sameFontPath(typefaceProvider.currentTextTypePath(activity), path)
-        val row = LinearLayout(activity).apply {
-            tag = manageRowTagPrefix + path
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(activity, 10), 0, dp(activity, 8), 0)
-            background = rounded(
-                if (selected) blendColor(palette.rowBackground, palette.accent, 0.10f) else palette.rowBackground,
-                dp(activity, 8).toFloat(),
-            )
-            isLongClickable = true
-            setOnLongClickListener { view ->
-                view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                startManagerDrag(view)
-            }
-            setOnClickListener {
-                if (file.isFile) {
-                    performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
-                    onSelect()
-                }
-            }
-        }
-        row.addView(
-            ReaderFontIconView(
-                activity,
-                ReaderFontIconKind.DRAG,
-                if (selected) palette.accent else palette.subText,
-            ),
-            LinearLayout.LayoutParams(dp(activity, 38), dp(activity, 38)).apply {
-                gravity = Gravity.CENTER_VERTICAL
-            },
-        )
-
-        val texts = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(activity, 8), 0, dp(activity, 8), 0)
-        }
-        texts.addView(TextView(activity).apply {
-            text = typefaceProvider.displayName(path)
-            textSize = 15f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(if (selected) palette.accent else palette.titleText)
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-            typefaceProvider.load(path)?.let { typeface = it }
-        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        texts.addView(TextView(activity).apply {
-            text = when {
-                !file.isFile -> "文件不存在"
-                selected -> "当前使用 · $path"
-                else -> path
-            }
-            textSize = 11f
-            setTextColor(if (selected) palette.accent else palette.subText)
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.MIDDLE
-            setPadding(0, dp(activity, 4), 0, 0)
-        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        row.addView(texts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        row.addView(
-            RelativeLayout(activity).apply {
-                if (selected) {
-                    addView(
-                        ReaderFontIconView(activity, ReaderFontIconKind.RADIO_SELECTED, palette.accent).apply {
-                            contentDescription = "当前使用"
-                        },
-                        RelativeLayout.LayoutParams(dp(activity, 34), dp(activity, 34)).apply {
-                            addRule(RelativeLayout.CENTER_IN_PARENT)
-                        },
-                    )
-                }
-            },
-            LinearLayout.LayoutParams(dp(activity, 42), ViewGroup.LayoutParams.MATCH_PARENT),
-        )
-        row.addView(
-            RelativeLayout(activity).apply {
-                isClickable = true
-                addView(
-                    ReaderFontIconView(activity, ReaderFontIconKind.DELETE, palette.accent),
-                    RelativeLayout.LayoutParams(dp(activity, 36), dp(activity, 36)).apply {
-                        addRule(RelativeLayout.CENTER_IN_PARENT)
-                    },
+            dialog.window?.apply {
+                addFlags(WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM)
+                setSoftInputMode(
+                    WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN or
+                        WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING,
                 )
-                setOnClickListener {
-                    performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
-                    onDelete()
-                }
-            },
-            LinearLayout.LayoutParams(dp(activity, 50), ViewGroup.LayoutParams.MATCH_PARENT),
-        )
-        return row
-    }
-
-    private fun startManagerDrag(view: View): Boolean {
-        val tag = view.tag as? String ?: return false
-        view.alpha = 0.55f
-        val clip = ClipData.newPlainText("reader-font", tag.removePrefix(manageRowTagPrefix))
-        val shadow = View.DragShadowBuilder(view)
-        val started = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            view.startDragAndDrop(clip, shadow, view, 0)
-        } else {
-            @Suppress("DEPRECATION")
-            view.startDrag(clip, shadow, view, 0)
-        }
-        if (!started) {
-            view.alpha = 1f
-        }
-        return started
-    }
-
-    private fun attachManagerDragListener(
-        activity: Activity,
-        activityClass: Class<*>,
-        list: LinearLayout,
-        scrollView: ScrollView,
-        vararg extraTargets: View,
-    ) {
-        var orderSaved = false
-        val listener = View.OnDragListener dragListener@{ receiver, event ->
-            val dragged = event.localState as? View ?: return@dragListener true
-            val tag = dragged.tag as? String
-            if (tag?.startsWith(manageRowTagPrefix) != true) {
-                return@dragListener false
             }
-            when (event.action) {
-                DragEvent.ACTION_DRAG_STARTED -> {
-                    orderSaved = false
-                    true
-                }
-                DragEvent.ACTION_DRAG_LOCATION -> {
-                    autoScrollManagerList(scrollView, receiver, event.y)
-                    moveDraggedManagerRow(list, dragged, dragYInView(receiver, list, event.y))
-                    true
-                }
-                DragEvent.ACTION_DROP -> true
-                DragEvent.ACTION_DRAG_ENDED -> {
-                    dragged.alpha = 1f
-                    if (!orderSaved) {
-                        saveManagerOrder(activity, activityClass, list)
-                        orderSaved = true
-                    }
-                    true
-                }
-                else -> true
-            }
-        }
-        list.setOnDragListener(listener)
-        scrollView.setOnDragListener(listener)
-        extraTargets.forEach { it.setOnDragListener(listener) }
-    }
-
-    private fun autoScrollManagerList(scrollView: ScrollView, receiver: View, receiverY: Float) {
-        val localY = dragYInView(receiver, scrollView, receiverY)
-        val edge = dp(scrollView.context, 56).coerceAtMost(scrollView.height / 2)
-        val delta = when {
-            localY < edge -> -dp(scrollView.context, 4)
-            localY > scrollView.height - edge -> dp(scrollView.context, 4)
-            else -> 0
-        }
-        if (delta != 0) {
-            scrollView.scrollBy(0, delta)
+            dialog.show()
+        }.onFailure {
+            if (fontManager === dialog) fontManager = null
+            dialog.dismiss()
+            ModuleFileLogger.e(logTag, "Failed to show reader font manager", it)
         }
     }
 
-    private fun dragYInView(receiver: View, target: View, receiverY: Float): Float {
-        val receiverLocation = IntArray(2)
-        val targetLocation = IntArray(2)
-        receiver.getLocationOnScreen(receiverLocation)
-        target.getLocationOnScreen(targetLocation)
-        return receiverY + receiverLocation[1] - targetLocation[1]
-    }
-
-    private fun moveDraggedManagerRow(list: LinearLayout, dragged: View, y: Float) {
-        val currentIndex = list.indexOfChild(dragged)
-        if (currentIndex < 0) {
-            return
-        }
-        var targetIndex = list.childCount
-        for (index in 0 until list.childCount) {
-            val child = list.getChildAt(index)
-            if (child == dragged) {
-                continue
-            }
-            if (y < child.top + child.height / 2f) {
-                targetIndex = index
-                break
-            }
-        }
-        if (targetIndex > currentIndex) {
-            targetIndex--
-        }
-        if (targetIndex == currentIndex) {
-            return
-        }
-        list.removeView(dragged)
-        list.addView(dragged, targetIndex.coerceIn(0, list.childCount))
-    }
-
-    private fun saveManagerOrder(activity: Activity, activityClass: Class<*>, list: LinearLayout) {
-        val ordered = buildList {
-            for (index in 0 until list.childCount) {
-                val tag = list.getChildAt(index).tag as? String ?: continue
-                if (tag.startsWith(manageRowTagPrefix)) {
-                    add(tag.removePrefix(manageRowTagPrefix))
-                }
-            }
-        }
-        if (ordered.isNotEmpty()) {
-            ReaderFontConfigStore.writeFonts(activity, ordered)
-            rebuildCustomRows(activity, activityClass)
-            updateCustomChecks(activity)
-        }
+    private fun saveManagerOrder(activity: Activity, activityClass: Class<*>, ordered: List<String>) {
+        if (ordered.isEmpty()) return
+        ReaderFontConfigStore.writeFonts(activity, ordered)
+        rebuildCustomRows(activity, activityClass)
+        updateCustomChecks(activity)
     }
 
     private fun deleteManagedFont(activity: Activity, activityClass: Class<*>, path: String) {
@@ -750,6 +502,7 @@ internal class ReaderFontSettingsInjector(
     }
 
     private fun removeInjectedViews(activity: Activity) {
+        fontManager?.takeIf { it.ownerActivity === activity }?.dismiss()
         val root = activity.findViewById<ViewGroup>(android.R.id.content) ?: return
         removeTaggedChildren(root)
     }
@@ -899,16 +652,6 @@ internal class ReaderFontSettingsInjector(
         }
     }
 
-    private fun blendColor(base: Int, overlay: Int, fraction: Float): Int {
-        val amount = fraction.coerceIn(0f, 1f)
-        val baseAmount = 1f - amount
-        return Color.rgb(
-            (Color.red(base) * baseAmount + Color.red(overlay) * amount).toInt(),
-            (Color.green(base) * baseAmount + Color.green(overlay) * amount).toInt(),
-            (Color.blue(base) * baseAmount + Color.blue(overlay) * amount).toInt(),
-        )
-    }
-
     private fun sameFontPath(first: String, second: String): Boolean {
         if (first.isBlank() || second.isBlank()) {
             return first == second
@@ -950,35 +693,5 @@ internal class ReaderFontSettingsInjector(
 
     private fun dp(context: Context, value: Int): Int {
         return (value * context.resources.displayMetrics.density + 0.5f).toInt()
-    }
-
-    private enum class ReaderFontIconKind {
-        DRAG,
-        DELETE,
-        RADIO_SELECTED,
-    }
-
-    private class ReaderFontIconView(
-        context: Context,
-        private val kind: ReaderFontIconKind,
-        private val iconColor: Int,
-    ) : View(context) {
-        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-        private val rect = RectF()
-
-        override fun onDraw(canvas: Canvas) {
-            super.onDraw(canvas)
-            paint.color = iconColor
-            paint.strokeWidth = (2f * resources.displayMetrics.density).coerceAtLeast(1f)
-            paint.strokeCap = Paint.Cap.ROUND
-            paint.strokeJoin = Paint.Join.ROUND
-            paint.style = Paint.Style.STROKE
-            val size = min(width, height) * 0.48f
-            when (kind) {
-                ReaderFontIconKind.DRAG -> CommonIconPainter.drawDrag(canvas, paint, width / 2f, height / 2f, size)
-                ReaderFontIconKind.DELETE -> CommonIconPainter.drawDelete(canvas, paint, rect, width / 2f, height / 2f, size)
-                ReaderFontIconKind.RADIO_SELECTED -> CommonIconPainter.drawRadioSelected(canvas, paint, width / 2f, height / 2f, size)
-            }
-        }
     }
 }

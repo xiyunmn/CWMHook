@@ -20,6 +20,8 @@ internal class ChapterTimeline(private val text: String, private val parts: List
     val duration: Long get() = boundaries.last()
     val running get() = since != null
 
+    fun segmentDuration(index: Int): Long = boundaries[index + 1] - boundaries[index]
+
     init {
         for ((i, ch) in text.withIndex()) {
             val ms = when {
@@ -43,7 +45,7 @@ internal class ChapterTimeline(private val text: String, private val parts: List
         index = partIndex
         offset = from.coerceIn(part.start, part.end - 1)
         val before = weights[offset] - weights[part.start]
-        val length = boundaries[index + 1] - boundaries[index]
+        val length = segmentDuration(index)
         anchor = boundaries[index] + before * length / lengths[index]
         clipStart = anchor
         since = null
@@ -56,7 +58,7 @@ internal class ChapterTimeline(private val text: String, private val parts: List
         val result = boundaries.binarySearch(time)
         val i = if (result >= 0) result else -result - 2
         val part = parts[i]
-        val length = boundaries[i + 1] - boundaries[i]
+        val length = segmentDuration(i)
         val target = weights[part.start] + (time - boundaries[i]) * lengths[i] / length
         val hit = weights.binarySearch(target, part.start, part.end)
         val pos = if (hit >= 0) hit else -hit - 2

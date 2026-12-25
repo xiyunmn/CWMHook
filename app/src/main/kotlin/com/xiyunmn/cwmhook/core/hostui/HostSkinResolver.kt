@@ -73,14 +73,7 @@ internal object HostSkinResolver {
         if (id == 0) {
             return null
         }
-        return runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                context.resources.getColor(id, context.theme)
-            } else {
-                @Suppress("DEPRECATION")
-                context.resources.getColor(id)
-            }
-        }.getOrNull()
+        return runCatching { context.resources.getColor(id, context.theme) }.getOrNull()
     }
 
     private fun resourceId(context: Context, name: String, type: String): Int {

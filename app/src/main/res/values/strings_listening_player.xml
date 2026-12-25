@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="listening_player_loading">加载章节</string>
+    <string name="listening_player_generating">正在生成</string>
+    <string name="listening_player_reading">朗读中</string>
+    <string name="listening_player_paused">已暂停</string>
+    <string name="listening_player_failed">朗读失败</string>
+    <string name="listening_player_collapse">收起听书页</string>
+    <string name="listening_player_stop">结束</string>
+    <string name="listening_player_from_here">从这里读</string>
+    <string name="listening_player_details">查看详情</string>
+    <string name="listening_player_repair">检查来源</string>
+    <string name="listening_player_retry">重试朗读</string>
+    <string name="listening_player_pause">暂停朗读</string>
+    <string name="listening_player_play">继续朗读</string>
+    <string name="listening_player_prev_chapter">上一章</string>
+    <string name="listening_player_prev_part">上一段</string>
+    <string name="listening_player_next_chapter">下一章</string>
+    <string name="listening_player_next_part">下一段</string>
+    <string name="listening_player_timeline">本章朗读进度，已播 %1$s，预计总时长 %2$s</string>
+    <string name="listening_player_catalog">目录</string>
+    <string name="listening_player_speed">语速</string>
+    <string name="listening_player_voice">音色</string>
+    <string name="listening_player_timer">定时</string>
+    <string name="listening_player_original">回原文</string>
+</resources>

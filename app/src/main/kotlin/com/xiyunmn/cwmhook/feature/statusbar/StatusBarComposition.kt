@@ -23,19 +23,22 @@ internal object StatusBarComposition {
 /** Tokens distinguish separate show episodes of the same Dialog/PopupWindow. */
 internal class StatusBarOverlayStack {
     class Token internal constructor(internal val source: Any, internal val serial: Long)
-    private data class Entry(val token: Token, var color: Int)
+    private class Entry(val token: Token, var color: Int, var appearance: Int)
     private val entries = IdentityHashMap<Any, Entry>()
     private var serial = 0L
 
     // A new show episode replaces its token in one step. Keep the previous contribution only
     // while the new window has no usable geometry; its first measured frame supplies the truth.
     fun open(source: Any, initialColor: Int? = null): Token = Token(source, ++serial).also {
-        entries[source] = Entry(it, initialColor ?: entries[source]?.color ?: Color.TRANSPARENT)
+        val prior = entries[source]
+        val color = initialColor ?: prior?.color ?: Color.TRANSPARENT
+        entries[source] = Entry(it, color, initialColor ?: prior?.appearance ?: color)
     }
-    fun update(token: Token, color: Int): Boolean {
+    fun update(token: Token, color: Int, appearance: Int = color): Boolean {
         val entry = entries[token.source]?.takeIf { it.token === token } ?: return false
-        if (entry.color == color) return false
+        if (entry.color == color && entry.appearance == appearance) return false
         entry.color = color
+        entry.appearance = appearance
         return true
     }
     fun close(token: Token): Boolean {
@@ -43,8 +46,10 @@ internal class StatusBarOverlayStack {
         entries.remove(token.source)
         return true
     }
-    fun composite(): Int = entries.values.sortedBy { it.token.serial }
-        .fold(Color.TRANSPARENT) { color, entry -> StatusBarComposition.over(entry.color, color) }
+    fun composite(forIcons: Boolean = false): Int = entries.values.sortedBy { it.token.serial }
+        .fold(Color.TRANSPARENT) { color, entry ->
+            StatusBarComposition.over(if (forIcons) entry.appearance else entry.color, color)
+        }
     fun clear() = entries.clear()
     val size: Int get() = entries.size
 }
@@ -56,6 +61,7 @@ internal class StatusBarOwnedValue<T>(private val read: () -> T, private val wri
     fun set(next: T) {
         val current = read()
         val old = value
+        if (old != null && current == next && old.applied == next) return
         val original = if (old != null && current == old.applied) old.original else current
         if (current != next) write(next)
         value = Value(original, next)

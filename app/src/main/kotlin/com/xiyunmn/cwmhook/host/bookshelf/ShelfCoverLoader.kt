@@ -8,9 +8,12 @@ import android.view.View
 import android.widget.ImageView
 import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
 import com.xiyunmn.cwmhook.host.CiweiMaoClasses
+import java.io.File
 import java.lang.reflect.Modifier
+import java.util.concurrent.Future
+import java.util.concurrent.TimeUnit
 
-/** Uses the same image policy and Glide target as 371's BookPicImg1.setInfo. Main thread only. */
+/** 复用 371 宿主的 Glide 实例。控件绑定在主线程，原文件读取在工作线程。 */
 internal class ShelfCoverLoader(loader: ClassLoader) {
     private class Host(loader: ClassLoader) {
         val load = Class.forName("com.kuangxiangciweimao.novel.utils.img.IMageLoader", false, loader)
@@ -58,6 +61,26 @@ internal class ShelfCoverLoader(loader: ClassLoader) {
             val request = asBitmap.returnType.getMethod("load", String::class.java).invoke(builder, cover)
             asBitmap.returnType.getMethod("into", ImageView::class.java).invoke(request, view)
         }.onFailure { report("media", it) }
+    }
+
+    /** 用户主动查看封面时读取 Glide 的原始缓存文件，避开 ImageView 缩放、角标和重编码。 */
+    fun originalBytes(context: Context, url: String): ByteArray {
+        val api = checkNotNull(host)
+        val manager = api.withContext.invoke(null, context.applicationContext)
+        val download = api.withContext.returnType.getMethod("downloadOnly")
+        val builder = download.returnType
+        val request = builder.getMethod("load", String::class.java).invoke(download.invoke(manager), url)
+        val targetType = context.classLoader.loadClass("com.bumptech.glide.request.target.Target")
+        val release = api.withContext.returnType.getMethod("clear", targetType)
+        val target = builder.getMethod("submit").invoke(request) as Future<*>
+        try {
+            val file = target.get(30, TimeUnit.SECONDS) as File
+            check(file.length() in 1L..(32L * 1024 * 1024))
+            return file.readBytes()
+        } finally {
+            if (!target.isDone) target.cancel(true)
+            release.invoke(manager, target)
+        }
     }
 
     fun clear(view: ImageView) {

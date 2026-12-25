@@ -1,15 +1,19 @@
 package com.xiyunmn.cwmhook.core.runtime
 
 import android.app.Activity
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.view.Choreographer
 import android.widget.Toast
 import com.xiyunmn.cwmhook.core.XposedCompat
 import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
 import io.github.libxposed.api.XposedModule
 import java.lang.ref.WeakReference
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicReference
 
 internal object ModuleFilePicker {
@@ -25,6 +29,7 @@ internal object ModuleFilePicker {
     }
 
     class Result(val message: String, val onDelivered: ((Activity) -> Unit)? = null)
+    class Target(val intent: Intent, val preferred: List<ComponentName> = emptyList())
 
     private class Pending(
         activity: Activity,
@@ -90,6 +95,13 @@ internal object ModuleFilePicker {
         request: Request,
         intent: Intent,
         process: (Context, Intent?) -> Result,
+    ) = launch(activity, request, { Target(intent) }, process)
+
+    fun launch(
+        activity: Activity,
+        request: Request,
+        resolve: (Context) -> Target,
+        process: (Context, Intent?) -> Result,
     ) {
         if (activity.isFinishing || activity.isDestroyed) return
         if (!resultInstalled || !destroyInstalled) {
@@ -103,12 +115,65 @@ internal object ModuleFilePicker {
             Toast.makeText(activity, "上次文件选择尚未完成", Toast.LENGTH_SHORT).show()
             return
         }
+        // 先让本次松手完成绘制，再查询候选并跳转，避免系统把按压态截进窗口过渡。
+        Choreographer.getInstance().postFrameCallback {
+            main.post {
+                if (pending.get() !== current) return@post
+                val owner = current.owner.get()
+                if (owner == null || owner.isFinishing || owner.isDestroyed || XposedCompat.isRetiring()) {
+                    finish(current)
+                    return@post
+                }
+                start(owner, current, resolve)
+            }
+        }
+    }
+
+    private fun start(activity: Activity, current: Pending, resolve: (Context) -> Target) {
+        val request = current.request
         try {
-            activity.startActivityForResult(intent, request.code)
+            val target = resolve(activity)
+            // 每个请求只登记一次，只有启动失败才尝试下一个候选。用户取消由正常结果回调结束。
+            for (component in target.preferred) {
+                try {
+                    activity.startActivityForResult(Intent(target.intent).setComponent(component), request.code)
+                    return
+                } catch (error: RuntimeException) {
+                    ModuleFileLogger.w(TAG, "Cannot start ${request.name} via ${component.packageName}", error)
+                }
+            }
+            activity.startActivityForResult(target.intent, request.code)
         } catch (error: Throwable) {
             finish(current)
             ModuleFileLogger.e(TAG, "Cannot launch ${request.name}", error)
             Toast.makeText(activity, "无法打开系统文件选择器", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun isVendorPackage(pkg: String, vendorTokens: Set<String>): Boolean =
+        pkg.lowercase(Locale.ROOT).split('.').any { it in vendorTokens }
+
+    fun deviceVendorTokens(): Set<String> {
+        val raw = setOf(Build.MANUFACTURER, Build.BRAND)
+            .map { it.lowercase(Locale.ROOT).trim() }
+            .filter { it.isNotBlank() }
+        return buildSet {
+            addAll(raw)
+            raw.forEach { v ->
+                when {
+                    v.contains("oppo") || v.contains("realme") || v.contains("oneplus") ->
+                        addAll(setOf("oppo", "oplus", "coloros", "realme", "oneplus", "heytap"))
+                    v.contains("xiaomi") || v.contains("redmi") || v.contains("poco") ->
+                        addAll(setOf("xiaomi", "mi", "miui", "redmi", "poco"))
+                    v.contains("huawei") || v.contains("honor") ->
+                        addAll(setOf("huawei", "honor", "hihonor"))
+                    v.contains("vivo") || v.contains("iqoo") ->
+                        addAll(setOf("vivo", "iqoo", "bbk"))
+                    v.contains("samsung") -> addAll(setOf("samsung", "sec"))
+                    v.contains("meizu") -> addAll(setOf("meizu", "flyme"))
+                    v.contains("google") -> addAll(setOf("google", "pixel"))
+                }
+            }
         }
     }
 

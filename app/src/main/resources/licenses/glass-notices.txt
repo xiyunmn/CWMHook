@@ -30,7 +30,7 @@ https://github.com/Kyant0
 https://github.com/tiann/KernelSU
 License: Apache-2.0 for the adapted glass components; see apache-2.0.txt.
 Lens, specular lighting and spring parameters are adapted for native View/AGSL
-rendering. No Compose or external blur library is included.
+rendering. The glass renderer remains independent of the Compose UI.
 
 WeChat-LiquidGlass
 https://github.com/liuran001/WeChat-LiquidGlass

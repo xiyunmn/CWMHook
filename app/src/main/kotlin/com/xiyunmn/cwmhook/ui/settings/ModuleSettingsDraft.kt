@@ -69,6 +69,7 @@ internal sealed interface SettingsAction {
     object ImportFonts : SettingsAction
     object ExportChapters : SettingsAction
     object ClearDirectory : SettingsAction
+    data class SaveBackground(val config: ReaderBackgroundConfig) : SettingsAction
     data class ReorderFonts(val paths: List<String>) : SettingsAction
     data class DeleteFont(val path: String) : SettingsAction
 }
@@ -87,6 +88,8 @@ internal class ModuleSettingsSession(
     var glassScene = ModuleSettingsGlassBarRows.Scene.MAIN
     var saving = false
     var backgroundEdit: BackgroundEditorState? = null
+    var backgroundListIndex = 0
+    var backgroundScrollY = 0
     var page: ModuleSettingsPage? = null
     var pending: Pair<SettingsAction, SettingsSaveResult>? = null
 

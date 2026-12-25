@@ -2,49 +2,90 @@ package com.xiyunmn.cwmhook.ui.settings
 
 import android.app.Activity
 import android.content.Intent
-import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
-import android.view.Gravity
-import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
-import android.view.View
-import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.LinearLayout
-import android.widget.TextView
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.*
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogWindowProvider
+import com.composables.icons.lucide.R as Lucide
+import com.xiyunmn.cwmhook.core.compose.cancelMovedTaps
+import com.xiyunmn.cwmhook.core.compose.ModuleToggle
 import com.xiyunmn.cwmhook.BuildConfig
+import com.xiyunmn.cwmhook.R
 import com.xiyunmn.cwmhook.config.bottomtab.BottomTabConfigStore
 import com.xiyunmn.cwmhook.config.chapterbackup.ChapterBackupConfigStore
+import com.xiyunmn.cwmhook.config.readerbg.ReaderBackgroundConfig
 import com.xiyunmn.cwmhook.config.readerbg.ReaderBgNightPolicy
 import com.xiyunmn.cwmhook.config.readerfont.ReaderFontConfigStore
+import com.xiyunmn.cwmhook.config.startupopt.StartupOptimizeConfig
+import com.xiyunmn.cwmhook.config.startuptab.StartupTabConfigStore
+import com.xiyunmn.cwmhook.core.compose.ModuleGroup
+import com.xiyunmn.cwmhook.core.compose.ModuleHeader
+import com.xiyunmn.cwmhook.core.compose.ModuleIcon
+import com.xiyunmn.cwmhook.core.compose.PageBackPreview
+import com.xiyunmn.cwmhook.core.compose.moduleComposeView
 import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
 import com.xiyunmn.cwmhook.core.runtime.HookDiagnostics
 import com.xiyunmn.cwmhook.core.runtime.ModuleViewTaskRegistry
 import com.xiyunmn.cwmhook.feature.chapterbackup.ChapterBackupDestination
 import com.xiyunmn.cwmhook.feature.listening.ListeningFeature
+import com.xiyunmn.cwmhook.feature.listening.voice.VoiceHost
+import com.xiyunmn.cwmhook.feature.listening.voice.VoiceLibraryState
 import com.xiyunmn.cwmhook.feature.readerbg.ReaderBackgroundImporter
-import com.xiyunmn.cwmhook.host.CiweiMaoPaths
 import com.xiyunmn.cwmhook.ui.bottomtab.BottomTabPanelState
 import com.xiyunmn.cwmhook.ui.common.PanelTheme
-import com.xiyunmn.cwmhook.ui.common.SettingsScrollView
-import com.xiyunmn.cwmhook.ui.common.dp
-import com.xiyunmn.cwmhook.ui.icons.IconType
-import com.xiyunmn.cwmhook.ui.icons.InlineIconView
 import com.xiyunmn.cwmhook.ui.readerbg.BackgroundEditorState
 import com.xiyunmn.cwmhook.ui.readerbg.ReaderBackgroundEditor
 import com.xiyunmn.cwmhook.ui.readerbg.ReaderBackgroundLibrary
+import io.github.suqi8.coui.kmp.basic.*
+import io.github.suqi8.coui.kmp.preference.*
+import io.github.suqi8.coui.kmp.theme.COUITheme
 import java.io.File
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.StateFlow
 
 internal class ModuleSettingsPage(
     private val activity: Activity,
     private val overlay: FrameLayout,
-    private val theme: PanelTheme,
+    theme: PanelTheme,
     private val session: ModuleSettingsSession,
     hiddenFeaturesUnlocked: Boolean,
-    private val chapterBackupUnlockAllowed: Boolean,
+    private val chapterBackupUnlockAllowed: StateFlow<Boolean>,
     restoreState: RestoreState? = null,
+    private val manualSignInRunning: StateFlow<Boolean>,
     private val onManualAutoSignIn: () -> Unit,
     private val onImportReaderFonts: () -> Unit,
     private val onChooseChapterBackupDirectory: () -> Unit,
@@ -55,46 +96,55 @@ internal class ModuleSettingsPage(
     private val onRestartHost: () -> Unit,
     private val onClose: (String) -> Unit,
 ) : LinearLayout(activity), ModuleSettingsPageWindow.RestorablePage {
+    private var theme by mutableStateOf(theme)
+    private var libraryToRestore = restoreState?.voices
+    private var voiceHost by mutableStateOf<VoiceHost?>(null)
     private val draft get() = session.draft
     private var closing = false
-    private var hiddenFeaturesUnlocked = hiddenFeaturesUnlocked
+    private var hiddenFeaturesUnlocked by mutableStateOf(hiddenFeaturesUnlocked)
     private var bottomTabState = BottomTabPanelState.from(draft.bottomTab)
     private val entryPage = restoreState?.entryPage ?: Page.Overview
-    private var currentPage = restoreState?.page ?: entryPage
-    private val pageScrollY = restoreState?.scrollPositions?.toMutableMap() ?: mutableMapOf()
-    private var actionRowIndex = 0
-    private var versionTapCount = 0
-    private val menu = SettingsMenu(theme)
+    private var currentPage by mutableStateOf(restoreState?.page ?: entryPage)
+    private var childPage = currentPage.takeUnless { it == entryPage }
+    private var coveredRevision = 0
+    private val overviewList = LazyListState(restoreState?.overviewIndex ?: 0, restoreState?.overviewOffset ?: 0)
+    private val pageScroll = restoreState?.scrollPositions.orEmpty().mapValuesTo(mutableMapOf<Page, ScrollState>()) {
+        ScrollState(it.value)
+    }
+    private val menu = SettingsMenu()
     private var editor: ReaderBackgroundEditor? = null
     private val hostVersion by lazy { hostVersionName() }
-    private var hasRenderedPage = false
-
-    private lateinit var titleText: TextView
-    private lateinit var navBackSlot: FrameLayout
-    private lateinit var navRightSlot: FrameLayout
-    private lateinit var scrollView: SettingsScrollView
-    private lateinit var content: LinearLayout
-    private lateinit var rows: ModuleSettingsRows
-    private var glassHeader: LinearLayout? = null
+    private var versionTapCount = 0
+    private var revision by mutableIntStateOf(0)
+    private var library: ReaderBackgroundLibrary? = null
+    private var editing by mutableStateOf(session.backgroundEdit != null)
 
     init {
-        orientation = VERTICAL
-        isClickable = true
-        setBackgroundColor(theme.panelBackground)
-        buildShell()
-        render(currentPage)
-        session.backgroundEdit?.let(::showBackgroundEditor)
+        addView(
+            moduleComposeView(activity) { SettingsContent() },
+            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT),
+        )
     }
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         session.page = this
+        libraryToRestore?.let { voices ->
+            ModuleViewTaskRegistry.post(this) {
+                if (session.page === this && !closing) {
+                    libraryToRestore = null
+                    openVoiceLibrary(voices)
+                }
+            }
+        }
         if (session.pending != null) {
             ModuleViewTaskRegistry.post(this) { deliverSaveResult() }
         }
     }
 
     override fun onDetachedFromWindow() {
+        voiceHost?.release()
+        voiceHost = null
         menu.dismiss()
         if (session.page === this) session.page = null
         super.onDetachedFromWindow()
@@ -103,10 +153,21 @@ internal class ModuleSettingsPage(
     override fun dispatchTouchEvent(event: MotionEvent): Boolean =
         session.saving || closing || super.dispatchTouchEvent(event)
 
+    private fun openVoiceLibrary(restore: VoiceLibraryState? = null) {
+        if (closing || session.saving || voiceHost?.showing == true) return
+        val surface = voiceHost ?: VoiceHost.inSettings(activity, (overlay as DialogWindowProvider).window)
+            .also { voiceHost = it }
+        ListeningFeature.manageVoices(activity, restore = restore, settingsHost = surface)
+    }
+
+    internal val canPreviewWindowBack get() = currentPage == entryPage && !editing && !closing &&
+        !session.saving && voiceHost?.showing != true && !menu.showing && library?.handlingBack != true
+
     override fun handleBack(): Boolean {
-        if (session.saving || closing) return true
-        editor?.let {
-            it.handleBack()
+        if (session.saving || closing || voiceHost?.handleBack() == true || menu.dismiss()) return true
+        if (!editing && currentPage == Page.ReaderBackground && library?.handleBack() == true) return true
+        if (editing) {
+            editor?.handleBack()
             return true
         }
         if (currentPage != entryPage) {
@@ -119,781 +180,731 @@ internal class ModuleSettingsPage(
         return true
     }
 
+    override fun refreshTheme(theme: PanelTheme) {
+        this.theme = theme
+    }
+
     override fun captureRestoreState(): Any {
         syncChapterBackupPathFromStore()
-        rememberCurrentScroll()
+        library?.rememberScroll()
         editor?.rememberScroll()
         return RestoreState(
-            session = session,
-            entryPage = entryPage,
-            page = currentPage,
-            scrollPositions = pageScrollY.toMap(),
+            session, entryPage, currentPage,
+            scrollPositions = pageScroll.mapValues { it.value.value },
+            overviewIndex = overviewList.firstVisibleItemIndex,
+            overviewOffset = overviewList.firstVisibleItemScrollOffset,
+            voices = libraryToRestore ?: ListeningFeature.captureVoiceLibrary(activity),
         )
     }
-
-    private fun buildShell() {
-        addView(createTitleBar(), LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(activity, 46)))
-        scrollView = SettingsScrollView(activity).apply {
-            isFillViewport = false
-            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
-            setBackgroundColor(theme.panelBackground)
-        }
-        content = LinearLayout(activity).apply {
-            orientation = VERTICAL
-            setPadding(0, 0, 0, dp(activity, 8))
-        }
-        rows = ModuleSettingsRows(activity, theme, content)
-        scrollView.addView(content, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        addView(scrollView, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-        addView(separator(), LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1))
-        addView(createFooter(), LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-    }
-
-    private fun createTitleBar(): LinearLayout {
-        val sideWidth = dp(activity, 52)
-        return LinearLayout(activity).apply {
-            orientation = HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(theme.panelBackground)
-            setPadding(dp(activity, 6), 0, dp(activity, 6), 0)
-            navBackSlot = FrameLayout(activity).apply {
-                contentDescription = "返回"
-                isClickable = true
-                addView(
-                    InlineIconView(activity, IconType.BACK, theme.text),
-                    FrameLayout.LayoutParams(dp(activity, 24), dp(activity, 24), Gravity.CENTER),
-                )
-                setOnClickListener {
-                    performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
-                    handleBack()
-                }
-            }
-            addView(navBackSlot, LayoutParams(sideWidth, ViewGroup.LayoutParams.MATCH_PARENT))
-            titleText = TextView(activity).apply {
-                textSize = 17f
-                typeface = Typeface.DEFAULT_BOLD
-                gravity = Gravity.CENTER
-                setTextColor(theme.text)
-                includeFontPadding = false
-            }
-            addView(titleText, LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
-            navRightSlot = FrameLayout(activity).apply {
-                contentDescription = "更多设置"
-                isClickable = true
-                addView(
-                    InlineIconView(activity, IconType.OVERFLOW_MORE, theme.text),
-                    FrameLayout.LayoutParams(dp(activity, 22), dp(activity, 22), Gravity.CENTER),
-                )
-                setOnClickListener {
-                    performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
-                    menu.show(this, listOf("恢复默认设置" to ::confirmResetDrafts))
-                }
-            }
-            addView(navRightSlot, LayoutParams(sideWidth, ViewGroup.LayoutParams.MATCH_PARENT))
-        }
-    }
-
-    private fun createFooter(): LinearLayout {
-        return LinearLayout(activity).apply {
-            orientation = HORIZONTAL
-            isBaselineAligned = false
-            gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(theme.rowBackground)
-            setPadding(dp(activity, 12), dp(activity, 5), dp(activity, 12), dp(activity, 5))
-            addView(
-                footerPill("保存并重启", primary = false) {
-                    save(SettingsAction.Restart)
-                },
-                LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
-                    marginEnd = dp(activity, 10)
-                },
-            )
-            addView(
-                footerPill("保存并应用", primary = true) {
-                    save(SettingsAction.Apply)
-                },
-                LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1.35f),
-            )
-        }
-    }
-
-    private fun footerPill(text: String, primary: Boolean, action: () -> Unit): TextView {
-        return TextView(activity).apply {
-            this.text = text
-            minHeight = dp(activity, 42)
-            setPadding(dp(activity, 4), dp(activity, 6), dp(activity, 4), dp(activity, 6))
-            textSize = 14.5f
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
-            setTextColor(if (primary) theme.buttonText else theme.text)
-            background = android.graphics.drawable.GradientDrawable().apply {
-                shape = android.graphics.drawable.GradientDrawable.RECTANGLE
-                cornerRadius = dp(activity, 12).toFloat()
-                setColor(if (primary) theme.accent else theme.panelBackground)
-                if (!primary) setStroke(dp(activity, 1).coerceAtLeast(1), theme.separator)
-            }
-            isClickable = true
-            setOnClickListener {
-                performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
-                action()
-            }
-        }
-    }
-
-    private fun pageTitle() = if (session.saving) "正在保存…" else currentPage.title
 
     private fun render(page: Page) {
-        val previousPage = currentPage
-        if (hasRenderedPage) {
-            rememberCurrentScroll()
+        if (currentPage == Page.ReaderBackground && page != currentPage) library?.rememberScroll()
+        if (page != entryPage) {
+            if (currentPage == entryPage) coveredRevision = revision
+            childPage = page
         }
         currentPage = page
-        glassHeader?.let(::removeView)
-        glassHeader = null
-        navBackSlot.visibility = if (page == Page.Overview) View.INVISIBLE else View.VISIBLE
-        navRightSlot.visibility = if (page == Page.Overview) View.VISIBLE else View.INVISIBLE
-        content.removeAllViews()
-        rows.resetGroups()
-        actionRowIndex = 0
+        revision++
+    }
+
+    @Composable
+    private fun SettingsContent() {
+        if (entryPage == Page.Overview) {
+            val density = LocalDensity.current
+            LaunchedEffect(Unit) {
+                withFrameNanos { }
+                if (currentPage != Page.ReaderBackground) {
+                    ReaderBackgroundLibrary.prepare(draft.readerBackground, session.backgroundNightSlot, width, density)
+                }
+                if (draft.libraryTools.listening && libraryToRestore == null) {
+                    val release = ListeningFeature.prepareVoiceLibrary(activity)
+                    try {
+                        awaitCancellation()
+                    } finally {
+                        release()
+                    }
+                }
+            }
+        }
+        if (editing) {
+            BackgroundEditor()
+            return
+        }
+        val voices = voiceHost
+        val voiceVisible = voices?.showing == true
+        val childVisible = currentPage != entryPage
+        val transition = updateTransition(childVisible, label = "设置子页")
+        val preview = remember {
+            PageBackPreview {
+                currentPage != entryPage && !session.saving && !closing && !editing &&
+                    !menu.showing && library?.handlingBack != true && voiceHost?.showing != true
+            }
+        }
+        val background = COUITheme.colorScheme.backgroundWithCard
+        Box(Modifier.fillMaxSize().background(background)) {
+            // 保留已经测量的入口页，切换时只构建目标页。完全遮挡后停止绘制入口页。
+            val covered = if (!voiceVisible && !childVisible && !transition.currentState) Modifier else {
+                Modifier.clearAndSetSemantics { }.pointerInput(Unit) {
+                    awaitPointerEventScope {
+                        while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+                    }
+                }
+            }
+            Box(covered.fillMaxSize().drawWithContent {
+                if (voices?.coversSettings != true && (!childVisible || !transition.currentState || preview.moving)) drawContent()
+            }) {
+                SettingsScaffold(entryPage, if (childVisible) coveredRevision else revision)
+            }
+            transition.AnimatedVisibility(
+                visible = { it },
+                enter = slideInHorizontally(tween(180)) { it / 6 } + fadeIn(tween(115)),
+                exit = slideOutHorizontally(tween(145)) { preview.exitOffset(it) } + fadeOut(tween(115)),
+            ) {
+                val page = childPage ?: return@AnimatedVisibility
+                Box(
+                    Modifier.fillMaxSize()
+                        .then(preview.layer(childVisible && !voiceVisible && !transition.isRunning))
+                        .background(background),
+                ) {
+                    SettingsScaffold(page, revision)
+                }
+            }
+            if (voiceVisible) voices.Content()
+        }
+        menu.Overlays()
+    }
+
+    @Composable
+    private fun SettingsScaffold(page: Page, generation: Int) {
+        val scrollState = remember(page) { pageScroll.getOrPut(page) { ScrollState(0) } }
+        val overview = page == Page.Overview
+        val saving = remember(generation) { session.saving }
+        val title = if (saving) "正在保存…" else stringResource(page.titleRes)
+        Scaffold(
+            modifier = Modifier.fillMaxSize(),
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
+            topBar = {
+                ModuleHeader(
+                    title = title,
+                    onBack = { handleBack() },
+                    modifier = Modifier.cancelMovedTaps(),
+                    actions = { if (overview) menu.MoreAction(::confirmResetDrafts) },
+                )
+            },
+            bottomBar = { if (page != Page.ReaderBackground) SaveActions(saving) },
+        ) { padding ->
+            Column(Modifier.fillMaxSize().padding(padding)) {
+                if (overview) {
+                    Overview(generation, remember(generation) { draft.copy() })
+                } else if (page == Page.ReaderBackground) {
+                    ReaderBackground(remember(generation) { session.saved.readerBackground })
+                } else if (page == Page.GlassBars) {
+                    GlassBarControls(activity, theme, session, scrollState, menu)
+                } else {
+                    val sortable = page == Page.BottomTab || page == Page.ReaderFont
+                    Column(
+                        Modifier.weight(1f).fillMaxWidth()
+                            .then(if (sortable) Modifier else Modifier.verticalScroll(scrollState)).padding(top = 8.dp),
+                    ) {
+                        PageContent(page, generation, scrollState)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun refresh() {
+        revision++
+    }
+
+    @Composable
+    private fun SaveActions(saving: Boolean) {
+        Row(
+            modifier = Modifier.fillMaxWidth().cancelMovedTaps().padding(horizontal = 16.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            SaveButton("保存并重启", saving, primary = false) { save(SettingsAction.Restart) }
+            SaveButton("保存并应用", saving, primary = true) { save(SettingsAction.Apply) }
+        }
+    }
+
+    @Composable
+    private fun RowScope.SaveButton(title: String, saving: Boolean, primary: Boolean, onClick: () -> Unit) {
+        val colors = COUITheme.colorScheme
+        val fill = when {
+            saving -> colors.cardBackground
+            primary -> colors.primary
+            else -> colors.cardPressed
+        }
+        val textColor = when {
+            saving -> colors.disabledNeutral
+            primary -> colors.onPrimary
+            else -> colors.labelPrimary
+        }
+        Card(
+            modifier = Modifier.weight(1f).semantics {
+                role = Role.Button
+                if (saving) disabled()
+            },
+            colors = CardDefaults.defaultColors(
+                color = fill,
+                pressedColor = if (primary) colors.primary.copy(alpha = 0.85f) else colors.cardBackground,
+            ),
+            onClick = if (saving) null else onClick,
+        ) {
+            Box(Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(vertical = 8.dp), Alignment.Center) {
+                Text(title, color = textColor, style = COUITheme.textStyles.buttonL)
+            }
+        }
+    }
+
+    @Composable
+    private fun PageContent(page: Page, generation: Int, scrollState: ScrollState) {
+        val settings = remember(generation) { draft.copy() }
         when (page) {
-            Page.Overview -> renderOverview()
-            Page.Diagnostics -> renderDiagnostics()
-            Page.ChapterBackup -> renderChapterBackupPage()
-            Page.ReaderFont -> renderReaderFontPage()
-            Page.ReaderBackground -> renderReaderBackgroundPage()
-            Page.StartupOptimize -> renderStartupOptimizePage()
-            Page.StartupTab -> renderStartupTabPage()
-            Page.BottomTab -> renderBottomTabPage()
-            Page.GlassBars -> renderGlassBarsPage()
+            Page.Diagnostics -> Diagnostics()
+            Page.ChapterBackup -> ChapterBackup(generation)
+            Page.ReaderFont -> ReaderFonts(generation, scrollState)
+            Page.Overview, Page.ReaderBackground, Page.GlassBars -> Unit
+            Page.StartupOptimize -> StartupOptimize(settings.startupOptimize)
+            Page.BottomTab -> BottomTabSettings(
+                bottomTabState, bottomTabState.toConfig(), settings.startupTab, scrollState, ::toast, menu,
+                onStartupChanged = {
+                    draft.startupTab = it
+                    refresh()
+                },
+                onChanged = {
+                    draft.bottomTab = bottomTabState.toConfig()
+                    refresh()
+                },
+            )
         }
-        titleText.text = pageTitle()
-        scrollView.restorePosition(pageScrollY[page] ?: 0)
-        animatePageTransition(previousPage, page)
-        hasRenderedPage = true
     }
 
-    private fun rememberCurrentScroll() {
-        pageScrollY[currentPage] = scrollView.savedPosition
-    }
-
-    private fun animatePageTransition(previousPage: Page, nextPage: Page) {
-        if (previousPage == nextPage || !isAttachedToWindow) {
-            content.alpha = 1f
-            content.translationX = 0f
-            return
+    @Composable
+    private fun Overview(generation: Int, settings: ModuleSettingsDraft) {
+        val strings = LocalResources.current
+        val showHidden = hiddenFeaturesUnlocked
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            state = overviewList,
+            contentPadding = PaddingValues(top = 8.dp),
+        ) {
+            item(key = "navigation") {
+                ModuleGroup(stringResource(R.string.settings_group_navigation)) {
+                    CardListGroup {
+                        toggle(
+                            strings.getString(R.string.settings_status_bar), null, settings.statusBar.enabled,
+                            icon = Lucide.drawable.lucide_ic_panel_top,
+                        ) {
+                            draft.statusBar = draft.statusBar.copy(enabled = it)
+                        }
+                        toggle(
+                            strings.getString(Page.GlassBars.titleRes),
+                            if (settings.glassBars.active) "已启用 ${settings.glassBars.enabledCount}/3 处" else "主界面、详情和目录",
+                            settings.glassBars.active,
+                            icon = Lucide.drawable.lucide_ic_panel_bottom,
+                            onOpen = { render(Page.GlassBars) },
+                        ) { draft.glassBars = draft.glassBars.toggleAll() }
+                        item {
+                            ArrowPreference(
+                                stringResource(Page.BottomTab.titleRes), modifier = Modifier.cancelMovedTaps(),
+                                startAction = settingsIcon(Lucide.drawable.lucide_ic_layout_grid),
+                                insideMargin = settingsRowInsets,
+                                summary = bottomTabSummary(), onClick = { render(Page.BottomTab) },
+                            )
+                        }
+                    }
+                }
+            }
+            item(key = "library") {
+                ModuleGroup(stringResource(R.string.settings_group_search)) {
+                    CardListGroup {
+                        toggle(
+                            strings.getString(R.string.advanced_search_title),
+                            strings.getString(R.string.settings_advanced_search_summary),
+                            settings.libraryTools.advancedSearch,
+                            icon = Lucide.drawable.lucide_ic_list_filter,
+                        ) {
+                            draft.libraryTools = draft.libraryTools.copy(advancedSearch = it)
+                        }
+                        toggle(
+                            strings.getString(R.string.settings_tag_search), null, settings.libraryTools.tagSearch,
+                            icon = Lucide.drawable.lucide_ic_tag,
+                        ) {
+                            draft.libraryTools = draft.libraryTools.copy(tagSearch = it)
+                        }
+                        toggle(
+                            strings.getString(R.string.settings_shelf_search),
+                            strings.getString(R.string.settings_shelf_search_summary),
+                            settings.libraryTools.shelfSearch,
+                            icon = Lucide.drawable.lucide_ic_book_search,
+                        ) {
+                            draft.libraryTools = draft.libraryTools.copy(shelfSearch = it)
+                        }
+                        toggle(
+                            strings.getString(R.string.settings_hide_continue), null,
+                            settings.bookshelf.hideContinueReadingCard,
+                            icon = Lucide.drawable.lucide_ic_eye_off,
+                        ) {
+                            draft.bookshelf = draft.bookshelf.copy(hideContinueReadingCard = it)
+                        }
+                    }
+                }
+            }
+            item(key = "bookDetail") {
+                ModuleGroup(stringResource(R.string.settings_group_book_detail)) {
+                    CardListGroup {
+                        toggle(
+                            strings.getString(R.string.settings_detail_blur), null, settings.libraryTools.bookDetailBlur,
+                            icon = Lucide.drawable.lucide_ic_book_open,
+                        ) {
+                            draft.libraryTools = draft.libraryTools.copy(bookDetailBlur = it)
+                        }
+                        toggle(
+                            strings.getString(R.string.settings_original_cover),
+                            strings.getString(R.string.settings_original_cover_summary),
+                            settings.libraryTools.originalCover,
+                            icon = Lucide.drawable.lucide_ic_image_down,
+                        ) {
+                            draft.libraryTools = draft.libraryTools.copy(originalCover = it)
+                        }
+                        toggle(
+                            strings.getString(R.string.settings_classic_tags),
+                            strings.getString(R.string.settings_classic_tags_summary),
+                            settings.libraryTools.classicBookDetailTags,
+                            icon = Lucide.drawable.lucide_ic_book_marked,
+                        ) {
+                            draft.libraryTools = draft.libraryTools.copy(classicBookDetailTags = it)
+                        }
+                    }
+                }
+            }
+            item(key = "reader") {
+                val fontCount = remember(generation) { readerFontPaths().size }
+                val fontSummary = if (fontCount == 0) {
+                    stringResource(R.string.settings_no_fonts)
+                } else {
+                    stringResource(R.string.settings_font_count, fontCount)
+                }
+                val showExport = showHidden && chapterBackupUnlockAllowed.collectAsState().value
+                ModuleGroup(stringResource(R.string.settings_group_reader)) {
+                    CardListGroup {
+                        toggle(
+                            strings.getString(R.string.settings_listening),
+                            strings.getString(R.string.settings_listening_summary),
+                            settings.libraryTools.listening,
+                            icon = Lucide.drawable.lucide_ic_headphones,
+                            onOpen = { openVoiceLibrary() },
+                        ) { draft.libraryTools = draft.libraryTools.copy(listening = it) }
+                        item {
+                            SettingsSwitchRow(
+                                title = stringResource(Page.ReaderBackground.titleRes),
+                                summary = readerBackgroundSummary(),
+                                checked = settings.readerBackground.enabled,
+                                startAction = settingsIcon(Lucide.drawable.lucide_ic_palette),
+                                onOpen = { render(Page.ReaderBackground) },
+                                onCheckedChange = { saveBackground(session.saved.readerBackground.copy(enabled = it)) },
+                            )
+                        }
+                        toggle(
+                            strings.getString(Page.ReaderFont.titleRes), fontSummary, settings.readerFont.enabled,
+                            icon = Lucide.drawable.lucide_ic_type,
+                            onOpen = { render(Page.ReaderFont) },
+                        ) { draft.readerFont = draft.readerFont.copy(enabled = it) }
+                        toggle(
+                            strings.getString(R.string.settings_save_illustrations), null,
+                            settings.libraryTools.saveReaderImage,
+                            icon = Lucide.drawable.lucide_ic_image,
+                        ) {
+                            draft.libraryTools = draft.libraryTools.copy(saveReaderImage = it)
+                        }
+                        if (showExport) {
+                            toggle(
+                                strings.getString(Page.ChapterBackup.titleRes),
+                                strings.getString(R.string.settings_export_summary),
+                                settings.chapterBackup.enabled,
+                                icon = Lucide.drawable.lucide_ic_file_down,
+                                onOpen = { render(Page.ChapterBackup) },
+                            ) { draft.chapterBackup = draft.chapterBackup.copy(enabled = it) }
+                        }
+                    }
+                }
+            }
+            item(key = "behavior") {
+                ModuleGroup(stringResource(R.string.settings_group_behavior)) {
+                    CardListGroup {
+                        toggle(
+                            strings.getString(Page.StartupOptimize.titleRes), startupOptimizeSummary(),
+                            settings.startupOptimize.enabled,
+                            icon = Lucide.drawable.lucide_ic_rocket,
+                            onOpen = { render(Page.StartupOptimize) },
+                        ) { draft.startupOptimize = draft.startupOptimize.copy(enabled = it) }
+                        item {
+                            BasicComponent(
+                                modifier = Modifier.cancelMovedTaps(),
+                                title = stringResource(R.string.settings_auto_sign_in),
+                                startAction = settingsIcon(Lucide.drawable.lucide_ic_calendar_check),
+                                insideMargin = settingsRowInsets,
+                                endActions = {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        ManualSignInButton()
+                                        VerticalDivider(Modifier.height(22.dp))
+                                        ModuleToggle(
+                                            checked = settings.autoSignIn.enabled,
+                                            onCheckedChange = {
+                                                draft.autoSignIn = draft.autoSignIn.copy(enabled = it)
+                                                refresh()
+                                            },
+                                        )
+                                    }
+                                },
+                            )
+                        }
+                        if (showHidden) {
+                            toggle(
+                                strings.getString(R.string.settings_weekly_box),
+                                strings.getString(R.string.settings_restart_required),
+                                settings.rewardAdSkip.enabled,
+                                icon = Lucide.drawable.lucide_ic_gift,
+                            ) {
+                                draft.rewardAdSkip = draft.rewardAdSkip.copy(enabled = it)
+                            }
+                        }
+                    }
+                }
+            }
+            item(key = "diagnostics") {
+                ModuleGroup(stringResource(R.string.settings_group_diagnostics)) {
+                    CardListGroup {
+                        item {
+                            ArrowPreference(
+                                stringResource(Page.Diagnostics.titleRes), modifier = Modifier.cancelMovedTaps(),
+                                summary = stringResource(R.string.settings_diagnostics_summary),
+                                startAction = settingsIcon(Lucide.drawable.lucide_ic_activity),
+                                insideMargin = settingsRowInsets,
+                                onClick = { render(Page.Diagnostics) },
+                            )
+                        }
+                        toggle(
+                            strings.getString(R.string.settings_detailed_logs),
+                            strings.getString(R.string.settings_detailed_logs_summary),
+                            settings.debug.detailedFileLogEnabled,
+                            icon = Lucide.drawable.lucide_ic_logs,
+                        ) {
+                            draft.debug = draft.debug.copy(detailedFileLogEnabled = it)
+                        }
+                        item {
+                            val title = stringResource(R.string.settings_clear_logs)
+                            val message = stringResource(R.string.settings_clear_logs_message)
+                            val confirm = stringResource(R.string.settings_clear)
+                            SettingsActionRow(title, Lucide.drawable.lucide_ic_file_text, clear = true) {
+                                menu.confirm(title, message, confirm) {
+                                    val cleared = ModuleFileLogger.clear(activity)
+                                    val result = if (cleared) R.string.settings_logs_cleared else R.string.settings_clear_logs_failed
+                                    toast(strings.getString(result))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            item(key = "about") {
+                ModuleGroup(stringResource(R.string.settings_group_about)) {
+                    CardListGroup {
+                        item {
+                            BasicComponent(
+                                modifier = Modifier.cancelMovedTaps(), title = stringResource(R.string.settings_version),
+                                startAction = settingsIcon(Lucide.drawable.lucide_ic_info),
+                                insideMargin = settingsRowInsets,
+                                summary = versionSummary().replace("\n", " · "), onClick = ::handleVersionTap,
+                            )
+                        }
+                        item {
+                            ArrowPreference(
+                                stringResource(R.string.settings_developer), modifier = Modifier.cancelMovedTaps(),
+                                startAction = settingsIcon(Lucide.drawable.lucide_ic_user),
+                                insideMargin = settingsRowInsets,
+                                summary = "xiyunmn", onClick = { openExternalUrl(AUTHOR_URL) },
+                            )
+                        }
+                        item {
+                            ArrowPreference(
+                                stringResource(R.string.settings_repository), modifier = Modifier.cancelMovedTaps(),
+                                startAction = settingsIcon(Lucide.drawable.lucide_ic_github),
+                                insideMargin = settingsRowInsets,
+                                summary = "xiyunmn/CWMHook", onClick = { openExternalUrl(REPOSITORY_URL) },
+                            )
+                        }
+                    }
+                }
+            }
         }
-        val enteringSecondary = previousPage == Page.Overview && nextPage != Page.Overview
-        val offset = dp(activity, if (enteringSecondary) 24 else -18).toFloat()
-        content.animate().cancel()
-        content.alpha = 0f
-        content.translationX = offset
-        content.animate()
-            .alpha(1f)
-            .translationX(0f)
-            .setDuration(170L)
-            .setInterpolator(android.view.animation.DecelerateInterpolator())
-            .start()
     }
 
-    private fun renderOverview() {
-        addSectionTitle("外观与界面")
-        addOverviewRow(
-            title = "状态栏背景优化",
-            subtitle = "透明状态栏并按页面取色",
-            enabled = draft.statusBar.enabled,
-            onToggle = {
-                draft.statusBar = draft.statusBar.copy(enabled = !draft.statusBar.enabled)
-                render(Page.Overview)
+    @Composable
+    private fun ManualSignInButton() {
+        val running by manualSignInRunning.collectAsState()
+        IconButton(
+            onClick = onManualAutoSignIn,
+            enabled = !running,
+            modifier = Modifier.size(44.dp).semantics {
+                role = Role.Button
+                if (running) disabled()
             },
-            onOpen = null,
-            icon = IconType.STATUS_BAR,
-        )
-        addOverviewRow(
-            title = "悬浮底栏",
-            subtitle = if (draft.glassBars.active) "已启用 ${draft.glassBars.enabledCount}/3 处" else "主界面、详情和目录",
-            enabled = draft.glassBars.active,
-            onToggle = {
-                draft.glassBars = draft.glassBars.toggleAll()
-                render(Page.Overview)
-            },
-            onOpen = { render(Page.GlassBars) },
-            icon = IconType.GLASS_BAR,
-        )
-        addOverviewRow(
-            title = "底栏 Tab 自定义",
-            subtitle = bottomTabSummary(),
-            enabled = null,
-            onToggle = null,
-            onOpen = { render(Page.BottomTab) },
-            icon = IconType.BOTTOM_TAB,
-        )
-        addOverviewRow(
-            title = "书籍详情模糊顶栏",
-            subtitle = "滚动时，顶栏与状态栏同步模糊",
-            enabled = draft.libraryTools.bookDetailBlur,
-            onToggle = {
-                draft.libraryTools = draft.libraryTools.copy(bookDetailBlur = !draft.libraryTools.bookDetailBlur)
-                render(Page.Overview)
-            },
-            onOpen = null,
-            icon = IconType.HEADER_BLUR,
-        )
-
-        addSectionTitle("书架与找书")
-        addOverviewRow(
-            title = "高级搜索",
-            subtitle = "在站内搜索页按标签、字数和更新时间找书",
-            enabled = draft.libraryTools.advancedSearch,
-            onToggle = {
-                draft.libraryTools = draft.libraryTools.copy(advancedSearch = !draft.libraryTools.advancedSearch)
-                render(Page.Overview)
-            },
-            onOpen = null,
-            icon = IconType.ORDER,
-        )
-        addOverviewRow(
-            title = "书架搜索",
-            subtitle = "跨分组搜索已同步到本机的书架",
-            enabled = draft.libraryTools.shelfSearch,
-            onToggle = {
-                draft.libraryTools = draft.libraryTools.copy(shelfSearch = !draft.libraryTools.shelfSearch)
-                render(Page.Overview)
-            },
-            onOpen = null,
-            icon = IconType.SEARCH,
-        )
-        addOverviewRow(
-            title = "标签内搜索",
-            subtitle = "在当前标签内搜索作品",
-            enabled = draft.libraryTools.tagSearch,
-            onToggle = {
-                draft.libraryTools = draft.libraryTools.copy(tagSearch = !draft.libraryTools.tagSearch)
-                render(Page.Overview)
-            },
-            onOpen = null,
-            icon = IconType.COMPASS,
-        )
-        addOverviewRow(
-            title = "详情页旧版标签入口",
-            subtitle = "在目录下方显示作品标签",
-            enabled = draft.libraryTools.classicBookDetailTags,
-            onToggle = {
-                draft.libraryTools = draft.libraryTools.copy(
-                    classicBookDetailTags = !draft.libraryTools.classicBookDetailTags,
+            material = false,
+        ) {
+            val colors = COUITheme.colorScheme
+            if (running) {
+                val motion = rememberInfiniteTransition(label = "签到中")
+                val angle by motion.animateFloat(
+                    initialValue = 0f,
+                    targetValue = 360f,
+                    animationSpec = infiniteRepeatable(tween(900, easing = LinearEasing)),
+                    label = "签到进度",
                 )
-                render(Page.Overview)
-            },
-            onOpen = null,
-            icon = IconType.TAG,
-        )
-        addOverviewRow(
-            title = "隐藏续读卡片",
-            subtitle = "移除书架页底部“继续阅读”浮层",
-            enabled = draft.bookshelf.hideContinueReadingCard,
-            onToggle = {
-                draft.bookshelf = draft.bookshelf.copy(
-                    hideContinueReadingCard = !draft.bookshelf.hideContinueReadingCard,
+                ModuleIcon(
+                    Lucide.drawable.lucide_ic_loader_circle,
+                    modifier = Modifier.size(22.dp).rotate(angle),
+                    description = stringResource(R.string.settings_sign_in_running),
+                    tint = colors.primaryText,
                 )
-                render(Page.Overview)
-            },
-            onOpen = null,
-            icon = IconType.EYE_OFF,
-        )
-
-        addSectionTitle("阅读体验")
-        addOverviewRow(
-            title = "第三方听书",
-            subtitle = "管理系统语音和在线朗读源，在阅读页点听书开始",
-            enabled = draft.libraryTools.listening,
-            onToggle = {
-                draft.libraryTools = draft.libraryTools.copy(listening = !draft.libraryTools.listening)
-                render(Page.Overview)
-            },
-            onOpen = { ListeningFeature.manageVoices(activity) },
-            icon = IconType.HEADPHONES,
-        )
-        addOverviewRow(
-            title = "阅读背景",
-            subtitle = readerBackgroundSummary(),
-            enabled = draft.readerBackground.enabled,
-            onToggle = {
-                draft.readerBackground = draft.readerBackground.copy(
-                    enabled = !draft.readerBackground.enabled,
-                )
-                render(Page.Overview)
-            },
-            onOpen = { render(Page.ReaderBackground) },
-            icon = IconType.PALETTE,
-        )
-        addOverviewRow(
-            title = "阅读页字体自定义",
-            subtitle = readerFontManageSummary(),
-            enabled = draft.readerFont.enabled,
-            onToggle = {
-                draft.readerFont = draft.readerFont.copy(enabled = !draft.readerFont.enabled)
-                render(Page.Overview)
-            },
-            onOpen = { render(Page.ReaderFont) },
-            icon = IconType.FONT,
-        )
-        addOverviewRow(
-            title = "正文图片保存",
-            subtitle = "查看正文插图时显示保存按钮",
-            enabled = draft.libraryTools.saveReaderImage,
-            onToggle = {
-                draft.libraryTools = draft.libraryTools.copy(saveReaderImage = !draft.libraryTools.saveReaderImage)
-                render(Page.Overview)
-            },
-            onOpen = null,
-            icon = IconType.IMAGE,
-        )
-
-        addSectionTitle("启动与自动化")
-        addOverviewRow(
-            title = "启动加速",
-            subtitle = startupOptimizeSummary(),
-            enabled = draft.startupOptimize.enabled,
-            onToggle = {
-                draft.startupOptimize = draft.startupOptimize.copy(enabled = !draft.startupOptimize.enabled)
-                render(Page.Overview)
-            },
-            onOpen = { render(Page.StartupOptimize) },
-            icon = IconType.POWER,
-        )
-        addOverviewRow(
-            title = "启动默认 Tab",
-            subtitle = startupTabSummary(),
-            enabled = draft.startupTab.enabled,
-            onToggle = {
-                draft.startupTab = draft.startupTab.copy(enabled = !draft.startupTab.enabled)
-                render(Page.Overview)
-            },
-            onOpen = { render(Page.StartupTab) },
-            icon = IconType.STARTUP_TAB,
-        )
-        addOverviewRow(
-            title = "自动签到",
-            subtitle = "每日自动签到，点左侧图标立即触发",
-            enabled = draft.autoSignIn.enabled,
-            onToggle = {
-                draft.autoSignIn = draft.autoSignIn.copy(enabled = !draft.autoSignIn.enabled)
-                render(Page.Overview)
-            },
-            onOpen = null,
-            icon = IconType.AUTO_SIGN_IN,
-            extraActionIcon = IconType.PLAY_PAUSE,
-            onExtraAction = { onManualAutoSignIn() },
-        )
-
-        if (showChapterBackupFeature() || hiddenFeaturesUnlocked) {
-            addSectionTitle("数据与实验")
-            if (showChapterBackupFeature()) {
-                addOverviewRow(
-                    title = "个人章节导出",
-                    subtitle = "导出免费和已购买章节（Root 解锁）",
-                    enabled = draft.chapterBackup.enabled,
-                    onToggle = {
-                        draft.chapterBackup = draft.chapterBackup.copy(enabled = !draft.chapterBackup.enabled)
-                        render(Page.Overview)
-                    },
-                    onOpen = { render(Page.ChapterBackup) },
-                    icon = IconType.CHAPTER_EXPORT,
+            } else {
+                ModuleIcon(
+                    R.drawable.ic_sign_in_now,
+                    modifier = Modifier.size(24.dp),
+                    description = stringResource(R.string.settings_sign_in_now),
+                    tint = colors.primaryText,
                 )
             }
-            if (hiddenFeaturesUnlocked) {
-                addOverviewRow(
-                    title = "免广告得奖励",
-                    subtitle = "任务中心每周宝箱跳过广告等待，保存重启后生效",
-                    enabled = draft.rewardAdSkip.enabled,
-                    onToggle = {
-                        draft.rewardAdSkip = draft.rewardAdSkip.copy(enabled = !draft.rewardAdSkip.enabled)
-                        render(Page.Overview)
-                    },
-                    onOpen = null,
-                    icon = IconType.AD,
+        }
+    }
+
+    private fun CardListGroupScope.toggle(
+        title: String,
+        summary: String?,
+        checked: Boolean,
+        icon: Int? = null,
+        onOpen: (() -> Unit)? = null,
+        change: (Boolean) -> Unit,
+    ) {
+        val update: (Boolean) -> Unit = {
+            change(it)
+            refresh()
+        }
+        item {
+            SettingsSwitchRow(
+                checked, update, title, summary = summary, onOpen = onOpen,
+                startAction = icon?.let(::settingsIcon),
+            )
+        }
+    }
+
+    @Composable
+    private fun Diagnostics() {
+        val result = remember { HookDiagnostics.summary().ifBlank { "暂无安装记录" } }
+        ModuleGroup("功能安装结果") {
+            SelectionContainer {
+                Text(
+                    result,
+                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                    color = COUITheme.colorScheme.labelPrimary,
+                    style = COUITheme.textStyles.bodyS,
                 )
             }
         }
-
-        addSectionTitle("调试与关于")
-        rows.addActionRow(
-            title = "功能安装诊断",
-            subtitle = "刺猬猫阅读 $hostVersion · 查看安装结果",
-            icon = IconType.DIAGNOSTICS,
-            hasDisclosure = true,
-        ) {
-            render(Page.Diagnostics)
-        }
-        addOverviewRow(
-            title = "启用详细文件日志",
-            subtitle = "写入 cwmhook/logs/cwmhook.log",
-            enabled = draft.debug.detailedFileLogEnabled,
-            onToggle = {
-                draft.debug = draft.debug.copy(detailedFileLogEnabled = !draft.debug.detailedFileLogEnabled)
-                render(Page.Overview)
-            },
-            onOpen = null,
-            icon = IconType.LOG_FILE,
-        )
-        addActionRow(
-            title = "清理文件日志",
-            subtitle = "删除 cwmhook/logs 下的日志文件",
-            icon = IconType.DELETE,
-        ) {
-            val cleared = ModuleFileLogger.clear(activity)
-            toast(if (cleared) "文件日志已清理" else "文件日志清理失败，请稍后重试")
-        }
-        addActionRow(
-            title = "版本",
-            subtitle = versionSummary().replace("\n", " · "),
-            icon = IconType.INFO,
-        ) {
-            handleVersionTap()
-        }
-        addActionRow(
-            title = "作者",
-            subtitle = "xiyunmn",
-            icon = IconType.USER,
-        ) {
-            openExternalUrl(AUTHOR_URL)
-        }
-        addActionRow(
-            title = "仓库",
-            subtitle = REPOSITORY_URL,
-            icon = IconType.FOLDER_OPEN,
-        ) {
-            openExternalUrl(REPOSITORY_URL)
-        }
     }
 
-    private fun renderDiagnostics() {
-        addSectionTitle("功能安装结果")
-        content.addView(
-            TextView(activity).apply {
-                text = HookDiagnostics.summary().ifBlank { "暂无安装记录" }
-                textSize = 13f
-                setTextColor(theme.text)
-                setBackgroundColor(theme.rowBackground)
-                setLineSpacing(0f, 1.2f)
-                setTextIsSelectable(true)
-                setPadding(dp(activity, 16), dp(activity, 12), dp(activity, 16), dp(activity, 12))
-            },
-            LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
-        )
-    }
-
-    private fun renderChapterBackupPage() {
-        addActionRow("选择导出路径", chapterBackupPathLabel()) {
-            onChooseChapterBackupDirectory()
-            scheduleChapterBackupPathRefresh()
-        }
-        addActionRow("清除导出路径", "恢复到宿主私有导出路径") {
-            save(SettingsAction.ClearDirectory)
-        }
-        addActionRow("导出已缓存章节", "扫描书架中当前账号可读的缓存") {
-            if (!draft.chapterBackup.enabled) {
-                toast("请先启用个人章节导出")
-                return@addActionRow
+    @Composable
+    private fun ChapterBackup(generation: Int) {
+        val label = remember(generation) { chapterBackupPathLabel() }
+        val enableFirst = stringResource(R.string.settings_enable_first, stringResource(Page.ChapterBackup.titleRes))
+        ModuleGroup {
+            CardListGroup {
+                item {
+                    ArrowPreference(
+                        "选择导出路径", modifier = Modifier.cancelMovedTaps(), insideMargin = settingsRowInsets,
+                        startAction = settingsIcon(Lucide.drawable.lucide_ic_folder_open),
+                        summary = label,
+                        onClick = {
+                            onChooseChapterBackupDirectory()
+                            scheduleChapterBackupPathRefresh()
+                        },
+                    )
+                }
+                item {
+                    val message = stringResource(R.string.settings_clear_export_message)
+                    val clear = stringResource(R.string.settings_clear)
+                    SettingsActionRow(
+                        title = "清除导出路径",
+                        icon = Lucide.drawable.lucide_ic_folder_closed,
+                        summary = "恢复到宿主私有导出路径",
+                        clear = true,
+                    ) {
+                        menu.confirm("清除导出路径", message, clear) { save(SettingsAction.ClearDirectory) }
+                    }
+                }
+                item {
+                    BasicComponent(
+                        modifier = Modifier.cancelMovedTaps(), insideMargin = settingsRowInsets,
+                        title = "导出已缓存章节", summary = "扫描当前账号可读的书架缓存",
+                        startAction = settingsIcon(Lucide.drawable.lucide_ic_download),
+                        onClick = {
+                            if (draft.chapterBackup.enabled) save(SettingsAction.ExportChapters)
+                            else toast(enableFirst)
+                        },
+                    )
+                }
             }
-            save(SettingsAction.ExportChapters)
         }
     }
 
-    private fun renderReaderFontPage() {
-        addActionRow(
-            title = "导入字体文件",
-            subtitle = "支持 TTF、OTF、TTC，可多选",
-            icon = IconType.FONT_IMPORT,
-        ) {
-            if (!draft.readerFont.enabled) {
-                toast("请先启用阅读页字体自定义")
-                return@addActionRow
-            }
-            save(SettingsAction.ImportFonts)
-        }
-        val paths = readerFontPaths().toMutableList()
-        if (paths.isEmpty()) {
-            addInfoRow("暂无本地字体", "导入后可在这里选择、排序和删除字体")
-            return
-        }
-        addSectionTitle("本地字体（" + paths.size + "） · 长按左侧拖动排序")
-        val container = LinearLayout(activity).apply {
-            orientation = VERTICAL
-        }
-        val fontRows = ModuleSettingsReaderFontRows(
-            activity = activity,
-            theme = theme,
-            paths = paths,
-            currentPath = currentReaderFontPath(),
-            onSelect = { path -> selectReaderFont(path) },
-            onOrderChanged = { ordered -> save(SettingsAction.ReorderFonts(ordered)) },
-            onDelete = { path -> save(SettingsAction.DeleteFont(path)) },
-            onRenderRequested = { if (!session.saving) render(Page.ReaderFont) },
-        )
-        paths.forEach { path ->
-            container.addView(fontRows.createRow(path, container), fontRows.rowParams())
-        }
-        rows.addCardContent(container)
-    }
-
-    private fun renderReaderBackgroundPage() {
-        val config = draft.readerBackground
-        addOverviewRow(
-            title = "自定义背景",
-            subtitle = "",
-            enabled = config.enabled,
-            onToggle = {
-                draft.readerBackground = config.copy(enabled = !config.enabled)
-                render(Page.ReaderBackground)
+    @Composable
+    private fun ReaderFonts(generation: Int, scrollState: ScrollState) {
+        val paths = remember(generation) { readerFontPaths() }
+        val enableFirst = stringResource(R.string.settings_enable_first, stringResource(Page.ReaderFont.titleRes))
+        val selected = remember(generation) { currentReaderFontPath() }
+        val title = stringResource(R.string.settings_delete_font)
+        val message = stringResource(R.string.settings_delete_font_message)
+        val confirm = stringResource(R.string.settings_delete)
+        ReaderFontSettings(
+            paths, selected, scrollState,
+            onImport = {
+                if (draft.readerFont.enabled) save(SettingsAction.ImportFonts)
+                else toast(enableFirst)
             },
-            onOpen = null,
-            icon = IconType.PALETTE,
+            onSelect = ::selectReaderFont,
+            onOrderChanged = { save(SettingsAction.ReorderFonts(it)) },
+            onDelete = { path ->
+                menu.confirm(title, message.format(fontDisplayName(path)), confirm) {
+                    save(SettingsAction.DeleteFont(path))
+                }
+            },
         )
-        ReaderBackgroundLibrary(activity, theme, menu, session, ::showBackgroundEditor) {
-            render(Page.ReaderBackground)
-        }.populate(content, rows)
+    }
+
+    @Composable
+    private fun ColumnScope.ReaderBackground(config: ReaderBackgroundConfig) {
+        ModuleGroup {
+            CardListGroup {
+                item {
+                    SettingsSwitchRow(checked = config.enabled, title = "自定义背景", onCheckedChange = {
+                        saveBackground(config.copy(enabled = it))
+                    })
+                }
+            }
+        }
+        val controller = remember {
+            ReaderBackgroundLibrary(activity, session, ::showBackgroundEditor, ::saveBackground, ::refresh)
+        }
+        DisposableEffect(controller) {
+            library = controller
+            onDispose {
+                controller.rememberScroll()
+                if (library === controller) library = null
+            }
+        }
+        controller.Content(config, Modifier.weight(1f))
     }
 
     internal fun showBackgroundEditor(state: BackgroundEditorState) {
-        if (editor != null || closing || session.saving) return
+        if (editing || closing || session.saving) return
+        library?.rememberScroll()
         session.backgroundEdit = state
         session.backgroundNightSlot = state.night
-        val edit = state.edit
-        for (index in 0 until childCount) getChildAt(index).visibility = GONE
-        val page = ReaderBackgroundEditor(activity, theme, edit, state.night) { result ->
-            val current = draft.readerBackground
-            if (result != null) {
-                draft.readerBackground = current.withPreset(result, state.night, state.otherForNew)
-                if (state.otherForNew != null) scrollView.scrollTo(0, 0)
-            } else if (current.customItems.none { it.imagePath == edit.original.imagePath }) {
-                ReaderBackgroundImporter.discardDraftImage(activity, edit.original.imagePath)
+        editing = true
+    }
+
+    @Composable
+    private fun BackgroundEditor() {
+        val state = session.backgroundEdit ?: return
+        val focus = LocalFocusManager.current
+        val keyboard = LocalSoftwareKeyboardController.current
+        val controller = remember(state, focus, keyboard) {
+            ReaderBackgroundEditor(activity, { focus.clearFocus(force = true); keyboard?.hide() }, state.edit, state.night) { result ->
+                val current = session.saved.readerBackground
+                if (result != null) {
+                    saveBackground(current.withPreset(result, state.night, state.otherForNew))
+                } else {
+                    if (current.customItems.none { it.imagePath == state.edit.original.imagePath }) {
+                        ReaderBackgroundImporter.discardDraftImage(activity, state.edit.original.imagePath)
+                    }
+                    finishBackgroundEdit(cancelled = true)
+                }
             }
-            session.backgroundEdit = null
-            removeView(editor)
-            editor = null
-            for (index in 0 until childCount) getChildAt(index).visibility = VISIBLE
-            overlay.requestFocus()
-            render(Page.ReaderBackground)
         }
-        editor = page
-        addView(page, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        DisposableEffect(controller) {
+            editor = controller
+            onDispose { if (editor === controller) editor = null }
+        }
+        controller.Content()
+    }
+
+    private fun saveBackground(config: ReaderBackgroundConfig) {
+        if (session.saving || closing) return
+        if (config == session.saved.readerBackground) {
+            draft.readerBackground = config
+            if (editing) finishBackgroundEdit() else refresh()
+            return
+        }
+        save(SettingsAction.SaveBackground(config))
+    }
+
+    private fun finishBackgroundEdit(cancelled: Boolean = false) {
+        if (!cancelled && session.backgroundEdit?.otherForNew != null) {
+            session.backgroundListIndex = 0
+            session.backgroundScrollY = 0
+        }
+        session.backgroundEdit = null
+        editing = false
+        render(Page.ReaderBackground)
     }
 
     private fun discardTemporaryBackgrounds() {
         draft.readerBackground.customItems.forEach { ReaderBackgroundImporter.discardDraftImage(activity, it.imagePath) }
     }
 
-    private fun renderStartupTabPage() {
-        addSectionTitle("启动目标")
-        val tabIconFactory = ModuleSettingsTabIconFactory(activity, theme)
-        BottomTabConfigStore.TABS.forEach { tab ->
-            val selected = draft.startupTab.tabKey == tab.key
-            addChoiceRow(
-                tab.label,
-                selected,
-                tabIconFactory.create(
-                    spec = tab,
-                    color = if (selected) theme.accent else theme.subText,
-                    alpha = if (selected) 1f else 0.72f,
-                ),
-            ) {
-                draft.startupTab = draft.startupTab.copy(
-                    tabKey = tab.key,
-                )
-                render(Page.StartupTab)
+    @Composable
+    private fun StartupOptimize(config: StartupOptimizeConfig) {
+        ModuleGroup("启动链路") {
+            CardListGroup {
+                toggle("跳过本站开屏", "跳过缓存广告或活动页", config.skipSelfSplash) {
+                    draft.startupOptimize = draft.startupOptimize.copy(skipSelfSplash = it)
+                }
+                toggle("跳过第三方开屏", "Tobid / WindMill", config.skipThirdPartySplash) {
+                    draft.startupOptimize = draft.startupOptimize.copy(skipThirdPartySplash = it)
+                }
+                toggle("禁用启动页预取", "停止下载下次开屏素材", config.disableStartPagePrefetch) {
+                    draft.startupOptimize = draft.startupOptimize.copy(disableStartPagePrefetch = it)
+                }
+                toggle("兜底跳过开屏页", "旧开屏页出现时立即走宿主跳转", config.skipAdvertisementActivity) {
+                    draft.startupOptimize = draft.startupOptimize.copy(skipAdvertisementActivity = it)
+                }
             }
         }
-    }
-
-    private fun renderStartupOptimizePage() {
-        addSectionTitle("启动链路")
-        addOverviewRow(
-            title = "跳过本站开屏",
-            subtitle = "启动时不进入缓存广告或活动页",
-            enabled = draft.startupOptimize.skipSelfSplash,
-            onToggle = {
-                draft.startupOptimize = draft.startupOptimize.copy(
-                    skipSelfSplash = !draft.startupOptimize.skipSelfSplash,
-                )
-                render(Page.StartupOptimize)
-            },
-            onOpen = null,
-            icon = IconType.AD,
-        )
-        addOverviewRow(
-            title = "跳过第三方开屏",
-            subtitle = "跳过 Tobid/WindMill 启动广告等待",
-            enabled = draft.startupOptimize.skipThirdPartySplash,
-            onToggle = {
-                draft.startupOptimize = draft.startupOptimize.copy(
-                    skipThirdPartySplash = !draft.startupOptimize.skipThirdPartySplash,
-                )
-                render(Page.StartupOptimize)
-            },
-            onOpen = null,
-            icon = IconType.PLAY,
-        )
-        addOverviewRow(
-            title = "禁用启动页预取",
-            subtitle = "停止拉取和下载下次开屏素材",
-            enabled = draft.startupOptimize.disableStartPagePrefetch,
-            onToggle = {
-                draft.startupOptimize = draft.startupOptimize.copy(
-                    disableStartPagePrefetch = !draft.startupOptimize.disableStartPagePrefetch,
-                )
-                render(Page.StartupOptimize)
-            },
-            onOpen = null,
-            icon = IconType.DOWNLOAD,
-        )
-        addOverviewRow(
-            title = "兜底跳过开屏页",
-            subtitle = "旧开屏页出现时立即走宿主跳转",
-            enabled = draft.startupOptimize.skipAdvertisementActivity,
-            onToggle = {
-                draft.startupOptimize = draft.startupOptimize.copy(
-                    skipAdvertisementActivity = !draft.startupOptimize.skipAdvertisementActivity,
-                )
-                render(Page.StartupOptimize)
-            },
-            onOpen = null,
-            icon = IconType.CHECK,
-        )
-        addSectionTitle("网络与任务")
-        addOverviewRow(
-            title = "关闭网络详细日志",
-            subtitle = "减少 native 网络请求中的日志开销",
-            enabled = draft.startupOptimize.disableNativeNetworkLog,
-            onToggle = {
-                draft.startupOptimize = draft.startupOptimize.copy(
-                    disableNativeNetworkLog = !draft.startupOptimize.disableNativeNetworkLog,
-                )
-                render(Page.StartupOptimize)
-            },
-            onOpen = null,
-            icon = IconType.NETWORK,
-        )
-        addOverviewRow(
-            title = "延后非首屏任务",
-            subtitle = "版本检查、开关拉取、签到状态等在首屏稳定后执行",
-            enabled = draft.startupOptimize.delayAuxiliaryStartupTasks,
-            onToggle = {
-                draft.startupOptimize = draft.startupOptimize.copy(
-                    delayAuxiliaryStartupTasks = !draft.startupOptimize.delayAuxiliaryStartupTasks,
-                )
-                render(Page.StartupOptimize)
-            },
-            onOpen = null,
-            icon = IconType.TIMER,
-        )
-    }
-
-    private fun renderGlassBarsPage() {
-        // 大屏上让材质滑条与预览同时可见。矮窗口保留整页滚动，避免挤掉操作区。
-        val header = if (resources.configuration.screenHeightDp >= 560) {
-            val container = LinearLayout(activity).apply { orientation = VERTICAL }
-            glassHeader = container
-            addView(container, indexOfChild(scrollView), LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-            ModuleSettingsRows(activity, theme, container)
-        } else rows
-        ModuleSettingsGlassBarRows(activity, theme, rows, session) { render(Page.GlassBars) }.render(header)
-    }
-
-    private fun renderBottomTabPage() {
-        addInfoRow("拖拽排序", "长按左侧拖拽柄后上下移动，点击右侧状态可显示或隐藏。")
-        val container = LinearLayout(activity).apply {
-            orientation = VERTICAL
-        }
-        val tabRows = ModuleSettingsBottomTabRows(
-            activity = activity,
-            theme = theme,
-            state = bottomTabState,
-            onStateChanged = {
-                draft.bottomTab = bottomTabState.toConfig()
-            },
-            onRenderRequested = {
-                render(Page.BottomTab)
-            },
-            toast = ::toast,
-        )
-        bottomTabState.order.forEach { key ->
-            val spec = BottomTabConfigStore.tabByKey(key) ?: return@forEach
-            container.addView(tabRows.createRow(spec, container), tabRows.rowParams())
-        }
-        content.addView(container, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        addActionRow("恢复默认底栏", "恢复为宿主原始顺序和全部显示") {
-            bottomTabState.reset()
-            draft.bottomTab = bottomTabState.toConfig()
-            toast("已恢复默认，保存后生效")
-            render(Page.BottomTab)
-        }
-    }
-
-    private fun addOverviewRow(
-        title: String,
-        subtitle: String,
-        enabled: Boolean?,
-        onToggle: (() -> Unit)?,
-        onOpen: (() -> Unit)?,
-        icon: IconType? = null,
-        extraActionIcon: IconType? = null,
-        onExtraAction: (() -> Unit)? = null,
-        subtitleMaxLines: Int = 2,
-    ) {
-        rows.addOverviewRow(
-            title,
-            subtitle,
-            enabled,
-            onToggle,
-            onOpen,
-            icon,
-            extraActionIcon,
-            onExtraAction,
-            subtitleMaxLines,
-        )
-    }
-
-    private fun addActionRow(title: String, subtitle: String, icon: IconType? = null, onClick: () -> Unit) {
-        rows.addActionRow(title, subtitle, icon ?: defaultActionIcon(actionRowIndex), onClick = onClick)
-        actionRowIndex += 1
-    }
-
-    private fun defaultActionIcon(index: Int): IconType? {
-        return when (currentPage) {
-            Page.ChapterBackup -> when (index) {
-                0 -> IconType.FOLDER_OPEN
-                1 -> IconType.DELETE
-                else -> IconType.CHAPTER_EXPORT
+        ModuleGroup("网络与任务") {
+            CardListGroup {
+                toggle("关闭网络详细日志", "减少网络请求的日志开销", config.disableNativeNetworkLog) {
+                    draft.startupOptimize = draft.startupOptimize.copy(disableNativeNetworkLog = it)
+                }
+                toggle("延后非首屏任务", "首屏稳定后检查版本和签到状态", config.delayAuxiliaryStartupTasks) {
+                    draft.startupOptimize = draft.startupOptimize.copy(delayAuxiliaryStartupTasks = it)
+                }
             }
-            Page.BottomTab -> IconType.RESET
-            else -> null
-        }
-    }
-
-    private fun addChoiceRow(title: String, selected: Boolean, leadingIcon: View? = null, onClick: () -> Unit) {
-        rows.addChoiceRow(title, selected, leadingIcon, onClick)
-    }
-
-    private fun addInfoRow(title: String, subtitle: String) {
-        rows.addInfoRow(title, subtitle)
-    }
-
-    private fun addSectionTitle(title: String) {
-        rows.addSectionTitle(title)
-    }
-
-    private fun separator(): View {
-        return View(activity).apply {
-            setBackgroundColor(theme.separator)
         }
     }
 
     private fun save(action: SettingsAction) {
         if (session.saving || closing) return
-        syncChapterBackupPathFromStore()
+        if (action !is SettingsAction.SaveBackground) {
+            syncChapterBackupPathFromStore()
+            revision++
+        }
         val state = session
         state.saving = true
-        titleText.text = "正在保存…"
         onSave(action, state.saved, draft.copy()) { result -> state.complete(action, result) }
     }
 
@@ -908,7 +919,7 @@ internal class ModuleSettingsPage(
             if (currentPage == Page.ReaderBackground && result.failures.isNotEmpty()) render(currentPage)
         }
         session.saving = false
-        titleText.text = pageTitle()
+        revision++
         onApply(original, result.saved)
         if (result.failures.isNotEmpty()) {
             val failed = result.failures.joinToString("、")
@@ -931,6 +942,7 @@ internal class ModuleSettingsPage(
                 onClose("save-restart")
                 ModuleViewTaskRegistry.post(activity.window.decorView, 250L) { onRestartHost() }
             }
+            is SettingsAction.SaveBackground -> if (editing) finishBackgroundEdit()
             SettingsAction.ImportFonts -> onImportReaderFonts()
             SettingsAction.ExportChapters -> onExportCachedChapters()
             SettingsAction.ClearDirectory -> {
@@ -953,7 +965,7 @@ internal class ModuleSettingsPage(
     }
 
     private fun confirmResetDrafts() {
-        ModuleSettingsConfirmDialog(activity, theme).show(
+        menu.confirm(
             title = "恢复默认设置",
             message = "保存后将重置模块设置，并删除自定义背景及其私有副本。相册原图会保留。",
             confirmText = "恢复默认",
@@ -973,25 +985,24 @@ internal class ModuleSettingsPage(
     private fun readerBackgroundSummary(): String {
         val bg = draft.readerBackground
         if (!bg.enabled) return "日间和夜间可分别设置"
-        if (bg.nightPolicy == ReaderBgNightPolicy.AUTO_PAUSE) return "夜间使用刺猬猫默认背景"
-        if (bg.dayPreset().id == bg.nightPreset().id) return "日间和夜间使用同一背景"
+        if (bg.nightPolicy == ReaderBgNightPolicy.AUTO_PAUSE) return "夜间使用默认背景"
+        if (bg.dayPreset().id == bg.nightPreset().id) return "日夜共用背景"
         return "日间和夜间分别设置"
     }
 
+    @Composable
     private fun bottomTabSummary(): String {
-        if (!draft.bottomTab.enabled) {
-            return "跟随宿主默认"
+        val bottom = draft.bottomTab
+        val total = BottomTabConfigStore.TABS.size
+        val visible = if (bottom.enabled) total - bottom.hidden.size else total
+        val startup = StartupTabConfigStore.effectiveTabKey(draft.startupTab, bottom)
+        val label = startup?.let { BottomTabConfigStore.tabByKey(it)?.label }
+        val target = if (label == null) {
+            stringResource(R.string.settings_startup_follow)
+        } else {
+            stringResource(R.string.settings_startup_page, label)
         }
-        val visibleCount = draft.bottomTab.order.count { it !in draft.bottomTab.hidden }
-        return "已自定义：显示 $visibleCount/${BottomTabConfigStore.TABS.size} 个"
-    }
-
-    private fun startupTabSummary(): String {
-        if (!draft.startupTab.enabled) {
-            return "跟随宿主默认"
-        }
-        val label = BottomTabConfigStore.tabByKey(draft.startupTab.tabKey)?.label ?: "书城"
-        return "启动时进入：$label"
+        return stringResource(R.string.settings_bottom_tabs_summary, visible, total, target)
     }
 
     private fun startupOptimizeSummary(): String {
@@ -1043,11 +1054,6 @@ internal class ModuleSettingsPage(
 
     internal fun onFontsImported() {
         if (!closing && (currentPage == Page.ReaderFont || currentPage == Page.Overview)) render(currentPage)
-    }
-
-    private fun readerFontManageSummary(): String {
-        val count = readerFontPaths().size
-        return if (count == 0) "暂无本地字体" else "已添加 $count 个字体"
     }
 
     private fun readerFontPaths(): List<String> {
@@ -1114,10 +1120,6 @@ internal class ModuleSettingsPage(
         return "刺猬猫阅读 $hostVersion\nCWMHook ${BuildConfig.VERSION_NAME}"
     }
 
-    private fun showChapterBackupFeature(): Boolean {
-        return hiddenFeaturesUnlocked && chapterBackupUnlockAllowed
-    }
-
     private fun handleVersionTap() {
         if (hiddenFeaturesUnlocked) {
             toast(versionSummary().replace('\n', ' '))
@@ -1156,18 +1158,20 @@ internal class ModuleSettingsPage(
         val entryPage: Page = Page.Overview,
         val page: Page = entryPage,
         val scrollPositions: Map<Page, Int> = emptyMap(),
+        val overviewIndex: Int = 0,
+        val overviewOffset: Int = 0,
+        val voices: VoiceLibraryState? = null,
     )
 
-    enum class Page(val title: String) {
-        Overview("模块设置"),
-        Diagnostics("功能安装诊断"),
-        ChapterBackup("个人章节导出"),
-        ReaderFont("阅读页字体自定义"),
-        ReaderBackground("阅读背景"),
-        StartupOptimize("启动加速"),
-        StartupTab("启动默认 Tab"),
-        BottomTab("底栏 Tab 自定义"),
-        GlassBars("悬浮底栏"),
+    enum class Page(val titleRes: Int) {
+        Overview(R.string.settings_title),
+        Diagnostics(R.string.settings_diagnostics),
+        ChapterBackup(R.string.chapter_export_title),
+        ReaderFont(R.string.settings_reader_font),
+        ReaderBackground(R.string.reader_bg_title),
+        StartupOptimize(R.string.settings_startup_optimize),
+        BottomTab(R.string.settings_bottom_tabs),
+        GlassBars(R.string.settings_glass_bars),
     }
 
     private companion object {

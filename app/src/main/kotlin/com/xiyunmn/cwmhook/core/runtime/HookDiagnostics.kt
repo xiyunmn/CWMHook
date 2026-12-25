@@ -36,9 +36,7 @@ internal object HookDiagnostics {
             hostVersion = runCatching {
                 @Suppress("DEPRECATION")
                 val info = app.packageManager.getPackageInfo(app.packageName, 0)
-                @Suppress("DEPRECATION")
-                val code = if (android.os.Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
-                "${info.versionName} ($code)"
+                "${info.versionName} (${info.longVersionCode})"
             }.getOrDefault("")
         }
         ModuleFileLogger.i(TAG, "Host=$hostVersion process=$process application=$application")
