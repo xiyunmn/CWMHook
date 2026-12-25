@@ -18,6 +18,7 @@ internal data class ChapterBackupChapter(
 )
 
 internal data class ChapterBackupCandidate(
+    val readerId: String,
     val chapterId: String,
     val title: String,
     val index: Int,

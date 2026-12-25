@@ -52,6 +52,24 @@ internal object HostActionUi {
     fun searchDrawable(color: Int, sizePx: Int): TintableGlyphDrawable =
         SearchGlyphDrawable(color, sizePx)
 
+    fun filtersDrawable(color: Int, sizePx: Int): TintableGlyphDrawable =
+        object : TintableGlyphDrawable(color, sizePx) {
+            override fun draw(canvas: Canvas) {
+                canvas.save()
+                canvas.translate(bounds.left.toFloat(), bounds.top.toFloat())
+                canvas.scale(bounds.width() / 20f, bounds.height() / 20f)
+                paint.strokeWidth = 1.7f
+                for (row in 0..1) {
+                    val y = if (row == 0) 6f else 14f
+                    val x = if (row == 0) 7f else 13f
+                    canvas.drawLine(1.5f, y, x - 2.3f, y, paint)
+                    canvas.drawCircle(x, y, 2.3f, paint)
+                    canvas.drawLine(x + 2.3f, y, 18.5f, y, paint)
+                }
+                canvas.restore()
+            }
+        }
+
     fun closeDrawable(color: Int, sizePx: Int): TintableGlyphDrawable =
         CloseGlyphDrawable(color, sizePx)
 

@@ -178,7 +178,7 @@ internal object ModuleSettingsSaver {
             "章节导出", old.chapterBackup, old.chapterBackup.version, ChapterBackupConfigStore::readLocal, ChapterBackupConfigStore::writeLocal,
         ) { draft.chapterBackup.copy(version = it) }
         if (draft.libraryTools != old.libraryTools &&
-            commit("搜索与正文图片保存") { LibraryToolsConfigStore.writeLocal(context, draft.libraryTools) }
+            commit("书库与阅读工具") { LibraryToolsConfigStore.writeLocal(context, draft.libraryTools) }
         ) {
             saved.libraryTools = draft.libraryTools
         }

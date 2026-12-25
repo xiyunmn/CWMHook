@@ -61,10 +61,12 @@ object ChapterBackupFeature {
     private fun toastCallback(activity: Activity, startedMessage: String): ChapterBackupExporter.Callback {
         return object : ChapterBackupExporter.Callback {
             override fun onStarted() {
+                if (activity.isFinishing || activity.isDestroyed) return
                 Toast.makeText(activity, startedMessage, Toast.LENGTH_SHORT).show()
             }
 
             override fun onSuccess(result: ChapterBackupResult) {
+                if (activity.isFinishing || activity.isDestroyed) return
                 Toast.makeText(
                     activity,
                     "已导出 ${result.bookCount} 本、${result.chapterCount} 章",
@@ -73,6 +75,7 @@ object ChapterBackupFeature {
             }
 
             override fun onFailure(message: String) {
+                if (activity.isFinishing || activity.isDestroyed) return
                 Toast.makeText(activity, message.ifBlank { "章节导出失败" }, Toast.LENGTH_LONG).show()
             }
         }

@@ -14,6 +14,7 @@ import android.widget.Toast
 import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
 import com.xiyunmn.cwmhook.host.CiweiMaoClasses
 import com.xiyunmn.cwmhook.host.CiweiMaoPackages
+import java.util.UUID
 
 internal object SettingsHostRestarter {
     private const val TAG = "CWMHook.Restart"
@@ -29,9 +30,11 @@ internal object SettingsHostRestarter {
             Toast.makeText(activity, "请在刺猬猫内重启宿主", Toast.LENGTH_SHORT).show()
             return
         }
+        // Android 8–12 cannot mark the dynamic receiver as not exported.
+        val readyAction = "$ACTION_TRAMPOLINE_READY.${UUID.randomUUID()}"
         val restartPendingIntent = createHostRestartPendingIntent(activity)
-        val readyPendingIntent = createTrampolineReadyPendingIntent(activity)
-        val receiver = TrampolineReadyReceiver(activity, beforeKill)
+        val readyPendingIntent = createTrampolineReadyPendingIntent(activity, readyAction)
+        val receiver = TrampolineReadyReceiver(activity, readyAction, beforeKill)
         registerTrampolineReadyReceiver(activity, receiver)
         val started = runCatching {
             activity.startActivity(
@@ -66,18 +69,18 @@ internal object SettingsHostRestarter {
         )
     }
 
-    private fun createTrampolineReadyPendingIntent(activity: Activity): PendingIntent {
+    private fun createTrampolineReadyPendingIntent(activity: Activity, readyAction: String): PendingIntent {
         return PendingIntent.getBroadcast(
             activity,
             TRAMPOLINE_READY_REQUEST_CODE,
-            Intent(ACTION_TRAMPOLINE_READY).setPackage(activity.packageName),
+            Intent(readyAction).setPackage(activity.packageName),
             PendingIntent.FLAG_CANCEL_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
     }
 
     @SuppressLint("UnspecifiedRegisterReceiverFlag")
-    private fun registerTrampolineReadyReceiver(activity: Activity, receiver: BroadcastReceiver) {
-        val filter = IntentFilter(ACTION_TRAMPOLINE_READY)
+    private fun registerTrampolineReadyReceiver(activity: Activity, receiver: TrampolineReadyReceiver) {
+        val filter = IntentFilter(receiver.readyAction)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             activity.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
         } else {
@@ -116,12 +119,13 @@ internal object SettingsHostRestarter {
 
     private class TrampolineReadyReceiver(
         private val activity: Activity,
+        val readyAction: String,
         private val beforeKill: () -> Unit,
     ) : BroadcastReceiver() {
         private var handled = false
 
         override fun onReceive(context: Context, intent: Intent) {
-            if (intent.action != ACTION_TRAMPOLINE_READY || !markHandled()) {
+            if (intent.action != readyAction || !markHandled()) {
                 return
             }
             unregisterTrampolineReadyReceiver(activity, this)

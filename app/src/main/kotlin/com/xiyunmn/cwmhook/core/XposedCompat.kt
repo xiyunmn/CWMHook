@@ -44,7 +44,8 @@ object XposedCompat {
         retiring = true
     }
 
-    fun cancelHotReload() {
+    // 仅在首个执行器明确拒绝、尚未释放任何资源时撤销退役。
+    internal fun cancelBeforeCleanup() {
         retiring = false
     }
 

@@ -1,6 +1,7 @@
 package com.xiyunmn.cwmhook.feature.autosignin
 
 import android.app.Activity
+import android.os.SystemClock
 import android.widget.Toast
 import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
 import com.xiyunmn.cwmhook.core.runtime.HostLoadActivityTracker
@@ -14,6 +15,9 @@ object AutoSignInFeature {
     private const val TAG = "CWMHook.AutoSignInFeature"
     internal const val HOST_QUIET_PERIOD_MS = 600L
     private const val MIN_RETRY_DELAY_MS = 100L
+    // 首次获得焦点后，给首屏请求和启动阶段延后的任务（4 秒窗口 + 1.8 秒）留出时间。
+    private const val FIRST_PAGE_GRACE_MS = 6_000L
+    private var firstPageReadyAt = 0L
 
     private val hookInstaller = AutoSignInHookInstaller(::scheduleAutoSignIn)
     private val pendingActivities = Collections.newSetFromMap(WeakHashMap<Activity, Boolean>())
@@ -86,8 +90,9 @@ object AutoSignInFeature {
         if (!added) {
             return
         }
-        // Give a newly focused page a short settling window for its initial tasks.
-        postWhenHostIsQuiet(activity, reason, maxOf(HOST_QUIET_PERIOD_MS, delayUntilHostIsReadyMs()))
+        val now = SystemClock.elapsedRealtime()
+        if (firstPageReadyAt == 0L) firstPageReadyAt = now + FIRST_PAGE_GRACE_MS
+        postWhenHostIsQuiet(activity, reason, maxOf(firstPageReadyAt - now, HOST_QUIET_PERIOD_MS, delayUntilHostIsReadyMs()))
     }
 
     private fun postWhenHostIsQuiet(activity: Activity, reason: String, delayMs: Long) {
@@ -114,7 +119,7 @@ object AutoSignInFeature {
             } else {
                 current.tryAuto(activity, reason) { deferred ->
                     if (deferred) {
-                        postWhenHostIsQuiet(activity, reason, delayUntilHostIsReadyMs())
+                        postWhenHostIsQuiet(activity, reason, maxOf(HOST_QUIET_PERIOD_MS, delayUntilHostIsReadyMs()))
                     } else {
                         removePendingActivity(activity)
                     }

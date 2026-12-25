@@ -23,6 +23,7 @@ import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
 import com.xiyunmn.cwmhook.core.runtime.HookDiagnostics
 import com.xiyunmn.cwmhook.core.runtime.ModuleViewTaskRegistry
 import com.xiyunmn.cwmhook.feature.chapterbackup.ChapterBackupDestination
+import com.xiyunmn.cwmhook.feature.listening.ListeningFeature
 import com.xiyunmn.cwmhook.feature.readerbg.ReaderBackgroundImporter
 import com.xiyunmn.cwmhook.host.CiweiMaoPaths
 import com.xiyunmn.cwmhook.ui.bottomtab.BottomTabPanelState
@@ -340,6 +341,17 @@ internal class ModuleSettingsPage(
 
         addSectionTitle("书架与找书")
         addOverviewRow(
+            title = "高级搜索",
+            subtitle = "在站内搜索页按标签、字数和更新时间找书",
+            enabled = draft.libraryTools.advancedSearch,
+            onToggle = {
+                draft.libraryTools = draft.libraryTools.copy(advancedSearch = !draft.libraryTools.advancedSearch)
+                render(Page.Overview)
+            },
+            onOpen = null,
+            icon = IconType.ORDER,
+        )
+        addOverviewRow(
             title = "书架搜索",
             subtitle = "跨分组搜索已同步到本机的书架",
             enabled = draft.libraryTools.shelfSearch,
@@ -389,6 +401,17 @@ internal class ModuleSettingsPage(
         )
 
         addSectionTitle("阅读体验")
+        addOverviewRow(
+            title = "第三方听书",
+            subtitle = "管理系统语音和在线朗读源，在阅读页点听书开始",
+            enabled = draft.libraryTools.listening,
+            onToggle = {
+                draft.libraryTools = draft.libraryTools.copy(listening = !draft.libraryTools.listening)
+                render(Page.Overview)
+            },
+            onOpen = { ListeningFeature.manageVoices(activity) },
+            icon = IconType.HEADPHONES,
+        )
         addOverviewRow(
             title = "阅读背景",
             subtitle = readerBackgroundSummary(),

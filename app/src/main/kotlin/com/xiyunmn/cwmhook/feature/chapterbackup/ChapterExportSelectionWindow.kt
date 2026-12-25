@@ -78,6 +78,7 @@ internal class ChapterExportSelectionWindow(
     private lateinit var fileExtText: TextView
     private lateinit var statusBanner: TextView
     private lateinit var exportButton: TextView
+    private var exporting = false
     private var syncingFileName = false
     private var onlyExportable = false
     private var exportFormat = restoreState?.exportFormat ?: ChapterBackupFormat.EPUB
@@ -640,6 +641,7 @@ internal class ChapterExportSelectionWindow(
     }
 
     private fun exportSelected() {
+        if (exporting || !isShowing()) return
         val currentBook = book ?: return
         val selected = candidates
             .filter { it.chapterId in selectedIds }
@@ -653,23 +655,27 @@ internal class ChapterExportSelectionWindow(
             exportFormat,
             object : ChapterBackupExporter.DownloadCallback {
                 override fun onStarted() {
+                    if (!isShowing()) return
+                    exporting = true
                     ModuleFileLogger.i(TAG, "Selected chapter export started: format=${exportFormat.displayName}, selected=${selected.size}")
-                    exportButton.isEnabled = false
-                    exportButton.alpha = 0.5f
+                    updateFooter()
                     showStatusBanner("正在准备导出 ${selected.size} 章…", isError = false)
                 }
 
                 override fun onDownloadStarted(chapterCount: Int) {
+                    if (!isShowing()) return
                     showStatusBanner("正在下载 $chapterCount 章，完成后自动导出…", isError = false)
                 }
 
                 override fun onDownloadProgress(progress: Int) {
-                    if (progress >= 0) {
+                    if (isShowing() && progress >= 0) {
                         showStatusBanner("正在下载章节：$progress%", isError = false)
                     }
                 }
 
                 override fun onSuccess(result: ChapterBackupResult) {
+                    exporting = false
+                    if (!isShowing()) return
                     ModuleFileLogger.i(TAG, "Selected chapter export success: chapters=${result.chapterCount}, output=${result.outputLabel}")
                     Toast.makeText(activity, "已导出 ${result.chapterCount} 章", Toast.LENGTH_LONG).show()
                     updateFooter()
@@ -677,6 +683,8 @@ internal class ChapterExportSelectionWindow(
                 }
 
                 override fun onFailure(message: String) {
+                    exporting = false
+                    if (!isShowing()) return
                     ModuleFileLogger.w(TAG, "Selected chapter export failed: $message")
                     val text = message.ifBlank { "导出失败" }
                     Toast.makeText(activity, text, Toast.LENGTH_LONG).show()
@@ -778,9 +786,10 @@ internal class ChapterExportSelectionWindow(
         selectAllText.isEnabled = available.isNotEmpty()
         selectAllText.alpha = if (available.isNotEmpty()) 1f else 0.45f
         exportButton.text = if (selectedCount > 0) "导出 ($selectedCount)" else "导出"
-        exportButton.isEnabled = selectedCount > 0
-        exportButton.alpha = if (selectedCount > 0) 1f else 0.5f
-        exportButton.background = exportButtonBackground(selectedCount > 0)
+        val canExport = selectedCount > 0 && !exporting
+        exportButton.isEnabled = canExport
+        exportButton.alpha = if (canExport) 1f else 0.5f
+        exportButton.background = exportButtonBackground(canExport)
     }
 
     private fun refreshDirectoryLabel() {
@@ -837,7 +846,7 @@ internal class ChapterExportSelectionWindow(
     }
 
     private fun isShowing(): Boolean {
-        return dialog?.isShowing == true && rootView != null
+        return !closing && !activity.isFinishing && !activity.isDestroyed && dialog?.isShowing == true && rootView != null
     }
 
     private fun firstVisiblePositionOrZero(): Int {

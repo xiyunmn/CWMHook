@@ -87,8 +87,8 @@ internal object LibraryActionsHost {
 
         fun pinnedTag(activity: Activity): String? {
             val fromField = runCatching { tagField?.get(activity) as? String }.getOrNull()?.trim()
-            if (!fromField.isNullOrEmpty()) return fromField
-            return activity.intent?.getCharSequenceExtra("tag")?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+            if (!fromField.isNullOrEmpty() && fromField != "[]") return fromField
+            return activity.intent?.getCharSequenceExtra("tag")?.toString()?.trim()?.takeIf { it.isNotEmpty() && it != "[]" }
         }
 
         @Suppress("UNCHECKED_CAST")
@@ -108,7 +108,7 @@ internal object LibraryActionsHost {
 
         fun activeTags(activity: Activity): List<String> = runCatching {
             val list = tagListField?.get(activity) as? List<*>
-            list?.mapNotNull { it?.toString()?.trim()?.takeIf(String::isNotEmpty) }.orEmpty()
+            list?.mapNotNull { it?.toString()?.trim()?.takeIf { name -> name.isNotEmpty() && name != "[]" } }.orEmpty()
         }.getOrDefault(emptyList())
 
         fun tagFilterLabel(activity: Activity): TextView? =

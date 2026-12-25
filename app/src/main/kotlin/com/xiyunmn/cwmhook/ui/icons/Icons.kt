@@ -55,6 +55,7 @@ enum class IconType {
     SPRING,
     HEADER_BLUR,
     SEARCH,
+    HEADPHONES,
     TAG,
     IMAGE,
     PALETTE,

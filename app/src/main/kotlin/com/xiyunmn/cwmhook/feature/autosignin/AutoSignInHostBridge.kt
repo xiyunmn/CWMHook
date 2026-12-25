@@ -4,10 +4,21 @@ import android.content.Context
 import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
 import com.xiyunmn.cwmhook.host.CiweiMaoClasses
 import java.lang.reflect.Proxy
+import java.util.concurrent.ThreadPoolExecutor
 
 internal class AutoSignInHostBridge(
     private val classLoader: ClassLoader,
 ) {
+    // 371 的 SignTask 与书架分组、书目请求都由 getC 提交到这个固定线程池。
+    private val requests by lazy {
+        runCatching {
+            Class.forName(CiweiMaoClasses.URL_CONSTANTS, false, classLoader)
+                .getField("executorService").get(null) as? ThreadPoolExecutor
+        }.getOrNull()
+    }
+
+    fun hostRequestsBusy(): Boolean = requests?.let { it.activeCount > 0 || it.queue.isNotEmpty() } == true
+
     data class HostUser(
         val readerId: String,
         val token: String,
@@ -44,9 +55,15 @@ internal class AutoSignInHostBridge(
         fun onSuccess(result: HostResult)
         fun onFailure(message: String)
         fun onNetworkUnavailable()
+        fun onSessionChanged()
     }
 
-    fun currentUser(): HostUser? {
+    fun currentUser(): HostUser? = currentLogin()?.first
+
+    private fun matchingUser(expected: HostUser): Any? =
+        currentLogin()?.takeIf { it.first == expected }?.second
+
+    private fun currentLogin(): Pair<HostUser, Any>? {
         return runCatching {
             val userClass = Class.forName(CiweiMaoClasses.LOGINED_USER, false, classLoader)
             val user = userClass.getMethod("getLoginedUser").invoke(null) ?: return null
@@ -56,7 +73,7 @@ internal class AutoSignInHostBridge(
             if (token.isNullOrBlank() || readerId.isNullOrBlank()) {
                 null
             } else {
-                HostUser(readerId = readerId, token = token)
+                HostUser(readerId = readerId, token = token) to user
             }
         }.getOrElse { throwable ->
             ModuleFileLogger.e(TAG, "Failed to read host login state", throwable)
@@ -64,7 +81,7 @@ internal class AutoSignInHostBridge(
         }
     }
 
-    fun signIn(context: Context, callback: Callback) {
+    fun signIn(context: Context, expected: HostUser, callback: Callback) {
         runCatching {
             val baseTaskClass = Class.forName(CiweiMaoClasses.BASE_TASK_NEW, false, classLoader)
             val signTaskClass = Class.forName(CiweiMaoClasses.SIGN_TASK, false, classLoader)
@@ -94,16 +111,17 @@ internal class AutoSignInHostBridge(
             baseTaskClass.getMethod("setAsyncTaskResultNullCallback", nullCallbackClass)
                 .invoke(task, nullProxy(nullCallbackClass, callback))
 
-            baseTaskClass.getMethod("execute", Array<Any>::class.java)
-                .invoke(task, arrayOf<Any>(1))
+            val execute = baseTaskClass.getMethod("execute", Array<Any>::class.java)
+            // BaseTaskNew reads the current login synchronously inside execute().
+            if (currentUser() != expected) {
+                callback.onSessionChanged()
+                return
+            }
+            execute.invoke(task, arrayOf<Any>(1))
         }.onFailure { throwable ->
             ModuleFileLogger.e(TAG, "Failed to invoke host SignTask", throwable)
             callback.onFailure(throwable.message ?: "调用宿主签到接口失败")
         }
-    }
-
-    fun applyResultToHost(result: HostResult) {
-        updateHostUser(result.hostResult)
     }
 
     private fun successProxy(callbackClass: Class<*>, callback: Callback): Any {
@@ -140,23 +158,24 @@ internal class AutoSignInHostBridge(
         }
     }
 
-    private fun updateHostUser(result: Any?) {
+    fun applyResultToHost(expected: HostUser, result: HostResult) {
         runCatching {
-            val value = result?.value() ?: return
-            val userClass = Class.forName(CiweiMaoClasses.LOGINED_USER, false, classLoader)
-            val user = userClass.getMethod("getLoginedUser").invoke(null) ?: return
+            val value = result.hostResult?.value() ?: return
             val readerInfo = value.publicField("reader_info")
             val propInfo = value.publicField("prop_info")
-            var changed = false
+            if (readerInfo == null && propInfo == null) return
+            if (readerInfo != null && readerInfo.stringMethod("getReader_id") != expected.readerId) return
+
+            val user = matchingUser(expected) ?: return
             if (readerInfo != null) {
                 user.javaClass.getMethod("setReaderInfo", readerInfo.javaClass).invoke(user, readerInfo)
-                changed = true
             }
             if (propInfo != null) {
+                if (readerInfo != null && matchingUser(expected) !== user) return
                 user.javaClass.getMethod("setPropInfo", propInfo.javaClass).invoke(user, propInfo)
-                changed = true
             }
-            if (changed) {
+            // 371 saves the static login, which may have been replaced or mutated in place.
+            if (matchingUser(expected) === user) {
                 user.javaClass.getMethod("saveToFile").invoke(user)
             }
         }.onFailure { throwable ->

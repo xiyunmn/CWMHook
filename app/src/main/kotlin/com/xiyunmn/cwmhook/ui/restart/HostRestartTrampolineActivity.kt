@@ -6,6 +6,7 @@ import android.app.PendingIntent
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.os.Process
 import android.util.Log
 import android.view.Gravity
 import android.view.WindowManager
@@ -14,37 +15,53 @@ import com.xiyunmn.cwmhook.host.CiweiMaoClasses
 import com.xiyunmn.cwmhook.host.CiweiMaoPackages
 
 class HostRestartTrampolineActivity : Activity() {
-    private var restartPendingIntent: PendingIntent? = null
-    private var readyPendingIntent: PendingIntent? = null
+    private lateinit var restartPendingIntent: PendingIntent
     private var relaunchScheduled = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        restartPendingIntent = intent.pendingIntentExtra(EXTRA_HOST_RESTART_PENDING_INTENT)
-        readyPendingIntent = intent.pendingIntentExtra(EXTRA_TRAMPOLINE_READY_PENDING_INTENT)
         window.setGravity(Gravity.TOP or Gravity.START)
         window.setLayout(1, 1)
         window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
         setContentView(TextView(this).apply { text = "" })
-        notifyHostReady()
-        scheduleRelaunch()
+        if (!acceptRestart(intent)) {
+            finish()
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        setIntent(intent)
-        restartPendingIntent = intent.pendingIntentExtra(EXTRA_HOST_RESTART_PENDING_INTENT)
-        readyPendingIntent = intent.pendingIntentExtra(EXTRA_TRAMPOLINE_READY_PENDING_INTENT)
-        notifyHostReady()
-        scheduleRelaunch()
+        if (acceptRestart(intent)) {
+            setIntent(intent)
+        }
     }
 
-    private fun notifyHostReady() {
-        runCatching {
-            readyPendingIntent?.send()
-        }.onFailure { throwable ->
-            Log.w(TAG, "Restart trampoline ready callback failed", throwable)
+    private fun acceptRestart(request: Intent?): Boolean {
+        if (request == null) return false
+        // A singleTask instance may already be waiting to relaunch a previous request.
+        val restart = try {
+            val launch = request.pendingIntentExtra(EXTRA_HOST_RESTART_PENDING_INTENT) ?: return false
+            val ready = request.pendingIntentExtra(EXTRA_TRAMPOLINE_READY_PENDING_INTENT) ?: return false
+            if (launch == ready || launch.creatorPackage != CiweiMaoPackages.NOVEL ||
+                ready.creatorPackage != CiweiMaoPackages.NOVEL ||
+                launch.creatorUid != ready.creatorUid || launch.creatorUserHandle != Process.myUserHandle()
+            ) {
+                return false
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                (!launch.isActivity || !ready.isBroadcast || !launch.isImmutable || !ready.isImmutable)
+            ) {
+                return false
+            }
+            ready.send()
+            launch
+        } catch (error: Exception) {
+            Log.w(TAG, "Restart request or ready callback failed", error)
+            return false
         }
+        restartPendingIntent = restart
+        scheduleRelaunch()
+        return true
     }
 
     private fun scheduleRelaunch() {
@@ -56,10 +73,7 @@ class HostRestartTrampolineActivity : Activity() {
     }
 
     private fun relaunchHost() {
-        val sent = restartPendingIntent?.let { pendingIntent ->
-            sendHostRestartPendingIntent(pendingIntent)
-        } == true
-        if (!sent) {
+        if (!sendHostRestartPendingIntent(restartPendingIntent)) {
             startHostActivityDirectly()
         }
         window.decorView.postDelayed({ finishAndRemoveTask() }, FINISH_DELAY_MS)
@@ -96,8 +110,11 @@ class HostRestartTrampolineActivity : Activity() {
     }
 
     private fun Intent.pendingIntentExtra(name: String): PendingIntent? {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            return getParcelableExtra(name, PendingIntent::class.java)
+        }
         @Suppress("DEPRECATION")
-        return getParcelableExtra(name)
+        return getParcelableExtra<android.os.Parcelable>(name) as? PendingIntent
     }
 
     companion object {

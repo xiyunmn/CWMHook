@@ -2,6 +2,7 @@ package com.xiyunmn.cwmhook.host
 
 object CiweiMaoPackages {
     const val NOVEL = "com.kuangxiangciweimao.novel"
+    const val SIGNING_CERT_SHA256 = "4b4dce168b2c442fa1ba9141b148eb0fee54cd918c85cffb9e18ff4a89608913"
     const val DEFAULT_PREF = "com.kuangxiangciweimao.novel_preferences"
 }
 
@@ -37,6 +38,7 @@ object CiweiMaoClasses {
     const val BASE64_HELPER = "com.kuangxiangciweimao.novel.activity.booklist.ada.b"
     const val BASE_TASK_NEW = "com.kuangxiangciweimao.novel.task.newtask.BaseTaskNew"
     const val NET_UTILS = "com.kuangxiangciweimao.novel.utils.NetUtils"
+    const val URL_CONSTANTS = "com.kuangxiangciweimao.novel.common.UrlConstants"
     const val SENSORS_UTILS = "com.kuangxiangciweimao.novel.utils.SensorsUtils"
     const val CHECK_DOWN_TASK = "com.kuangxiangciweimao.novel.task.task.my.CheckDownTask"
     const val SIGN_TASK = "com.kuangxiangciweimao.novel.task.task.my.SignTask"
@@ -81,6 +83,10 @@ object CiweiMaoIds {
     const val READER_MORE_LAYOUT = "iv_more_layout"
     const val READER_CATALOG = "catalogLay"
     const val READER_CONTENT = "readViewLay"
+    const val READER_FOOTER = "footerBar"
+    const val READER_HEADER = "titleBar"
+    const val READER_COMMENT = "tsukkomiRootLay"
+    const val READER_ADD_BOOK = "addBookLay"
     const val CATALOG_STATUS_FILL = "liuhaiView"
     const val CATALOG_TITLE = "titleLayout"
     const val MAIN_VIEW_PAGER = "viewPage"

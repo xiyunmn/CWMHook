@@ -70,6 +70,7 @@ internal object IconPainter {
             IconType.SPRING -> ToolIconPainter.drawSpring(canvas, paint, cx, cy, size)
             IconType.HEADER_BLUR -> ToolIconPainter.drawHeaderBlur(canvas, paint, rect, cx, cy, size)
             IconType.SEARCH -> ToolIconPainter.drawSearch(canvas, paint, cx, cy, size)
+            IconType.HEADPHONES -> ToolIconPainter.drawHeadphones(canvas, paint, rect, cx, cy, size)
             IconType.TAG -> ToolIconPainter.drawTag(canvas, paint, cx, cy, size)
             IconType.IMAGE -> ToolIconPainter.drawImage(canvas, paint, rect, cx, cy, size)
             IconType.PALETTE -> ToolIconPainter.drawPalette(canvas, paint, rect, cx, cy, size)

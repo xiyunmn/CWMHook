@@ -11,6 +11,7 @@ import com.xiyunmn.cwmhook.feature.startupprobe.StartupTimelineProbe
 import com.xiyunmn.cwmhook.host.CiweiMaoClasses
 import io.github.libxposed.api.XposedModule
 import java.lang.reflect.Field
+import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
 import java.util.Collections
 import java.util.WeakHashMap
@@ -100,15 +101,13 @@ object StartupOptimizeHookInstaller {
                 val config = activity?.startupOptimizeConfig()
                 if (config?.shouldSkipThirdPartySplash() == true) {
                     val delay = chain.getArg(1) as? Long
-                    StartupTimelineProbe.mark("StartupOptimize.thirdPartyDelaySkipped", "delay=$delay")
-                    continueWelcomeToMain(activity, "skip third-party splash delay=$delay")
-                    true
-                } else {
-                    chain.proceed()
+                    if (continueWelcomeToMain(activity, "skip third-party splash delay=$delay")) {
+                        StartupTimelineProbe.mark("StartupOptimize.thirdPartyDelaySkipped", "delay=$delay")
+                        return@interceptProtective true
+                    }
                 }
-            } else {
-                chain.proceed()
             }
+            chain.proceed()
         }
         if (hooked) {
             welcomeDelayedMessageHooked = true
@@ -125,9 +124,10 @@ object StartupOptimizeHookInstaller {
         val hooked = XposedCompat.interceptProtective(module, method, "$TAG.WelcomeActivity.showAdvTob") { chain ->
             val activity = chain.thisObject as? Activity
             val config = activity?.startupOptimizeConfig()
-            if (activity != null && config?.shouldSkipThirdPartySplash() == true) {
-                StartupTimelineProbe.mark("StartupOptimize.showAdvTobSkipped")
+            if (activity != null && config?.shouldSkipThirdPartySplash() == true &&
                 continueWelcomeToMain(activity, "skip showAdvTob")
+            ) {
+                StartupTimelineProbe.mark("StartupOptimize.showAdvTobSkipped")
                 null
             } else {
                 chain.proceed()
@@ -205,18 +205,24 @@ object StartupOptimizeHookInstaller {
             if (!config.shouldSkipAdvertisementActivity() || activity.isFinishing) {
                 return@hookAfter
             }
-            if (!skippedAdvertisementActivities.add(activity)) {
+            if (activity in skippedAdvertisementActivities) {
                 return@hookAfter
             }
-            val handler = declaredField(activity.javaClass, "handler")?.get(activity) as? Handler
-            if (handler != null) {
-                handler.removeMessages(0)
-                handler.sendEmptyMessage(0)
-                StartupTimelineProbe.mark("StartupOptimize.advertisementFallbackSkipped")
-                ModuleFileLogger.i(TAG, "AdvertisementActivity fallback skipped through host handler")
-            } else {
-                ModuleFileLogger.w(TAG, "AdvertisementActivity handler unavailable, fallback skip ignored")
+            try {
+                val handler = declaredField(activity.javaClass, "handler")?.get(activity) as? Handler
+                // The host countdown also posts an immediate message 0. Keep it if already queued.
+                if (handler?.hasMessages(0) == true) return@hookAfter
+                if (handler?.sendEmptyMessage(0) != true) {
+                    ModuleFileLogger.w(TAG, "AdvertisementActivity fallback message not queued")
+                    return@hookAfter
+                }
+            } catch (failure: Throwable) {
+                ModuleFileLogger.e(TAG, "AdvertisementActivity fallback dispatch failed", failure)
+                return@hookAfter
             }
+            skippedAdvertisementActivities.add(activity)
+            StartupTimelineProbe.mark("StartupOptimize.advertisementFallbackSkipped")
+            ModuleFileLogger.i(TAG, "AdvertisementActivity fallback message queued")
         }
         if (hooked) {
             advertisementHooked = true
@@ -224,32 +230,41 @@ object StartupOptimizeHookInstaller {
         }
     }
 
-    private fun continueWelcomeToMain(activity: Activity, reason: String) {
-        if (activity.isFinishing) {
-            return
-        }
-        if (!continuedWelcomeActivities.add(activity)) {
-            ModuleFileLogger.throttled(
-                key = "$TAG.continue.${activity.javaClass.name}",
-                intervalMs = 30_000L,
-                priority = android.util.Log.INFO,
-                tag = TAG,
-                message = "WelcomeActivity continue ignored, already handled: reason=$reason",
-            )
-            return
-        }
+    private fun continueWelcomeToMain(activity: Activity, reason: String): Boolean {
+        if (activity.isFinishing || activity.isDestroyed) return true
         val method = findNoArgMethod(activity.javaClass, "goMain")
         if (method == null) {
             ModuleFileLogger.w(TAG, "WelcomeActivity.goMain unavailable: reason=$reason")
-            return
+            return false
         }
-        runCatching {
+        // Reserve before invoking goMain so a synchronous re-entry cannot navigate twice.
+        if (!continuedWelcomeActivities.add(activity)) return true
+        try {
             method.invoke(activity)
-            StartupTimelineProbe.mark("StartupOptimize.welcomeContinued", reason)
-            ModuleFileLogger.i(TAG, "WelcomeActivity continued to main: reason=$reason")
-        }.onFailure { throwable ->
-            ModuleFileLogger.e(TAG, "WelcomeActivity continue failed: reason=$reason", throwable)
+        } catch (failure: Throwable) {
+            // In 371 goMain calls startActivity, overridePendingTransition, then finish.
+            // The transition can fail after launch while isFinishing is still false.
+            val cause = (failure as? InvocationTargetException)?.targetException ?: failure
+            val frames = cause.stackTrace
+            val caller = frames.indexOfFirst {
+                it.className == method.declaringClass.name && it.methodName == method.name
+            }
+            val step = frames.getOrNull(caller - 1)?.methodName
+            val closed = activity.isFinishing || activity.isDestroyed
+            val handled = closed || step == "overridePendingTransition" || step == "finish"
+            if (!handled) {
+                continuedWelcomeActivities.remove(activity)
+            } else if (!closed && step == "overridePendingTransition") {
+                runCatching { activity.finish() }.onFailure {
+                    ModuleFileLogger.e(TAG, "Could not finish WelcomeActivity after transition error", it)
+                }
+            }
+            ModuleFileLogger.e(TAG, "WelcomeActivity.goMain failed: reason=$reason, handled=$handled", cause)
+            return handled
         }
+        StartupTimelineProbe.mark("StartupOptimize.welcomeContinued", reason)
+        ModuleFileLogger.i(TAG, "WelcomeActivity continued to main: reason=$reason")
+        return true
     }
 
     private fun Activity.startupOptimizeConfig(): StartupOptimizeConfig {

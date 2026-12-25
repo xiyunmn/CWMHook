@@ -7,12 +7,14 @@ import android.widget.Toast
 import com.xiyunmn.cwmhook.config.disclaimer.ModuleDisclaimerStore
 import com.xiyunmn.cwmhook.config.hidden.HiddenFeatureUnlockStore
 import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
+import com.xiyunmn.cwmhook.feature.advancedsearch.AdvancedSearchFeature
 import com.xiyunmn.cwmhook.feature.autosignin.AutoSignInFeature
 import com.xiyunmn.cwmhook.feature.bookdetail.BookDetailEnhanceFeature
 import com.xiyunmn.cwmhook.feature.bottomtab.BottomTabFeature
 import com.xiyunmn.cwmhook.feature.chapterbackup.ChapterBackupFeature
 import com.xiyunmn.cwmhook.feature.glassbar.GlassBarsFeature
 import com.xiyunmn.cwmhook.feature.library.LibraryActionsFeature
+import com.xiyunmn.cwmhook.feature.listening.ListeningFeature
 import com.xiyunmn.cwmhook.feature.readerbg.ReaderBackgroundFeature
 import com.xiyunmn.cwmhook.feature.readerfont.ReaderFontFeature
 import com.xiyunmn.cwmhook.feature.settings.ModuleSettingsEntryResolver
@@ -100,6 +102,7 @@ object ModuleSettingsFeature {
     }
 
     private fun onHostThemeChanged(reason: String) {
+        ListeningFeature.refreshTheme()
         ModuleSettingsPageWindow.refreshActiveThemes(reason)
     }
 
@@ -228,6 +231,12 @@ object ModuleSettingsFeature {
         }
         val before = old.libraryTools
         val after = saved.libraryTools
+        if (before.advancedSearch != after.advancedSearch) applySetting("advanced search") {
+            AdvancedSearchFeature.applyRuntimeConfig()
+        }
+        if (before.listening != after.listening) applySetting("listening") {
+            ListeningFeature.applyRuntimeConfig(activity)
+        }
         if (before.shelfSearch != after.shelfSearch) applySetting("shelf search") {
             ShelfSearchFeature.applyRuntimeConfig(activity)
         }

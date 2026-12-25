@@ -12,6 +12,7 @@ import com.xiyunmn.cwmhook.core.runtime.HostLoadActivityTracker
 import java.lang.ref.WeakReference
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 internal class AutoSignInExecutor(
     classLoader: ClassLoader,
@@ -61,7 +62,9 @@ internal class AutoSignInExecutor(
                 }
                 // Eligibility checks can involve disk IO. Recheck loading immediately before dispatch,
                 // since another Tab may have started a request while this worker was queued.
-                if (HostLoadActivityTracker.remainingQuietDelayMs(AutoSignInFeature.HOST_QUIET_PERIOD_MS) > 0L) {
+                if (bridge.hostRequestsBusy() ||
+                    HostLoadActivityTracker.remainingQuietDelayMs(AutoSignInFeature.HOST_QUIET_PERIOD_MS) > 0L
+                ) {
                     deferred = true
                     return@executeOnWorker
                 }
@@ -111,44 +114,66 @@ internal class AutoSignInExecutor(
             }
             return
         }
-        ModuleFileLogger.i(TAG, "Sign-in requested: trigger=$trigger, reason=$reason, reader=${user.readerId.masked()}")
-        bridge.signIn(appContext, object : AutoSignInHostBridge.Callback {
+        val callback = object : AutoSignInHostBridge.Callback, Runnable {
+            // Each request owns its completion flag, including after a timeout and a new request.
+            private val completed = AtomicBoolean()
+
+            private fun finish(label: String, action: () -> Unit) {
+                if (!completed.compareAndSet(false, true)) return
+                mainHandler.removeCallbacks(this)
+                val accepted = executeOnWorker("result $label") {
+                    try {
+                        action()
+                    } finally {
+                        endRequest()
+                    }
+                }
+                if (!accepted) endRequest()
+            }
+
+            override fun run() = onFailure("请求超时，请稍后手动重试")
+
             override fun onSuccess(result: AutoSignInHostBridge.HostResult) {
-                dispatchResult("success") {
-                    endRequest()
-                    bridge.applyResultToHost(result)
+                finish("success") {
+                    bridge.applyResultToHost(user, result)
                     val message = successMessage(trigger, result)
                     AutoSignInConfigStore.recordResult(appContext, user.readerId, date, true, message)
-                    toast(activityRef, appContext, message)
+                    if (bridge.currentUser() == user) toast(activityRef, appContext, message)
                     ModuleFileLogger.i(TAG, "Sign-in success: trigger=$trigger, reader=${user.readerId.masked()}")
                 }
             }
 
             override fun onFailure(message: String) {
-                dispatchResult("failure") {
-                    endRequest()
+                finish("failure") {
                     val cleanMessage = message.ifBlank { "服务端未返回失败原因" }
                     val toastMessage = failureMessage(trigger, cleanMessage)
                     if (trigger == Trigger.AUTO) {
                         AutoSignInConfigStore.recordResult(appContext, user.readerId, date, false, toastMessage)
                     }
-                    toast(activityRef, appContext, toastMessage)
+                    if (bridge.currentUser() == user) toast(activityRef, appContext, toastMessage)
                     ModuleFileLogger.w(TAG, "Sign-in failed: trigger=$trigger, reader=${user.readerId.masked()}, message=$cleanMessage")
                 }
             }
 
             override fun onNetworkUnavailable() {
-                dispatchResult("network unavailable") {
-                    endRequest()
-                    val toastMessage = failureMessage(trigger, "网络异常，请稍后手动重试")
-                    if (trigger == Trigger.AUTO) {
-                        AutoSignInConfigStore.recordResult(appContext, user.readerId, date, false, toastMessage)
-                    }
-                    toast(activityRef, appContext, toastMessage)
-                    ModuleFileLogger.w(TAG, "Sign-in network unavailable: trigger=$trigger, reader=${user.readerId.masked()}")
+                onFailure("网络异常，请稍后手动重试")
+            }
+
+            override fun onSessionChanged() {
+                // No request was sent, so this does not count as today's attempt.
+                finish("session changed") {
+                    ModuleFileLogger.i(TAG, "Sign-in skipped: login changed before dispatch")
                 }
             }
-        })
+        }
+        try {
+            check(mainHandler.postDelayed(callback, REQUEST_TIMEOUT_MS))
+            ModuleFileLogger.i(TAG, "Sign-in requested: trigger=$trigger, reason=$reason, reader=${user.readerId.masked()}")
+            bridge.signIn(appContext, user, callback)
+        } catch (throwable: Throwable) {
+            callback.onFailure("无法提交签到请求")
+            ModuleFileLogger.e(TAG, "Failed to submit sign-in request", throwable)
+        }
     }
 
     private fun beginRequest(): Boolean {
@@ -213,13 +238,6 @@ internal class AutoSignInExecutor(
         }
     }
 
-    private fun dispatchResult(label: String, action: () -> Unit) {
-        if (!executeOnWorker("result $label", action)) {
-            endRequest()
-            ModuleFileLogger.w(TAG, "Sign-in result dropped during shutdown: $label")
-        }
-    }
-
     private fun executeOnWorker(label: String, action: () -> Unit): Boolean {
         synchronized(lock) {
             if (shuttingDown) {
@@ -262,5 +280,7 @@ internal class AutoSignInExecutor(
 
     private companion object {
         const val TAG = "CWMHook.AutoSignIn"
+        // 371 uses libcurl's default 300 s connect limit. Allow for queueing and transfer.
+        const val REQUEST_TIMEOUT_MS = 330_000L
     }
 }

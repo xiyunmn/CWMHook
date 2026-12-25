@@ -181,6 +181,17 @@ internal object ToolIconPainter {
         canvas.drawArc(rect, 205f, 105f, false, paint)
     }
 
+    fun drawHeadphones(canvas: Canvas, paint: Paint, rect: RectF, cx: Float, cy: Float, size: Float) {
+        val r = size * .63f
+        rect.set(cx - r, cy - r, cx + r, cy + r)
+        canvas.drawArc(rect, 180f, 180f, false, paint)
+        for (side in intArrayOf(-1, 1)) {
+            val x = cx + side * r * .8f
+            rect.set(x - r * .2f, cy, x + r * .2f, cy + r * .85f)
+            canvas.drawRoundRect(rect, r * .16f, r * .16f, paint)
+        }
+    }
+
     fun drawPlay(canvas: Canvas, paint: Paint, cx: Float, cy: Float, size: Float) {
         canvas.drawCircle(cx, cy, size * 0.62f, paint)
         val path = Path()

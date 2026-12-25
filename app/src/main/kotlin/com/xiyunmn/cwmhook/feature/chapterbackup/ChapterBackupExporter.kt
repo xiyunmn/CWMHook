@@ -10,7 +10,6 @@ import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
 import com.xiyunmn.cwmhook.host.CiweiMaoClasses
 import com.xiyunmn.cwmhook.host.bookshelf.ShelfBooks
 import java.io.File
-import java.lang.reflect.InvocationHandler
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
 import java.lang.reflect.Proxy
@@ -22,7 +21,6 @@ import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
 import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
@@ -55,22 +53,42 @@ internal class ChapterBackupExporter(
         }
     }
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val activeOperations = AtomicInteger()
+    private val operations = Operations()
+
+    /** 目录读取与导出共用热重载计数。用每次导出的回调实例识别重复、过期的终结通知。 */
+    internal class Operations {
+        private var activeOperations = 0
+        private var exportOwner: Callback? = null
+        private var stopped = false
+
+        @Synchronized fun begin(export: Callback? = null): Boolean {
+            if (stopped || (export != null && exportOwner != null)) return false
+            if (export != null) exportOwner = export
+            activeOperations++
+            return true
+        }
+
+        @Synchronized fun finish(export: Callback? = null): Boolean {
+            if (export != null && exportOwner !== export) return false
+            if (export != null) exportOwner = null
+            activeOperations--
+            return true
+        }
+
+        @Synchronized fun isIdle(): Boolean = activeOperations == 0
+
+        @Synchronized fun stopIfIdle(): Boolean {
+            if (activeOperations != 0) return false
+            stopped = true
+            return true
+        }
+    }
 
     fun exportCachedBooks(context: Context, callback: Callback) {
         val appContext = context.applicationContext ?: context
-        val tracked = tracked(callback)
-        tracked.onStarted()
-        executor.execute {
-            val result = runCatching { exportCachedBooksOnWorker(appContext) }
-            mainHandler.post {
-                result
-                    .onSuccess(tracked::onSuccess)
-                    .onFailure { throwable ->
-                        ModuleFileLogger.e(logTag, "Cached chapter export failed", throwable)
-                        tracked.onFailure(throwable.message ?: "导出失败")
-                    }
-            }
+        startExport(callback) { tracked ->
+            val readerId = currentReaderId()
+            writeOnWorker(tracked) { exportCachedBooksOnWorker(appContext, readerId) }
         }
     }
 
@@ -84,18 +102,27 @@ internal class ChapterBackupExporter(
 
     fun loadBookCandidates(context: Context, book: ChapterBackupBook, callback: CandidateCallback) {
         val appContext = context.applicationContext ?: context
-        val tracked = tracked(callback)
-        tracked.onStarted()
-        executor.execute {
-            val result = runCatching { loadBookCandidatesOnWorker(appContext, book) }
-            mainHandler.post {
-                result
-                    .onSuccess { tracked.onSuccess(book, it) }
-                    .onFailure { throwable ->
-                        ModuleFileLogger.e(logTag, "Load chapter export candidates failed: ${book.bookId}", throwable)
-                        tracked.onFailure(throwable.message ?: "读取目录失败")
+        if (!operations.begin()) {
+            callback.onFailure("章节导出正在重新加载，请稍后重试")
+            return
+        }
+        try {
+            callback.onStarted()
+            executor.execute {
+                val result = runCatching { loadBookCandidatesOnWorker(appContext, book) }
+                val posted = mainHandler.post {
+                    operations.finish()
+                    result.onSuccess { callback.onSuccess(book, it) }.onFailure { failure ->
+                        ModuleFileLogger.e(logTag, "Load chapter export candidates failed: ${book.bookId}", failure)
+                        callback.onFailure(failure.message ?: "读取目录失败")
                     }
+                }
+                if (!posted) operations.finish()
             }
+        } catch (failure: Throwable) {
+            operations.finish()
+            ModuleFileLogger.e(logTag, "Cannot submit chapter catalog read", failure)
+            callback.onFailure("读取目录失败")
         }
     }
 
@@ -107,23 +134,13 @@ internal class ChapterBackupExporter(
         format: ChapterBackupFormat = ChapterBackupFormat.TXT,
         callback: Callback,
     ) {
-        val appContext = context.applicationContext ?: context
         if (selected.isEmpty()) {
             callback.onFailure("请先选择章节")
             return
         }
-        val tracked = tracked(callback)
-        tracked.onStarted()
-        executor.execute {
-            val result = runCatching { exportSelectedChaptersOnWorker(appContext, book, selected, naming, format) }
-            mainHandler.post {
-                result
-                    .onSuccess(tracked::onSuccess)
-                    .onFailure { throwable ->
-                        ModuleFileLogger.e(logTag, "Selected chapter export failed: ${book.bookId}", throwable)
-                        tracked.onFailure(throwable.message ?: "导出失败")
-                    }
-            }
+        val appContext = context.applicationContext ?: context
+        startExport(callback) { tracked ->
+            writeOnWorker(tracked) { exportSelectedChaptersOnWorker(appContext, book, selected, naming, format) }
         }
     }
 
@@ -142,56 +159,42 @@ internal class ChapterBackupExporter(
             callback.onFailure("请先选择章节")
             return
         }
-        val blocked = currentBlockedCount(appContext, book, distinct)
-        if (blocked > 0) {
-            callback.onFailure("包含 $blocked 章不可导出的章节，请重新选择")
-            return
+        startExport(callback) { tracked ->
+            val readerId = checkedReader(distinct)
+            val blocked = currentBlockedCount(appContext, book, distinct, readerId)
+            if (blocked > 0) {
+                tracked.onFailure("包含 $blocked 章不可导出的章节，请重新选择")
+                return@startExport
+            }
+            fun writeCached() = writeOnWorker(tracked) {
+                exportSelectedChaptersOnWorker(appContext, book, distinct, naming, format)
+            }
+            val pending = currentPendingDownloadIds(appContext, book, distinct, readerId)
+            if (pending.isEmpty()) {
+                writeCached()
+                return@startExport
+            }
+            val posted = mainHandler.post {
+                runHostDownloadPreflight(appContext, readerId, tracked::onFailure) {
+                    startHostDownload(book.bookId, readerId, pending, downloadType, tracked, ::writeCached)
+                }
+            }
+            if (!posted) tracked.onFailure("无法提交下载前检查")
         }
-        val tracked = tracked(callback)
-        tracked.onStarted()
-        val pendingDownloadIds = currentPendingDownloadIds(appContext, book, distinct)
-        if (pendingDownloadIds.isEmpty()) {
-            exportSelectedChaptersAfterDownload(appContext, book, distinct, naming, format, tracked)
-            return
-        }
-        runHostDownloadPreflight(
-            context = appContext,
-            onSuccess = {
-                startHostDownload(
-                    context = appContext,
-                    book = book,
-                    selected = distinct,
-                    pendingDownloadIds = pendingDownloadIds,
-                    downloadType = downloadType,
-                    naming = naming,
-                    format = format,
-                    callback = tracked,
-                )
-            },
-            onFailure = tracked::onFailure,
-        )
     }
 
     fun shutdownIfIdle(): Boolean {
-        if (activeOperations.get() != 0) {
-            return false
-        }
+        if (!operations.stopIfIdle()) return false
         mainHandler.removeCallbacksAndMessages(null)
         executor.shutdownNow()
         return true
     }
 
-    fun isIdle(): Boolean = activeOperations.get() == 0
+    fun isIdle(): Boolean = operations.isIdle()
 
-    private fun tracked(callback: Callback): Callback {
-        activeOperations.incrementAndGet()
-        val finished = AtomicBoolean(false)
-        fun finish() {
-            if (finished.compareAndSet(false, true)) {
-                activeOperations.decrementAndGet()
-            }
-        }
-        return object : DownloadCallback {
+    // 目录读取只参与热重载计数。实际导出从预检到写入完成始终独占同一个导出器。
+    private fun startExport(callback: Callback, start: (DownloadCallback) -> Unit) {
+        val tracked = object : DownloadCallback {
             override fun onStarted() = callback.onStarted()
 
             override fun onDownloadStarted(chapterCount: Int) {
@@ -202,48 +205,62 @@ internal class ChapterBackupExporter(
                 (callback as? DownloadCallback)?.onDownloadProgress(progress)
             }
 
-            override fun onSuccess(result: ChapterBackupResult) {
-                finish()
-                callback.onSuccess(result)
+            private fun finish(deliver: () -> Unit) {
+                val result = Runnable { if (operations.finish(this)) deliver() }
+                if (Looper.myLooper() == Looper.getMainLooper()) result.run()
+                else if (!mainHandler.post(result)) {
+                    operations.finish(this)
+                }
             }
 
-            override fun onFailure(message: String) {
-                finish()
-                callback.onFailure(message)
-            }
+            override fun onSuccess(result: ChapterBackupResult) = finish { callback.onSuccess(result) }
+            override fun onFailure(message: String) = finish { callback.onFailure(message) }
+        }
+        if (!operations.begin(tracked)) {
+            callback.onFailure("已有导出任务正在进行，请稍后再试")
+            return
+        }
+        try {
+            tracked.onStarted()
+            start(tracked)
+        } catch (failure: Throwable) {
+            ModuleFileLogger.e(logTag, "Cannot start chapter export", failure)
+            tracked.onFailure(failure.message ?: "导出启动失败")
         }
     }
 
-    private fun tracked(callback: CandidateCallback): CandidateCallback {
-        activeOperations.incrementAndGet()
-        val finished = AtomicBoolean(false)
-        fun finish() {
-            if (finished.compareAndSet(false, true)) {
-                activeOperations.decrementAndGet()
+    private fun writeOnWorker(callback: Callback, write: () -> ChapterBackupResult) {
+        try {
+            executor.execute {
+                runCatching(write).onSuccess(callback::onSuccess).onFailure { failure ->
+                    ModuleFileLogger.e(logTag, "Chapter export failed", failure)
+                    callback.onFailure(failure.message ?: "导出失败")
+                }
             }
+        } catch (failure: Throwable) {
+            ModuleFileLogger.e(logTag, "Cannot submit chapter export", failure)
+            callback.onFailure("无法提交导出任务")
         }
-        return object : CandidateCallback {
-            override fun onStarted() = callback.onStarted()
+    }
 
-            override fun onSuccess(book: ChapterBackupBook, candidates: List<ChapterBackupCandidate>) {
-                finish()
-                callback.onSuccess(book, candidates)
-            }
+    private fun checkedReader(selected: List<ChapterBackupCandidate>): String {
+        val readerId = selected.first().readerId
+        check(selected.all { it.readerId == readerId }) { ACCOUNT_CHANGED }
+        checkReader(readerId)
+        return readerId
+    }
 
-            override fun onFailure(message: String) {
-                finish()
-                callback.onFailure(message)
-            }
-        }
+    private fun checkReader(readerId: String) {
+        check(currentReaderId() == readerId) { ACCOUNT_CHANGED }
     }
 
     private fun currentBlockedCount(
         context: Context,
         book: ChapterBackupBook,
         selected: List<ChapterBackupCandidate>,
+        readerId: String,
     ): Int {
         return runCatching {
-            val readerId = currentReaderId()
             selected.count { candidate ->
                 !cacheState(context, book.bookId, candidate.chapterId, readerId).cached && !candidate.authorized
             }
@@ -257,9 +274,9 @@ internal class ChapterBackupExporter(
         context: Context,
         book: ChapterBackupBook,
         selected: List<ChapterBackupCandidate>,
+        readerId: String,
     ): List<String> {
         return runCatching {
-            val readerId = currentReaderId()
             selected
                 .filter { candidate ->
                     !cacheState(context, book.bookId, candidate.chapterId, readerId).cached && candidate.authorized
@@ -273,146 +290,131 @@ internal class ChapterBackupExporter(
         }
     }
 
-    private fun exportSelectedChaptersAfterDownload(
+    // 朗读复用原生预检，取消只撤销本次回调，不触碰宿主队列或导出任务。
+    internal fun runHostDownloadPreflight(
         context: Context,
-        book: ChapterBackupBook,
-        selected: List<ChapterBackupCandidate>,
-        naming: ChapterBackupNaming?,
-        format: ChapterBackupFormat,
-        callback: Callback,
-    ) {
-        executor.execute {
-            val result = runCatching { exportSelectedChaptersOnWorker(context, book, selected, naming, format) }
-            mainHandler.post {
-                result
-                    .onSuccess(callback::onSuccess)
-                    .onFailure { throwable ->
-                        ModuleFileLogger.e(logTag, "Selected chapter export after download failed: ${book.bookId}", throwable)
-                        callback.onFailure(throwable.message ?: "导出失败")
-                    }
+        readerId: String,
+        onFailure: (String) -> Unit,
+        onSuccess: () -> Unit,
+    ): () -> Unit {
+        // 371 的 getC 在断网时同步调用 resultNullCallback，网络结果则投递给主线程。
+        // 预检和实际下载分别终结，超时后到达的成功回调不能再启动下载。
+        val completed = AtomicBoolean()
+        val success = Runnable { onSuccess() }
+        val timeout = Runnable {
+            if (completed.compareAndSet(false, true)) onFailure("下载前检查超时，请稍后重试")
+        }
+        fun complete(error: String?) {
+            if (!completed.compareAndSet(false, true)) return
+            mainHandler.removeCallbacks(timeout)
+            if (error != null) {
+                onFailure(error)
+            } else if (!mainHandler.post(success)) {
+                onFailure("无法提交章节下载")
             }
         }
-    }
-
-    private fun runHostDownloadPreflight(
-        context: Context,
-        onSuccess: () -> Unit,
-        onFailure: (String) -> Unit,
-    ) {
-        mainHandler.post {
-            runCatching {
-                val taskClass = Class.forName(CiweiMaoClasses.CHECK_DOWN_TASK, false, classLoader)
-                val baseTaskClass = Class.forName(CiweiMaoClasses.BASE_TASK_NEW, false, classLoader)
-                val successClass = Class.forName("${CiweiMaoClasses.BASE_TASK_NEW}\$AsyncTaskSuccessCallback", false, classLoader)
-                val failClass = Class.forName("${CiweiMaoClasses.BASE_TASK_NEW}\$AsyncTaskFailCallback", false, classLoader)
-                val task = taskClass.getConstructor(Context::class.java).newInstance(context)
-                val successProxy = Proxy.newProxyInstance(
-                    classLoader,
-                    arrayOf(successClass),
-                    InvocationHandler { _, method, _ ->
-                        if (method.name == "successCallback") {
-                            onSuccess()
-                        }
-                        null
-                    },
-                )
-                val failProxy = Proxy.newProxyInstance(
-                    classLoader,
-                    arrayOf(failClass),
-                    InvocationHandler { _, method, args ->
-                        if (method.name == "failCallback") {
-                            onFailure((args?.getOrNull(0)?.callNoArgMethod("getMessage") as? String) ?: "下载前检查失败")
-                        }
-                        null
-                    },
-                )
-                baseTaskClass.getMethod("setAsyncTaskSuccessCallback", successClass).invoke(task, successProxy)
-                baseTaskClass.getMethod("setAsyncTaskFailCallback", failClass).invoke(task, failProxy)
-                baseTaskClass.getMethod("execute", Array<Any>::class.java)
-                    .invoke(task, emptyArray<Any>())
-            }.onFailure { throwable ->
-                ModuleFileLogger.e(logTag, "Host download preflight failed", throwable)
-                onFailure(throwable.message ?: "下载前检查失败")
+        try {
+            checkReader(readerId)
+            val taskClass = Class.forName(CiweiMaoClasses.CHECK_DOWN_TASK, false, classLoader)
+            val base = Class.forName(CiweiMaoClasses.BASE_TASK_NEW, false, classLoader)
+            val task = taskClass.getConstructor(Context::class.java).newInstance(context)
+            fun bind(name: String, methodName: String, result: (Any?) -> String?) {
+                val type = Class.forName(base.name + "$" + name, false, classLoader)
+                val proxy = Proxy.newProxyInstance(classLoader, arrayOf(type)) { _, method, args ->
+                    if (method.name == methodName) complete(result(args?.firstOrNull()))
+                    null
+                }
+                base.getMethod("set$name", type).invoke(task, proxy)
             }
+            bind("AsyncTaskSuccessCallback", "successCallback") { if (it == null) "下载前检查结果为空" else null }
+            bind("AsyncTaskFailCallback", "failCallback") {
+                it?.stringMethod("getMessage")?.takeIf(String::isNotBlank) ?: "下载前检查失败"
+            }
+            bind("AsyncTaskResultNullCallback", "resultNullCallback") { "下载前检查失败，请检查网络连接" }
+            check(mainHandler.postDelayed(timeout, PREFLIGHT_TIMEOUT_MS))
+            base.getMethod("execute", Array<Any>::class.java).invoke(task, emptyArray<Any>())
+        } catch (failure: Throwable) {
+            ModuleFileLogger.e(logTag, "Host download preflight failed", failure)
+            complete(failure.message ?: "下载前检查失败")
+        }
+        return {
+            completed.set(true)
+            mainHandler.removeCallbacks(timeout)
+            mainHandler.removeCallbacks(success)
         }
     }
 
     private fun startHostDownload(
-        context: Context,
-        book: ChapterBackupBook,
-        selected: List<ChapterBackupCandidate>,
+        bookId: String,
+        readerId: String,
         pendingDownloadIds: List<String>,
         downloadType: String?,
-        naming: ChapterBackupNaming?,
-        format: ChapterBackupFormat,
-        callback: Callback,
+        callback: DownloadCallback,
+        writeCached: () -> Unit,
     ) {
-        mainHandler.post {
-            var restoreHostListener: (() -> Unit)? = null
-            runCatching {
-                val downThreadClass = Class.forName(CiweiMaoClasses.BUY_DOWN_THREAD, false, classLoader)
-                val instance = downThreadClass.getMethod("getIntance").invoke(null)
-                val listenerClass = downThreadClass.declaredClasses.first { it.simpleName == "OnDownComplete" }
-                val listenerField = downThreadClass.getDeclaredField("oncomplete").also { it.isAccessible = true }
-                val originalListener = listenerField.get(instance)
-                val completed = AtomicBoolean(false)
-
-                fun restoreListener() {
-                    runCatching { listenerField.set(instance, originalListener) }
-                        .onFailure { ModuleFileLogger.w(logTag, "Failed to restore host download listener", it) }
-                }
-                restoreHostListener = ::restoreListener
-
-                fun finishDownload(reason: String) {
-                    if (!completed.compareAndSet(false, true)) {
-                        return
-                    }
-                    restoreListener()
-                    ModuleFileLogger.i(logTag, "Host chapter download complete: book=${book.bookId}, reason=$reason")
-                    mainHandler.postDelayed(
-                        { exportSelectedChaptersAfterDownload(context, book, selected, naming, format, callback) },
-                        EXPORT_AFTER_DOWNLOAD_DELAY_MS,
-                    )
-                }
-
-                val proxy = Proxy.newProxyInstance(
-                    classLoader,
-                    arrayOf(listenerClass),
-                    InvocationHandler { _, method, args ->
-                        invokeOriginalDownloadListener(originalListener, method, args)
-                        if ((method.name == "onSuc" || method.name == "onFail") && args?.getOrNull(0) == book.bookId) {
-                            val progress = args.getOrNull(2) as? Int ?: -1
-                            (callback as? DownloadCallback)?.onDownloadProgress(progress)
-                            if (progress >= 100) {
-                                finishDownload(method.name)
-                            }
-                        }
-                        null
-                    },
-                )
-                downThreadClass.getMethod("setOnDownCompleteListener", listenerClass).invoke(instance, proxy)
-                (callback as? DownloadCallback)?.onDownloadStarted(pendingDownloadIds.size)
-                ModuleFileLogger.i(
-                    logTag,
-                    "Host chapter download starts: book=${book.bookId}, pending=${pendingDownloadIds.size}, selected=${selected.size}",
-                )
-                downThreadClass.getMethod("downList", String::class.java, List::class.java, String::class.java)
-                    .invoke(instance, book.bookId, ArrayList(pendingDownloadIds), downloadType)
-                mainHandler.postDelayed(
-                    {
-                        if (completed.compareAndSet(false, true)) {
-                            restoreListener()
-                            ModuleFileLogger.w(logTag, "Host chapter download timeout: book=${book.bookId}")
-                            exportSelectedChaptersAfterDownload(context, book, selected, naming, format, callback)
-                        }
-                    },
-                    DOWNLOAD_TIMEOUT_MS,
-                )
-            }.onFailure { throwable ->
-                restoreHostListener?.invoke()
-                ModuleFileLogger.e(logTag, "Host chapter download failed to start: book=${book.bookId}", throwable)
-                callback.onFailure(throwable.message ?: "下载启动失败")
+        // 371 的监听器由单例 Handler 分发，回调线程取决于其首次初始化位置。
+        // 监听器替换、进度更新、超时和终结均在主线程串行处理。
+        var completed = false
+        var restoreHostListener: (() -> Unit)? = null
+        lateinit var timeout: Runnable
+        fun finish(error: String? = null, timedOut: Boolean = false) {
+            if (completed) return
+            completed = true
+            mainHandler.removeCallbacks(timeout)
+            restoreHostListener?.invoke()
+            if (error != null) {
+                callback.onFailure(error)
+            } else if (timedOut) {
+                ModuleFileLogger.w(logTag, "Host chapter download timeout: book=$bookId")
+                writeCached()
+            } else if (!mainHandler.postDelayed(writeCached, EXPORT_AFTER_DOWNLOAD_DELAY_MS)) {
+                callback.onFailure("无法提交导出任务")
             }
+        }
+        timeout = Runnable { finish(timedOut = true) }
+        try {
+            checkReader(readerId)
+            val downThreadClass = Class.forName(CiweiMaoClasses.BUY_DOWN_THREAD, false, classLoader)
+            val instance = downThreadClass.getMethod("getIntance").invoke(null)
+            val downloads = downThreadClass.getMethod("getDownMap").invoke(instance) as Map<*, *>
+            // downList 对已入队的同一本书直接返回，不能将其回调当成本次请求的结果。
+            check(!downloads.containsKey(bookId)) { "本书正在下载，请完成后再导出" }
+            val listenerField = downThreadClass.getDeclaredField("oncomplete").apply { isAccessible = true }
+            val listenerClass = listenerField.type
+            val originalListener = listenerField.get(instance)
+            val proxy = Proxy.newProxyInstance(classLoader, arrayOf(listenerClass)) { _, method, args ->
+                invokeOriginalDownloadListener(originalListener, method, args)
+                if ((method.name == "onSuc" || method.name == "onFail") && args?.getOrNull(0) == bookId) {
+                    val progress = args.getOrNull(2) as? Int ?: -1
+                    mainHandler.post {
+                        if (completed) return@post
+                        try {
+                            checkReader(readerId)
+                            callback.onDownloadProgress(progress)
+                            // onFail 也按批次累计进度，达到 100% 后沿用已有缓存的导出规则。
+                            if (progress >= 100) finish()
+                        } catch (failure: Throwable) {
+                            finish(failure.message ?: "下载进度处理失败")
+                        }
+                    }
+                }
+                null
+            }
+            restoreHostListener = {
+                runCatching {
+                    if (listenerField.get(instance) === proxy) listenerField.set(instance, originalListener)
+                }.onFailure { ModuleFileLogger.w(logTag, "Failed to restore host download listener", it) }
+            }
+            downThreadClass.getMethod("setOnDownCompleteListener", listenerClass).invoke(instance, proxy)
+            callback.onDownloadStarted(pendingDownloadIds.size)
+            check(mainHandler.postDelayed(timeout, DOWNLOAD_TIMEOUT_MS))
+            downThreadClass.getMethod("downList", String::class.java, List::class.java, String::class.java)
+                .invoke(instance, bookId, ArrayList(pendingDownloadIds), downloadType)
+            // 预检期间可能已经缓存完毕。宿主去除已缓存章节后，空队列不会发进度通知。
+            if (!downloads.containsKey(bookId)) finish()
+        } catch (failure: Throwable) {
+            ModuleFileLogger.e(logTag, "Host chapter download failed to start", failure)
+            finish(failure.message ?: "下载启动失败")
         }
     }
 
@@ -428,7 +430,8 @@ internal class ChapterBackupExporter(
         }
     }
 
-    private fun exportCachedBooksOnWorker(context: Context): ChapterBackupResult {
+    private fun exportCachedBooksOnWorker(context: Context, readerId: String): ChapterBackupResult {
+        checkReader(readerId)
         val config = ChapterBackupConfigStore.readLocal(context)
         requireEnabled(config)
         val destination = ChapterBackupDestination(context, config.exportTreeUri, logTag)
@@ -439,11 +442,13 @@ internal class ChapterBackupExporter(
         var skipped = 0
 
         books.forEach { book ->
-            val chapters = cachedReadableChapters(context, book)
+            checkReader(readerId)
+            val chapters = cachedReadableChapters(context, book, readerId)
             if (chapters.isEmpty()) {
                 skipped += 1
                 return@forEach
             }
+            checkReader(readerId)
             destination.writeBookBackup(batchName, book, chapters)
             exportedBooks += 1
             exportedChapters += chapters.size
@@ -477,6 +482,7 @@ internal class ChapterBackupExporter(
             val authorized = hasAuth(book.bookId, chapterId)
             val cacheState = cacheState(context, book.bookId, chapterId, readerId)
             ChapterBackupCandidate(
+                readerId = readerId,
                 chapterId = chapterId,
                 title = chapterInfo.stringMethod("getChapter_title") ?: chapterId,
                 index = chapterInfo.intMethod("getChapter_index"),
@@ -486,7 +492,7 @@ internal class ChapterBackupExporter(
                 cached = cacheState.cached,
                 estimatedBytes = cacheState.estimatedBytes,
             )
-        }.sortedWith(compareBy<ChapterBackupCandidate> { it.index < 0 }.thenBy { it.index })
+        }.also { checkReader(readerId) }.sortedWith(compareBy<ChapterBackupCandidate> { it.index < 0 }.thenBy { it.index })
     }
 
     private fun exportSelectedChaptersOnWorker(
@@ -498,7 +504,7 @@ internal class ChapterBackupExporter(
     ): ChapterBackupResult {
         val config = ChapterBackupConfigStore.readLocal(context)
         requireEnabled(config)
-        val readerId = currentReaderId()
+        val readerId = checkedReader(selected)
         val destination = ChapterBackupDestination(context, config.exportTreeUri, logTag)
         val effectiveNaming = naming ?: ChapterBackupNaming(
             directoryName = book.defaultExportBaseName(),
@@ -522,6 +528,7 @@ internal class ChapterBackupExporter(
         if (chapters.isEmpty()) {
             error("没有可导出的已缓存章节")
         }
+        checkReader(readerId)
         destination.writeBookBackup(null, book, chapters, effectiveNaming, format)
         val result = ChapterBackupResult(
             bookCount = 1,
@@ -536,8 +543,7 @@ internal class ChapterBackupExporter(
         return result
     }
 
-    private fun cachedReadableChapters(context: Context, book: ChapterBackupBook): List<ChapterBackupChapter> {
-        val readerId = currentReaderId()
+    private fun cachedReadableChapters(context: Context, book: ChapterBackupBook, readerId: String): List<ChapterBackupChapter> {
         val divisions = divisionNames(book.bookId)
         val chapters = catalogChapters(book.bookId)
         return chapters.mapNotNull { chapterInfo ->
@@ -555,15 +561,34 @@ internal class ChapterBackupExporter(
         }.sortedBy { it.index }
     }
 
+    /** 调用方在工作线程按当前目录核实授权。付费章仅接受与当前账号配对的缓存。 */
+    internal fun readForListening(
+        context: Context,
+        bookId: String,
+        chapterId: String,
+        readerId: String?,
+        paid: Boolean,
+    ): String? {
+        if (readerId != null) checkReader(readerId)
+        if (!hasAuth(bookId, chapterId)) return null
+        if (readerId == null) {
+            if (paid) return null
+            val file = hostFile("getDownloadingPathG", bookId, chapterId) ?: return null
+            return file.takeIf { it.isFile }?.readText(StandardCharsets.UTF_8)?.takeIf { it.isNotBlank() }
+        }
+        return readCachedContent(context, bookId, chapterId, readerId, allowShared = !paid)
+    }
+
     private fun readCachedContent(
         context: Context,
         bookId: String,
         chapterId: String,
         readerId: String,
+        allowShared: Boolean = true,
     ): String? {
         val paths = chapterCachePaths(context, bookId, chapterId, readerId)
         val gzipFile = paths.gzipFile
-        if (gzipFile.exists()) {
+        if (allowShared && gzipFile.exists()) {
             return gzipFile.readText(StandardCharsets.UTF_8).takeIf { it.isNotBlank() }
         }
 
@@ -576,7 +601,7 @@ internal class ChapterBackupExporter(
         val key = keyFile.readText(StandardCharsets.UTF_8)
         return runCatching { decrypt(cipherText, key).takeIf { it.isNotBlank() } }
             .getOrElse { throwable ->
-                ModuleFileLogger.w(logTag, "Failed to decrypt cached chapter: book=$bookId chapter=$chapterId", throwable)
+                ModuleFileLogger.w(logTag, "Failed to read chapter cache: ${throwable.javaClass.simpleName}")
                 null
             }
     }
@@ -651,9 +676,9 @@ internal class ChapterBackupExporter(
 
     private fun currentReaderId(): String {
         val userClass = Class.forName(CiweiMaoClasses.LOGINED_USER, false, classLoader)
-        val user = userClass.getMethod("getLoginedUser").invoke(null)
-        val readerInfo = user.javaClass.getMethod("getReaderInfo").invoke(user)
-        return readerInfo.javaClass.getMethod("getReader_id").invoke(readerInfo) as String
+        val user = userClass.getMethod("getLoginedUser").invoke(null) ?: error(ACCOUNT_CHANGED)
+        val readerInfo = user.javaClass.getMethod("getReaderInfo").invoke(user) ?: error(ACCOUNT_CHANGED)
+        return readerInfo.stringMethod("getReader_id")?.takeIf { it.isNotBlank() } ?: error(ACCOUNT_CHANGED)
     }
 
     private fun chapterCachePaths(
@@ -725,6 +750,9 @@ internal class ChapterBackupExporter(
 
     private companion object {
         const val AES_BLOCK_SIZE_BYTES = 16
+        const val ACCOUNT_CHANGED = "登录账号已变化，请重新打开导出页面"
+        // CheckDownTask 与 SignTask 同走 371 的 getC，请求排队和连接共用这个等待上限。
+        const val PREFLIGHT_TIMEOUT_MS = 330_000L
         const val DOWNLOAD_TIMEOUT_MS = 5 * 60 * 1000L
         const val EXPORT_AFTER_DOWNLOAD_DELAY_MS = 350L
     }
