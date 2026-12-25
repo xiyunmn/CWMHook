@@ -318,7 +318,9 @@ object ReaderBackgroundConfigStore {
         put("mirrored", style.mirrored)
     }
 
-    private fun serializeItems(config: ReaderBackgroundConfig): String {
+    private fun serializeItems(config: ReaderBackgroundConfig): String = itemsJson(config).toString()
+
+    internal fun itemsJson(config: ReaderBackgroundConfig): JSONArray {
         val array = JSONArray()
         for (item in config.customItems) {
             if (item.builtIn) continue
@@ -331,7 +333,7 @@ object ReaderBackgroundConfigStore {
             config.nightStyles[item.id]?.let { obj.put("nightStyle", JSONObject().putStyle(it)) }
             array.put(obj)
         }
-        return array.toString()
+        return array
     }
 
     private fun JSONObject.readStyle(base: ReaderBgStyle) = ReaderBgStyle(
@@ -351,31 +353,34 @@ object ReaderBackgroundConfigStore {
     private fun parseItems(raw: String?): ReaderBackgroundConfig {
         if (raw.isNullOrBlank()) return defaultConfig()
         return runCatching {
-            val array = JSONArray(raw)
-            val items = ArrayList<ReaderBgPreset>(array.length())
-            val nightStyles = mutableMapOf<String, ReaderBgStyle>()
-            for (i in 0 until array.length()) {
-                val obj = array.optJSONObject(i) ?: continue
-                val id = obj.optString("id").trim()
-                val name = obj.optString("name").trim()
-                if (id.isEmpty() || name.isEmpty()) continue
-                val item = ReaderBgPreset(
-                    id = id,
-                    name = name,
-                    type = ReaderBgType.fromKey(obj.optString("type")),
-                    backgroundColor = 0xFFF4ECD8.toInt(),
-                    textColor = 0xFF2B2620.toInt(),
-                    secondaryTextColor = 0xFF736A5F.toInt(),
-                    imagePath = obj.optString("img").takeIf { it.isNotBlank() },
-                    nightPreset = obj.optBoolean("nightPreset", false),
-                )
-                val day = obj.readStyle(item.style())
-                items.add(day.applyTo(item))
-                // 旧数据只有一份视觉参数，日夜初始显示完全相同。
-                val night = obj.optJSONObject("nightStyle")?.readStyle(day)
-                if (night != null && night != day) nightStyles[id] = night
-            }
-            ReaderBackgroundConfig(customItems = items, nightStyles = nightStyles)
+            readItems(JSONArray(raw))
         }.getOrElse { defaultConfig() }
+    }
+
+    internal fun readItems(array: JSONArray): ReaderBackgroundConfig {
+        val items = ArrayList<ReaderBgPreset>(array.length())
+        val nightStyles = mutableMapOf<String, ReaderBgStyle>()
+        for (i in 0 until array.length()) {
+            val obj = array.optJSONObject(i) ?: continue
+            val id = obj.optString("id").trim()
+            val name = obj.optString("name").trim()
+            if (id.isEmpty() || name.isEmpty()) continue
+            val item = ReaderBgPreset(
+                id = id,
+                name = name,
+                type = ReaderBgType.fromKey(obj.optString("type")),
+                backgroundColor = 0xFFF4ECD8.toInt(),
+                textColor = 0xFF2B2620.toInt(),
+                secondaryTextColor = 0xFF736A5F.toInt(),
+                imagePath = obj.optString("img").takeIf { it.isNotBlank() },
+                nightPreset = obj.optBoolean("nightPreset", false),
+            )
+            val day = obj.readStyle(item.style())
+            items.add(day.applyTo(item))
+            // 旧数据只有一份视觉参数，日夜初始显示完全相同。
+            val night = obj.optJSONObject("nightStyle")?.readStyle(day)
+            if (night != null && night != day) nightStyles[id] = night
+        }
+        return ReaderBackgroundConfig(customItems = items, nightStyles = nightStyles)
     }
 }

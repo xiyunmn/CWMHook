@@ -15,6 +15,7 @@ internal data class SettingsConfirmation(
     val title: String,
     val message: String,
     val confirmText: String,
+    val recommended: Boolean,
     val onConfirm: () -> Unit,
 )
 
@@ -36,14 +37,17 @@ internal fun SettingsConfirmDialog(
             if (accepted) prompt.onConfirm()
         },
     ) {
+        val confirm = DialogButtonBarAction(prompt.confirmText, enabled = show, recommended = prompt.recommended) {
+            if (!accepted) {
+                accepted = true
+                onDismiss()
+            }
+        }
         DialogButtonBar(
             modifier = Modifier.cancelMovedTaps(),
             negative = DialogButtonBarAction("取消", enabled = show, onClick = onDismiss),
-            positive = null,
-            neutral = DialogButtonBarAction(prompt.confirmText, enabled = show) {
-                accepted = true
-                onDismiss()
-            },
+            positive = confirm.takeIf { prompt.recommended },
+            neutral = confirm.takeUnless { prompt.recommended },
         )
     }
 }

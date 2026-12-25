@@ -8,6 +8,7 @@ import android.view.ViewGroup
 import com.xiyunmn.cwmhook.core.XposedCompat
 import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
 import com.xiyunmn.cwmhook.core.runtime.HookDiagnostics
+import com.xiyunmn.cwmhook.core.runtime.ModuleFilePicker
 import com.xiyunmn.cwmhook.core.runtime.ModuleViewTaskRegistry
 import com.xiyunmn.cwmhook.host.CiweiMaoClasses
 import io.github.libxposed.api.XposedInterface
@@ -28,6 +29,7 @@ internal class ModuleSettingsHookInstaller(
     private val closePanel: (Activity, String) -> Boolean,
 ) {
     fun install(module: XposedModule, classLoader: ClassLoader) {
+        ModuleFilePicker.install(module)
         hookMainActivityLifecycle(module)
         hookSkinChange(module, classLoader)
         hookBookShelfEntry(module, classLoader)

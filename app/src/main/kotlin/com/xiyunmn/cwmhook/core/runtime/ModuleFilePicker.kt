@@ -4,6 +4,9 @@ import android.app.Activity
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
+import android.content.pm.ResolveInfo
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -20,6 +23,9 @@ internal object ModuleFilePicker {
     private const val TAG = "CWMHook.FilePicker"
 
     enum class Request(val code: Int, val failure: String) {
+        IMPORT_SETTINGS(0x4349, "导入配置失败"),
+        EXPORT_SETTINGS(0x4345, "导出配置失败"),
+        EXPORT_LOGS(0x4C45, "导出日志失败"),
         FONT(0x464E, "导入字体失败"),
         EXPORT_DIRECTORY(0x424B, "导出路径保存失败"),
         BACKGROUND(0x4247, "导入背景图片失败"),
@@ -28,8 +34,10 @@ internal object ModuleFilePicker {
         VOICE_EXPORT(0x5645, "导出朗读源失败"),
     }
 
-    class Result(val message: String, val onDelivered: ((Activity) -> Unit)? = null)
+    class Result(val message: String? = null, val onDelivered: ((Activity) -> Unit)? = null)
     class Target(val intent: Intent, val preferred: List<ComponentName> = emptyList())
+
+    private val settingsRequests = setOf(Request.IMPORT_SETTINGS, Request.EXPORT_SETTINGS, Request.EXPORT_LOGS)
 
     private class Pending(
         activity: Activity,
@@ -95,7 +103,11 @@ internal object ModuleFilePicker {
         request: Request,
         intent: Intent,
         process: (Context, Intent?) -> Result,
-    ) = launch(activity, request, { Target(intent) }, process)
+    ) = launch(activity, request, { context ->
+        val documents = request in settingsRequests || request == Request.EXPORT_DIRECTORY
+        val preferred = if (documents) documentHandlers(context, intent) else emptyList()
+        Target(intent, preferred)
+    }, process)
 
     fun launch(
         activity: Activity,
@@ -150,6 +162,42 @@ internal object ModuleFilePicker {
         }
     }
 
+    // 部分 OEM 文件管理器以普通应用安装，匹配厂商品牌和文件管理器特征后也可优先尝试。
+    private val componentHints = listOf(
+        "filemanager", "fileexplorer", "filebrowser", "filepicker", "folderpicker", "myfiles", "hidisk", ".files",
+    )
+    private val labelHints = listOf("file manager", "files", "文件", "檔案", "ファイル")
+
+    @Suppress("DEPRECATION")
+    private fun documentHandlers(context: Context, intent: Intent): List<ComponentName> {
+        val pm = context.packageManager
+        val handlers = runCatching { pm.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY) }
+            .getOrDefault(emptyList())
+        val systemFlags = ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP
+        val vendorTokens = deviceVendorTokens()
+        return handlers.filter { result ->
+            val info = result.activityInfo ?: return@filter false
+            val app = info.applicationInfo ?: return@filter false
+            if (!info.enabled || !info.exported || !app.enabled || info.packageName == context.packageName ||
+                info.packageName == "android" || info.name.endsWith("ResolverActivity") || info.name.endsWith("ChooserActivity")
+            ) return@filter false
+            val vendor = isVendorPackage(info.packageName, vendorTokens)
+            val system = app.flags and systemFlags != 0
+            if (info.packageName.contains("documentsui", ignoreCase = true)) return@filter vendor && system
+            if (vendor && system) return@filter true
+            if (!vendor && !system && intent.action != Intent.ACTION_OPEN_DOCUMENT_TREE) return@filter false
+            val identity = "${info.packageName} ${info.name}".lowercase(Locale.ROOT)
+            if (componentHints.any(identity::contains)) return@filter true
+            val label = runCatching { result.loadLabel(pm).toString().lowercase(Locale.ROOT) }.getOrDefault("")
+            labelHints.any(label::contains)
+        }.sortedWith(
+            compareByDescending<ResolveInfo> { isVendorPackage(it.activityInfo.packageName, vendorTokens) }
+                .thenBy { it.activityInfo.packageName.contains("documentsui", ignoreCase = true) }
+                .thenByDescending { it.activityInfo.applicationInfo.flags and systemFlags != 0 },
+        ).map { ComponentName(it.activityInfo.packageName, it.activityInfo.name) }
+            .distinct()
+    }
+
     fun isVendorPackage(pkg: String, vendorTokens: Set<String>): Boolean =
         pkg.lowercase(Locale.ROOT).split('.').any { it in vendorTokens }
 
@@ -161,16 +209,23 @@ internal object ModuleFilePicker {
             addAll(raw)
             raw.forEach { v ->
                 when {
-                    v.contains("oppo") || v.contains("realme") || v.contains("oneplus") ->
+                    v.contains("oppo") || v.contains("oplus") || v.contains("realme") || v.contains("oneplus") ->
                         addAll(setOf("oppo", "oplus", "coloros", "realme", "oneplus", "heytap"))
                     v.contains("xiaomi") || v.contains("redmi") || v.contains("poco") ->
                         addAll(setOf("xiaomi", "mi", "miui", "redmi", "poco"))
                     v.contains("huawei") || v.contains("honor") ->
-                        addAll(setOf("huawei", "honor", "hihonor"))
+                        addAll(setOf("huawei", "honor", "hihonor", "hwfilemanager"))
                     v.contains("vivo") || v.contains("iqoo") ->
                         addAll(setOf("vivo", "iqoo", "bbk"))
                     v.contains("samsung") -> addAll(setOf("samsung", "sec"))
+                    v.contains("motorola") || v.contains("lenovo") -> addAll(setOf("motorola", "moto", "lenovo"))
+                    v.contains("zte") || v.contains("nubia") -> addAll(setOf("zte", "nubia"))
                     v.contains("meizu") -> addAll(setOf("meizu", "flyme"))
+                    v.contains("asus") -> addAll(setOf("asus", "zenui"))
+                    v.contains("sony") -> addAll(setOf("sony", "xperia"))
+                    v.contains("lg") -> addAll(setOf("lge", "lg"))
+                    v.contains("tcl") -> addAll(setOf("tcl", "alcatel"))
+                    v.contains("nothing") -> addAll(setOf("nothing", "nothingos"))
                     v.contains("google") -> addAll(setOf("google", "pixel"))
                 }
             }
@@ -187,11 +242,13 @@ internal object ModuleFilePicker {
             posted = main.post {
                 try {
                     val activity = current.owner.get() ?: return@post
-                    if (activity.isDestroyed || activity.isFinishing || !activity.window.decorView.isShown) {
+                    // 选择器返回后，轻量文件可能在宿主窗口恢复可见之前就处理完毕。
+                    if (activity.isDestroyed || activity.isFinishing) {
                         return@post
                     }
+                    if (!activity.window.decorView.isShown && current.request !in settingsRequests) return@post
                     result.onDelivered?.invoke(activity)
-                    Toast.makeText(activity, result.message, Toast.LENGTH_SHORT).show()
+                    result.message?.let { Toast.makeText(activity, it, Toast.LENGTH_SHORT).show() }
                 } catch (error: Throwable) {
                     ModuleFileLogger.e(TAG, "Cannot deliver ${current.request}", error)
                 } finally {
@@ -208,4 +265,5 @@ internal object ModuleFilePicker {
     private fun finish(current: Pending) {
         if (pending.compareAndSet(current, null)) ModuleLifetime.finishTask()
     }
+
 }

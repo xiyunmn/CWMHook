@@ -1,0 +1,99 @@
+package com.xiyunmn.cwmhook.ui.settings
+
+import com.xiyunmn.cwmhook.config.glassbar.GlassBarDimensions
+import com.xiyunmn.cwmhook.config.performance.PerformanceRule
+import com.xiyunmn.cwmhook.config.popup.ContinueCard
+import com.xiyunmn.cwmhook.config.popup.PopupRule
+import com.xiyunmn.cwmhook.config.readerbg.ReaderBgPreset
+import com.xiyunmn.cwmhook.config.readerbg.ReaderBgType
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class SettingsBackupTest {
+    private val access = SettingsBackup.Access(hidden = true, chapters = true)
+    private val original = ModuleSettingsDraft()
+
+    private fun read(bytes: ByteArray, local: ModuleSettingsDraft = original) =
+        SettingsBackup.read(bytes.inputStream(), local, access)
+
+    @Test fun roundTripRestoresSettingsWithoutMovingPermissionsOrAccountState() {
+        val source = original.copy(
+            broadcastEnabled = true,
+            performance = original.performance.copy(enabled = setOf(PerformanceRule.SEARCH_PAGING)),
+            popups = original.popups.copy(hidden = setOf(PopupRule.CATALOG_UPDATED), continueCard = ContinueCard.HIDE_ALL),
+            startupOptimize = original.startupOptimize.copy(enabled = true, delayAuxiliaryStartupTasks = true),
+            autoSignIn = original.autoSignIn.copy(enabled = true),
+            bottomTab = original.bottomTab.copy(enabled = true, order = original.bottomTab.order.reversed(), hidden = setOf("mine")),
+            glassBars = original.glassBars.copy(mainEnabled = true, main = GlassBarDimensions(52, 0, -1)),
+            chapterBackup = original.chapterBackup.copy(enabled = true, exportTreeUri = "content://source/private"),
+            libraryTools = original.libraryTools.copy(advancedSearch = true, listening = true),
+        )
+        val target = original.copy(
+            broadcastEnabled = false,
+            chapterBackup = original.chapterBackup.copy(version = 7, exportTreeUri = "content://target/local"),
+        )
+        val bytes = SettingsBackup.export(source, access)
+        assertFalse(bytes.decodeToString().contains("content://"))
+        val preview = read(bytes, target)
+        assertEquals(source.copy(broadcastEnabled = false, chapterBackup = target.chapterBackup.copy(enabled = true)), preview.settings)
+        assertTrue(preview.restart)
+        assertEquals(0, preview.skipped)
+        assertTrue(read(bytes, preview.settings).changes.isEmpty())
+    }
+
+    @Test fun mergeColorsPreservesLocalImagesAndIndependentNightStyles() {
+        val image = ReaderBgPreset("photo", "本机图片", ReaderBgType.IMAGE, 1, 2, 3, "/private/cover.jpg")
+        val color = ReaderBgPreset("custom_color", "新配色", ReaderBgType.COLOR, 4, 5, 6)
+        val dark = color.style().copy(textColor = 7)
+        val source = original.copy(readerBackground = original.readerBackground.copy(
+            enabled = true, dayActiveId = image.id, nightActiveId = color.id, customItems = listOf(image, color),
+            nightStyles = mapOf(color.id to dark),
+        ))
+        val target = original.copy(readerBackground = original.readerBackground.copy(
+            customItems = listOf(image), dayActiveId = image.id, nightStyles = mapOf(image.id to image.style().copy(zoom = 180)),
+        ))
+        val bytes = SettingsBackup.export(source, access)
+        assertFalse(bytes.decodeToString().contains("cover.jpg"))
+        assertFalse(bytes.decodeToString().contains(image.id))
+        val restored = read(bytes, target).settings
+        assertEquals(image, restored.readerBackground.dayPreset())
+        assertEquals(180, restored.readerBackground.nightStyles[image.id]?.zoom)
+        assertEquals(dark, restored.readerBackground.nightPreset().style())
+        assertEquals(restored, read(bytes, restored).settings)
+        val hostile = JSONObject(bytes.decodeToString())
+        hostile.getJSONObject("settings").getJSONArray("backgroundColors").getJSONObject(0).put("img", "/private/injected")
+        assertThrows(Exception::class.java) { read(hostile.toString().toByteArray(), target) }
+    }
+
+    @Test fun onlyAppliesPresentAndAvailableOptions() {
+        val config = original.copy(
+            autoSignIn = original.autoSignIn.copy(enabled = true),
+            performance = original.performance.copy(enabled = setOf(PerformanceRule.CATALOG)),
+        )
+        val file = JSONObject(SettingsBackup.export(original, access).decodeToString()).put(
+            "settings", JSONObject().put("weeklyChest", true).put("chapterExport", true)
+                .put("future", "unknown").put("performance", org.json.JSONArray()),
+        )
+        val preview = SettingsBackup.read(file.toString().byteInputStream(), config, SettingsBackup.Access(false, false))
+        assertEquals(config.copy(performance = original.performance), preview.settings)
+        assertEquals(3, preview.skipped)
+    }
+
+    @Test fun malformedOrUnrelatedInputCannotResetSettings() {
+        val file = JSONObject(SettingsBackup.export(original, access).decodeToString())
+        val invalid = listOf(
+            file.toString() + "trailing",
+            file.put("settings", JSONObject().put("autoSignIn", "true")).toString(),
+            file.put("settings", JSONObject().put("tabOrder", org.json.JSONArray(listOf("mine", "mine")))).toString(),
+            file.put("settings", JSONObject().put("unknown", true)).toString(),
+            file.put("settings", JSONObject().put("speed", 999)).toString(),
+            file.put("settings", JSONObject().put("autoSignIn", true)).put("format", "other").toString(),
+        )
+        invalid.forEach { text -> assertThrows(Exception::class.java) { read(text.toByteArray()) } }
+        assertThrows(IllegalArgumentException::class.java) { read(ByteArray(1024 * 1024 + 1)) }
+    }
+}

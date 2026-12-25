@@ -75,6 +75,7 @@ import io.github.suqi8.coui.kmp.theme.COUITheme
 import java.io.File
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 
 internal class ModuleSettingsPage(
     private val activity: Activity,
@@ -289,7 +290,13 @@ internal class ModuleSettingsPage(
                     title = title,
                     onBack = { handleBack() },
                     modifier = Modifier.cancelMovedTaps(),
-                    actions = { if (overview) menu.MoreAction(::confirmResetDrafts) },
+                    actions = {
+                        if (overview) menu.MoreAction(
+                            onImport = { SettingsFiles.importConfig(activity, session, backupAccess()) },
+                            onExport = { SettingsFiles.exportConfig(activity, session.saved.copy(), backupAccess()) },
+                            onReset = ::confirmResetDrafts,
+                        )
+                    },
                 )
             },
             bottomBar = { if (page != Page.ReaderBackground) SaveActions(saving) },
@@ -413,6 +420,7 @@ internal class ModuleSettingsPage(
     @Composable
     private fun Overview(generation: Int, settings: ModuleSettingsDraft) {
         val strings = LocalResources.current
+        val scope = rememberCoroutineScope()
         val showHidden = hiddenFeaturesUnlocked
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
@@ -630,6 +638,16 @@ internal class ModuleSettingsPage(
                             icon = Lucide.drawable.lucide_ic_logs,
                         ) {
                             draft.debug = draft.debug.copy(detailedFileLogEnabled = it)
+                        }
+                        item {
+                            BasicComponent(
+                                modifier = Modifier.cancelMovedTaps(),
+                                title = stringResource(R.string.settings_export_logs),
+                                summary = stringResource(R.string.settings_export_logs_summary),
+                                startAction = settingsIcon(Lucide.drawable.lucide_ic_file_down),
+                                insideMargin = settingsRowInsets,
+                                onClick = { scope.launch { SettingsFiles.exportLogs(activity) } },
+                            )
                         }
                         item {
                             val title = stringResource(R.string.settings_clear_logs)
@@ -927,7 +945,9 @@ internal class ModuleSettingsPage(
         onApply(original, result.saved)
         if (result.failures.isNotEmpty()) {
             val failed = result.failures.joinToString("、")
-            val message = if (action == SettingsAction.Apply || action == SettingsAction.Restart) {
+            val message = if (action is SettingsAction.ImportConfig) {
+                "$failed 导入失败，已保留草稿，可重新保存。"
+            } else if (action == SettingsAction.Apply || action == SettingsAction.Restart) {
                 "保存失败（$failed），已保留草稿，请重试"
             } else {
                 "保存失败（$failed），请重试"
@@ -936,6 +956,11 @@ internal class ModuleSettingsPage(
             return
         }
         when (action) {
+            is SettingsAction.ImportConfig -> {
+                session.draft = result.saved.copy()
+                bottomTabState = BottomTabPanelState.from(draft.bottomTab)
+                toast(if (action.restart) "配置已导入，部分设置重启后生效" else "配置已导入")
+            }
             SettingsAction.Apply -> {
                 closing = true
                 toast("已保存，启动相关设置下次启动生效")
@@ -966,6 +991,39 @@ internal class ModuleSettingsPage(
                 render(currentPage)
             }
         }
+    }
+
+    private fun backupAccess() = SettingsBackup.Access(hiddenFeaturesUnlocked, chapterBackupUnlockAllowed.value)
+
+    internal fun previewImport(
+        original: ModuleSettingsDraft,
+        access: SettingsBackup.Access,
+        preview: SettingsBackup.Preview,
+    ): Boolean {
+        fun valid() = !closing && !session.saving && session.page === this && currentPage == Page.Overview &&
+            !editing && voiceHost?.showing != true && session.saved == original && backupAccess() == access
+        if (!valid() || menu.showing) return false
+        if (preview.changes.isEmpty()) {
+            toast(if (preview.skipped == 0) "配置与已保存的设置相同" else "没有可更新的设置，已跳过 ${preview.skipped} 项")
+            return true
+        }
+        val message = buildString {
+            append("将更新 ").append(preview.changes.size).append(" 组设置，包括")
+            append(preview.changes.joinToString("、")).append("。")
+            if (preview.skipped > 0) append("已跳过 ${preview.skipped} 个不可用的选项。")
+            if (draft != original) append("\n当前未保存的更改将被替换。")
+            if (preview.restart) append("\n部分设置重启后生效。")
+        }
+        menu.confirm("导入配置", message, "导入并应用", recommended = true) {
+            if (!valid()) {
+                toast("设置已变化，请重新导入")
+                return@confirm
+            }
+            session.draft = preview.settings
+            bottomTabState = BottomTabPanelState.from(draft.bottomTab)
+            save(SettingsAction.ImportConfig(preview.restart))
+        }
+        return true
     }
 
     private fun confirmResetDrafts() {

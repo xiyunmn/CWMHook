@@ -39,6 +39,11 @@
     <string name="settings_restart_required">重启后生效</string>
 
     <string name="settings_group_diagnostics">诊断与日志</string>
+    <string name="settings_import_config">导入配置</string>
+    <string name="settings_export_config">导出配置</string>
+    <string name="settings_export_config_summary">仅导出已保存的设置</string>
+    <string name="settings_export_logs">导出日志</string>
+    <string name="settings_export_logs_summary">将当前和历史日志打包为 ZIP，分享前请检查内容</string>
     <string name="settings_diagnostics">功能诊断</string>
     <string name="settings_diagnostics_summary">查看加载情况和异常原因</string>
     <string name="settings_detailed_logs">详细日志</string>

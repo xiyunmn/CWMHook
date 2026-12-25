@@ -72,6 +72,7 @@ internal data class ModuleSettingsDraft(
 internal sealed interface SettingsAction {
     object Apply : SettingsAction
     object Restart : SettingsAction
+    data class ImportConfig(val restart: Boolean) : SettingsAction
     object ImportFonts : SettingsAction
     object ExportChapters : SettingsAction
     object ClearDirectory : SettingsAction

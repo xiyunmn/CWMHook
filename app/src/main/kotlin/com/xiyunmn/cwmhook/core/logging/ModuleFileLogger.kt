@@ -8,6 +8,7 @@ import android.os.SystemClock
 import android.util.Log
 import com.xiyunmn.cwmhook.config.debug.DebugConfigStore
 import java.io.File
+import java.io.OutputStream
 
 object ModuleFileLogger {
     private const val TAG = "CWMHook.FileLogger"
@@ -95,6 +96,11 @@ object ModuleFileLogger {
         runCatching { thread.join(1_500L) }
             .onFailure { throwable -> Log.w(TAG, "Failed waiting for logger shutdown", throwable) }
     }
+
+    internal fun hasLogs(): Boolean = synchronized(lock) { writer }?.hasLogs() == true
+
+    internal fun export(openOutput: () -> OutputStream): Int =
+        checkNotNull(synchronized(lock) { writer }).export(openOutput)
 
     fun clear(context: Context): Boolean {
         val appContext = context.applicationContext ?: context

@@ -1,16 +1,11 @@
 package com.xiyunmn.cwmhook.feature.chapterbackup
 
 import android.app.Activity
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.content.pm.ApplicationInfo
-import android.content.pm.PackageManager
-import android.content.pm.ResolveInfo
 import com.xiyunmn.cwmhook.config.chapterbackup.ChapterBackupConfigStore
 import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
 import com.xiyunmn.cwmhook.core.runtime.ModuleFilePicker
-import java.util.Locale
 
 internal object ChapterBackupDirectoryPicker {
     fun launch(activity: Activity, logTag: String) {
@@ -22,42 +17,10 @@ internal object ChapterBackupDirectoryPicker {
         }
         ModuleFilePicker.launch(
             activity, ModuleFilePicker.Request.EXPORT_DIRECTORY,
-            resolve = { ModuleFilePicker.Target(intent, directoryHandlers(it, intent)) },
+            intent,
         ) { context, data ->
             saveDirectory(context, data, logTag)
         }
-    }
-
-    private val componentHints = listOf(
-        "filemanager", "fileexplorer", "filebrowser", "filepicker", "folderpicker", "myfiles", "hidisk", ".files",
-    )
-    private val labelHints = listOf("file manager", "files", "文件", "檔案", "ファイル")
-
-    @Suppress("DEPRECATION")
-    private fun directoryHandlers(context: Context, intent: Intent): List<ComponentName> {
-        val pm = context.packageManager
-        val handlers = runCatching { pm.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY) }
-            .getOrDefault(emptyList())
-        val systemFlags = ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP
-        val vendorTokens = ModuleFilePicker.deviceVendorTokens()
-        return handlers.filter { result ->
-            val info = result.activityInfo ?: return@filter false
-            val app = info.applicationInfo ?: return@filter false
-            if (!info.enabled || !info.exported || !app.enabled || info.packageName == context.packageName ||
-                info.packageName == "android" || info.packageName.contains("documentsui", ignoreCase = true)
-            ) return@filter false
-            if (app.flags and systemFlags != 0 && ModuleFilePicker.isVendorPackage(info.packageName, vendorTokens)) {
-                return@filter true
-            }
-            val identity = "${info.packageName} ${info.name}".lowercase(Locale.ROOT)
-            if (componentHints.any(identity::contains)) return@filter true
-            val label = runCatching { result.loadLabel(pm).toString().lowercase(Locale.ROOT) }.getOrDefault("")
-            labelHints.any(label::contains)
-        }.sortedWith(
-            compareByDescending<ResolveInfo> { ModuleFilePicker.isVendorPackage(it.activityInfo.packageName, vendorTokens) }
-                .thenByDescending { it.activityInfo.applicationInfo.flags and systemFlags != 0 },
-        ).map { ComponentName(it.activityInfo.packageName, it.activityInfo.name) }
-            .distinct()
     }
 
     private fun saveDirectory(context: Context, data: Intent?, logTag: String): ModuleFilePicker.Result {
