@@ -11,6 +11,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -111,14 +113,18 @@ private fun TabPreview(
             visible.forEach { tab ->
                 key(tab.key) {
                     val chosen = tab.key == target
-                    val tint = if (chosen) colors.primaryText else colors.labelSecondary
+                    val tint = when {
+                        chosen -> colors.primaryText
+                        colors.isDark -> lerp(colors.labelSecondary, colors.labelPrimary, .42f)
+                        else -> colors.labelSecondary
+                    }
                     Button(
                         onClick = { onStartupChanged(startup.copy(enabled = true, tabKey = tab.key)) },
                         modifier = Modifier.weight(1f).cancelMovedTaps().semantics { selected = chosen },
                         minWidth = 0.dp,
                         minHeight = 64.dp,
                         insideMargin = PaddingValues(vertical = 8.dp),
-                        colors = ButtonDefaults.buttonColorsTransparent(),
+                        colors = ButtonDefaults.buttonColorsTransparent(color = Color.Transparent),
                     ) {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,

@@ -12,7 +12,17 @@ data class StartupOptimizeConfig(
     val disableNativeNetworkLog: Boolean,
     val delayAuxiliaryStartupTasks: Boolean,
     val version: Int,
-)
+) {
+    val enabledCount: Int
+        get() = listOf(
+            skipSelfSplash, skipThirdPartySplash, disableStartPagePrefetch,
+            skipAdvertisementActivity, disableNativeNetworkLog, delayAuxiliaryStartupTasks,
+        ).count { it }
+
+    companion object {
+        const val OPTION_COUNT = 6
+    }
+}
 
 object StartupOptimizeConfigStore {
     private const val TAG = "CWMHook.StartupOptimizeConfig"

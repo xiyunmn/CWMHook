@@ -18,12 +18,16 @@ import com.xiyunmn.cwmhook.feature.chapterbackup.ChapterBackupFeature
 import com.xiyunmn.cwmhook.feature.glassbar.GlassBarsFeature
 import com.xiyunmn.cwmhook.feature.library.LibraryActionsFeature
 import com.xiyunmn.cwmhook.feature.listening.ListeningFeature
+import com.xiyunmn.cwmhook.feature.performance.PerformanceFeature
+import com.xiyunmn.cwmhook.feature.popup.PopupFeature
 import com.xiyunmn.cwmhook.feature.readerbg.ReaderBackgroundFeature
 import com.xiyunmn.cwmhook.feature.readerfont.ReaderFontFeature
 import com.xiyunmn.cwmhook.feature.settings.ModuleSettingsEntryResolver
 import com.xiyunmn.cwmhook.feature.settings.ModuleSettingsHookInstaller
 import com.xiyunmn.cwmhook.feature.shelfsearch.ShelfSearchFeature
+import com.xiyunmn.cwmhook.feature.startupprobe.StartupNetworkTaskProbe
 import com.xiyunmn.cwmhook.feature.statusbar.ImmersiveStatusBarFeature
+import com.xiyunmn.cwmhook.host.popup.BroadcastPopupHost
 import com.xiyunmn.cwmhook.runtime.XposedRuntimeGate
 import com.xiyunmn.cwmhook.ui.common.PanelTheme
 import com.xiyunmn.cwmhook.ui.restart.SettingsHostRestarter
@@ -228,6 +232,8 @@ object ModuleSettingsFeature {
             chapterBackupUnlockAllowed = chapterBackupAllowed,
             restoreState = restored,
             manualSignInRunning = AutoSignInFeature.manualInProgress,
+            readBroadcastEnabled = { BroadcastPopupHost.readEnabled(activity.applicationContext) },
+            canChangeBroadcast = { BroadcastPopupHost.canChange(activity.applicationContext) },
             onManualAutoSignIn = {
                 AutoSignInFeature.triggerManual(activity)
             },
@@ -262,9 +268,16 @@ object ModuleSettingsFeature {
         }
         if (saved.debug != old.debug) applySetting("debug") {
             ModuleFileLogger.setDetailedFileLoggingEnabled(saved.debug.detailedFileLogEnabled)
+            StartupNetworkTaskProbe.setDiagnostics(saved.debug.detailedFileLogEnabled)
         }
         if (saved.statusBar != old.statusBar) applySetting("status bar") {
             ImmersiveStatusBarFeature.applyRuntimeConfig(activity)
+        }
+        if (saved.performance != old.performance) applySetting("performance") {
+            PerformanceFeature.applyRuntimeConfig(saved.performance)
+        }
+        if (saved.popups != old.popups) applySetting("popup rules") {
+            PopupFeature.applyRuntimeConfig(saved.popups)
         }
         if (saved.bottomTab != old.bottomTab) applySetting("bottom tab") {
             BottomTabFeature.applyRuntimeConfig(activity, saved.bottomTab, "module settings")

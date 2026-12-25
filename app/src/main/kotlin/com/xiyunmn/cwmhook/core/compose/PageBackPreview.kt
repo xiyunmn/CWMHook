@@ -1,6 +1,7 @@
 package com.xiyunmn.cwmhook.core.compose
 
 import android.animation.ValueAnimator
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -9,6 +10,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.findViewTreeLifecycleOwner
 import androidx.navigationevent.NavigationEvent
 import kotlin.math.abs
@@ -54,9 +56,12 @@ internal class PageBackPreview(val canStart: () -> Boolean) {
             }
         }
         return Modifier.graphicsLayer {
-            translationX = size.width * .24f * progress
-            scaleX = 1f - .045f * abs(progress)
+            val distance = abs(progress)
+            translationX = size.width * .32f * progress
+            scaleX = 1f - .07f * distance
             scaleY = scaleX
+            clip = distance > 0f
+            if (clip) shape = RoundedCornerShape(24.dp * distance)
         }
     }
 }

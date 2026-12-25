@@ -19,6 +19,7 @@ import com.xiyunmn.cwmhook.feature.chapterbackup.ChapterBackupFeature
 import com.xiyunmn.cwmhook.feature.glassbar.GlassBarsFeature
 import com.xiyunmn.cwmhook.feature.library.LibraryActionsFeature
 import com.xiyunmn.cwmhook.feature.listening.ListeningFeature
+import com.xiyunmn.cwmhook.feature.performance.PerformanceFeature
 import com.xiyunmn.cwmhook.feature.readerbg.ReaderBackgroundFeature
 import com.xiyunmn.cwmhook.feature.rewardad.RewardAdSkipFeature
 import com.xiyunmn.cwmhook.feature.shelfsearch.ShelfSearchFeature
@@ -92,6 +93,7 @@ object HotReloadCoordinator {
         }
         // 此后旧代资源可能已释放。即使某一步失败，也要继续解除其他独立的监听和窗口。
         cleanup("chapter backup") { check(ChapterBackupFeature.prepareForHotReload()) }
+        cleanup("performance") { PerformanceFeature.prepareForHotReload() }
         cleanup("shelf search") { ShelfSearchFeature.prepareForHotReload() }
         cleanup("advanced search") { AdvancedSearchFeature.prepareForHotReload() }
         cleanup("listening") { ListeningFeature.prepareForHotReload() }

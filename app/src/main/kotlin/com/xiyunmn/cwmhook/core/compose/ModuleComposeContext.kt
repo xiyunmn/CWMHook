@@ -8,6 +8,7 @@ import android.content.res.AssetManager
 import android.content.res.Configuration
 import android.content.res.Resources
 import android.view.LayoutInflater
+import com.xiyunmn.cwmhook.BuildConfig
 import com.xiyunmn.cwmhook.R
 
 /** The module class loader and APK supply Compose resources. Window, input and identity stay with the host. */
@@ -41,7 +42,9 @@ internal class ModuleComposeContext private constructor(
             val source = ModuleComposeEnvironment.resources(activity.applicationContext)
             val host = activity.resources
             val resources = Resources(source.assets, host.displayMetrics, Configuration(host.configuration))
-            check(resources.getString(R.string.module_compose_identity) == "CWMHook.Compose.Resources")
+            // R8 可以把固定字符串内联，运行时还需验证宿主窗口实际使用的资源包。
+            check(resources.getResourcePackageName(R.string.module_compose_identity) == BuildConfig.APPLICATION_ID)
+            check(resources.getText(R.string.module_compose_identity) == "CWMHook.Compose.Resources")
             return ModuleComposeContext(activity, resources)
         }
     }

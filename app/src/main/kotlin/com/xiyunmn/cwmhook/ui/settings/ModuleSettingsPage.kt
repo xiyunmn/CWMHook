@@ -50,7 +50,6 @@ import com.xiyunmn.cwmhook.config.chapterbackup.ChapterBackupConfigStore
 import com.xiyunmn.cwmhook.config.readerbg.ReaderBackgroundConfig
 import com.xiyunmn.cwmhook.config.readerbg.ReaderBgNightPolicy
 import com.xiyunmn.cwmhook.config.readerfont.ReaderFontConfigStore
-import com.xiyunmn.cwmhook.config.startupopt.StartupOptimizeConfig
 import com.xiyunmn.cwmhook.config.startuptab.StartupTabConfigStore
 import com.xiyunmn.cwmhook.core.compose.ModuleGroup
 import com.xiyunmn.cwmhook.core.compose.ModuleHeader
@@ -86,6 +85,8 @@ internal class ModuleSettingsPage(
     private val chapterBackupUnlockAllowed: StateFlow<Boolean>,
     restoreState: RestoreState? = null,
     private val manualSignInRunning: StateFlow<Boolean>,
+    private val readBroadcastEnabled: () -> Boolean?,
+    private val canChangeBroadcast: () -> Boolean,
     private val onManualAutoSignIn: () -> Unit,
     private val onImportReaderFonts: () -> Unit,
     private val onChooseChapterBackupDirectory: () -> Unit,
@@ -300,6 +301,24 @@ internal class ModuleSettingsPage(
                     ReaderBackground(remember(generation) { session.saved.readerBackground })
                 } else if (page == Page.GlassBars) {
                     GlassBarControls(activity, theme, session, scrollState, menu)
+                } else if (page == Page.Performance) {
+                    PerformanceControls(session.performancePage, remember(generation) { draft.copy() }) { edit ->
+                        draft.edit()
+                        refresh()
+                    }
+                } else if (page == Page.Popups) {
+                    PopupControls(
+                        session.popupPage, remember(generation) { draft.copy() },
+                        onResume = ::syncBroadcast,
+                        onChange = { edit ->
+                            draft.popups = draft.popups.edit()
+                            refresh()
+                        },
+                        onBroadcastChanged = {
+                            draft.broadcastEnabled = it
+                            refresh()
+                        },
+                    )
                 } else {
                     val sortable = page == Page.BottomTab || page == Page.ReaderFont
                     Column(
@@ -315,6 +334,17 @@ internal class ModuleSettingsPage(
 
     private fun refresh() {
         revision++
+    }
+
+    private fun syncBroadcast() {
+        if (session.saving) return
+        session.popupPage.broadcastEditable = canChangeBroadcast()
+        if (draft.broadcastEnabled != session.saved.broadcastEnabled && session.popupPage.broadcastEditable) return
+        val value = readBroadcastEnabled()
+        if (value == draft.broadcastEnabled && value == session.saved.broadcastEnabled) return
+        session.saved.broadcastEnabled = value
+        draft.broadcastEnabled = value
+        refresh()
     }
 
     @Composable
@@ -365,8 +395,7 @@ internal class ModuleSettingsPage(
             Page.Diagnostics -> Diagnostics()
             Page.ChapterBackup -> ChapterBackup(generation)
             Page.ReaderFont -> ReaderFonts(generation, scrollState)
-            Page.Overview, Page.ReaderBackground, Page.GlassBars -> Unit
-            Page.StartupOptimize -> StartupOptimize(settings.startupOptimize)
+            Page.Overview, Page.ReaderBackground, Page.GlassBars, Page.Popups, Page.Performance -> Unit
             Page.BottomTab -> BottomTabSettings(
                 bottomTabState, bottomTabState.toConfig(), settings.startupTab, scrollState, ::toast, menu,
                 onStartupChanged = {
@@ -441,13 +470,6 @@ internal class ModuleSettingsPage(
                             icon = Lucide.drawable.lucide_ic_book_search,
                         ) {
                             draft.libraryTools = draft.libraryTools.copy(shelfSearch = it)
-                        }
-                        toggle(
-                            strings.getString(R.string.settings_hide_continue), null,
-                            settings.bookshelf.hideContinueReadingCard,
-                            icon = Lucide.drawable.lucide_ic_eye_off,
-                        ) {
-                            draft.bookshelf = draft.bookshelf.copy(hideContinueReadingCard = it)
                         }
                     }
                 }
@@ -534,12 +556,24 @@ internal class ModuleSettingsPage(
             item(key = "behavior") {
                 ModuleGroup(stringResource(R.string.settings_group_behavior)) {
                     CardListGroup {
-                        toggle(
-                            strings.getString(Page.StartupOptimize.titleRes), startupOptimizeSummary(),
-                            settings.startupOptimize.enabled,
-                            icon = Lucide.drawable.lucide_ic_rocket,
-                            onOpen = { render(Page.StartupOptimize) },
-                        ) { draft.startupOptimize = draft.startupOptimize.copy(enabled = it) }
+                        item {
+                            ArrowPreference(
+                                stringResource(Page.Performance.titleRes), modifier = Modifier.cancelMovedTaps(),
+                                startAction = settingsIcon(Lucide.drawable.lucide_ic_gauge),
+                                insideMargin = settingsRowInsets,
+                                summary = performanceSummary(settings),
+                                onClick = { render(Page.Performance) },
+                            )
+                        }
+                        item {
+                            ArrowPreference(
+                                stringResource(Page.Popups.titleRes), modifier = Modifier.cancelMovedTaps(),
+                                startAction = settingsIcon(Lucide.drawable.lucide_ic_message_square_off),
+                                insideMargin = settingsRowInsets,
+                                summary = stringResource(R.string.popup_summary),
+                                onClick = { render(Page.Popups) },
+                            )
+                        }
                         item {
                             BasicComponent(
                                 modifier = Modifier.cancelMovedTaps(),
@@ -867,36 +901,6 @@ internal class ModuleSettingsPage(
         draft.readerBackground.customItems.forEach { ReaderBackgroundImporter.discardDraftImage(activity, it.imagePath) }
     }
 
-    @Composable
-    private fun StartupOptimize(config: StartupOptimizeConfig) {
-        ModuleGroup("启动链路") {
-            CardListGroup {
-                toggle("跳过本站开屏", "跳过缓存广告或活动页", config.skipSelfSplash) {
-                    draft.startupOptimize = draft.startupOptimize.copy(skipSelfSplash = it)
-                }
-                toggle("跳过第三方开屏", "Tobid / WindMill", config.skipThirdPartySplash) {
-                    draft.startupOptimize = draft.startupOptimize.copy(skipThirdPartySplash = it)
-                }
-                toggle("禁用启动页预取", "停止下载下次开屏素材", config.disableStartPagePrefetch) {
-                    draft.startupOptimize = draft.startupOptimize.copy(disableStartPagePrefetch = it)
-                }
-                toggle("兜底跳过开屏页", "旧开屏页出现时立即走宿主跳转", config.skipAdvertisementActivity) {
-                    draft.startupOptimize = draft.startupOptimize.copy(skipAdvertisementActivity = it)
-                }
-            }
-        }
-        ModuleGroup("网络与任务") {
-            CardListGroup {
-                toggle("关闭网络详细日志", "减少网络请求的日志开销", config.disableNativeNetworkLog) {
-                    draft.startupOptimize = draft.startupOptimize.copy(disableNativeNetworkLog = it)
-                }
-                toggle("延后非首屏任务", "首屏稳定后检查版本和签到状态", config.delayAuxiliaryStartupTasks) {
-                    draft.startupOptimize = draft.startupOptimize.copy(delayAuxiliaryStartupTasks = it)
-                }
-            }
-        }
-    }
-
     private fun save(action: SettingsAction) {
         if (session.saving || closing) return
         if (action !is SettingsAction.SaveBackground) {
@@ -976,7 +980,8 @@ internal class ModuleSettingsPage(
 
     private fun resetDrafts() {
         discardTemporaryBackgrounds()
-        session.draft = ModuleSettingsDraft()
+        // 模块重置只清除自己的规则，宿主宝箱广播由用户单独选择。
+        session.draft = ModuleSettingsDraft(broadcastEnabled = session.saved.broadcastEnabled)
         bottomTabState = BottomTabPanelState.from(draft.bottomTab)
         toast("已恢复默认草稿，保存后生效")
         render(currentPage)
@@ -1003,21 +1008,6 @@ internal class ModuleSettingsPage(
             stringResource(R.string.settings_startup_page, label)
         }
         return stringResource(R.string.settings_bottom_tabs_summary, visible, total, target)
-    }
-
-    private fun startupOptimizeSummary(): String {
-        if (!draft.startupOptimize.enabled) {
-            return "未启用"
-        }
-        val enabledItems = listOf(
-            draft.startupOptimize.skipSelfSplash,
-            draft.startupOptimize.skipThirdPartySplash,
-            draft.startupOptimize.disableStartPagePrefetch,
-            draft.startupOptimize.skipAdvertisementActivity,
-            draft.startupOptimize.disableNativeNetworkLog,
-            draft.startupOptimize.delayAuxiliaryStartupTasks,
-        ).count { it }
-        return "已启用 $enabledItems/6 项"
     }
 
     private fun chapterBackupPathLabel(): String {
@@ -1169,7 +1159,8 @@ internal class ModuleSettingsPage(
         ChapterBackup(R.string.chapter_export_title),
         ReaderFont(R.string.settings_reader_font),
         ReaderBackground(R.string.reader_bg_title),
-        StartupOptimize(R.string.settings_startup_optimize),
+        Performance(R.string.performance_title),
+        Popups(R.string.popup_title),
         BottomTab(R.string.settings_bottom_tabs),
         GlassBars(R.string.settings_glass_bars),
     }

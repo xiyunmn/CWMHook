@@ -1,9 +1,8 @@
 package com.xiyunmn.cwmhook.ui.settings
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
@@ -39,26 +38,27 @@ internal fun SettingsSwitchRow(
     summary: String? = null,
     onOpen: (() -> Unit)? = null,
     startAction: (@Composable () -> Unit)? = null,
+    enabled: Boolean = true,
 ) {
-    if (onOpen != null) {
-        Row(
-            modifier = modifier.fillMaxWidth().cancelMovedTaps().padding(end = 16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            BasicComponent(
-                modifier = Modifier.weight(1f),
-                title = title,
-                summary = summary,
-                insideMargin = PaddingValues(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
-                startAction = startAction,
-                onClick = onOpen,
-                endActions = {
+    if (onOpen != null && enabled) {
+        BasicComponent(
+            modifier = modifier.cancelMovedTaps(),
+            title = title,
+            summary = summary,
+            insideMargin = settingsRowInsets,
+            startAction = startAction,
+            onClick = onOpen,
+            endActions = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     Icon(COUIIcons.Basic.ArrowRight, contentDescription = null, tint = COUITheme.colorScheme.labelTertiary)
-                },
-            )
-            VerticalDivider(Modifier.height(22.dp))
-            ModuleToggle(checked, onCheckedChange, Modifier.padding(start = 8.dp).semantics { contentDescription = title })
-        }
+                    VerticalDivider(Modifier.height(22.dp))
+                    ModuleToggle(checked, onCheckedChange, Modifier.semantics { contentDescription = title })
+                }
+            },
+        )
         return
     }
     val haptic = rememberCouiHaptic()
@@ -66,6 +66,7 @@ internal fun SettingsSwitchRow(
         modifier = modifier.cancelMovedTaps().semantics { toggleableState = ToggleableState(checked) },
         title = title,
         summary = summary,
+        enabled = enabled,
         insideMargin = settingsRowInsets,
         startAction = startAction,
         role = Role.Switch,
@@ -73,7 +74,7 @@ internal fun SettingsSwitchRow(
             onCheckedChange(!checked)
             haptic(CouiHapticEffect.Switch)
         },
-        endActions = { Switch(checked = checked, onCheckedChange = null) },
+        endActions = { Switch(checked = checked, onCheckedChange = null, enabled = enabled) },
     )
 }
 

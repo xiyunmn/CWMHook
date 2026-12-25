@@ -135,6 +135,13 @@ android {
 androidComponents {
     onVariants { variant ->
         val buildType = variant.buildType ?: "release"
+        if (buildType == "release") {
+            // 手动发行与分支 CI 共用这个变体，保留所有支持的 ABI。
+            check(variant.isMinifyEnabled && variant.shrinkResources)
+            variant.packaging.dex.useLegacyPackaging.set(true)
+            variant.packaging.jniLibs.useLegacyPackaging.set(true)
+            variant.androidResources.localeFilters.addAll("zh", "en")
+        }
         val moduleVersionName = versionNameForBuildType(buildType)
         variant.outputs.forEach { output ->
             output.versionName.set(moduleVersionName)
@@ -160,6 +167,7 @@ val validateModulePropVersion = tasks.register("validateModulePropVersion") {
     val nativeInit = xposed.file("native_init.list").asFile
     inputs.files(moduleProp, javaInit, nativeInit)
     inputs.property("baseVersionName", baseVersionName)
+    val expectedVersion = baseVersionName
 
     doLast {
         val entries = javaInit.readLines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }
@@ -169,7 +177,7 @@ val validateModulePropVersion = tasks.register("validateModulePropVersion") {
 
         val properties = Properties().apply { moduleProp.reader().use(::load) }
         val expected = mapOf(
-            "version" to baseVersionName,
+            "version" to expectedVersion,
             "minApiVersion" to "102",
             "targetApiVersion" to "102",
             "autoHotReload" to "true",

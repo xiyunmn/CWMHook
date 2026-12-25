@@ -12,6 +12,7 @@ import com.xiyunmn.cwmhook.core.runtime.HookDiagnostics
 import com.xiyunmn.cwmhook.core.runtime.HostProcessInspector
 import com.xiyunmn.cwmhook.feature.startupprobe.StartupNetworkTaskProbe
 import com.xiyunmn.cwmhook.feature.startupprobe.StartupTimelineProbe
+import com.xiyunmn.cwmhook.feature.startupprobe.StartupTaskPolicy
 import com.xiyunmn.cwmhook.host.CiweiMaoClasses
 import com.xiyunmn.cwmhook.host.CiweiMaoPackages
 import com.xiyunmn.cwmhook.plan.CiweiMaoHookPlanner
@@ -55,6 +56,7 @@ class CiweiMaoHookModule : XposedModule() {
             "Target package ready: package=${param.packageName}, " +
                 "process=$processName, classLoader=${param.classLoader}"
         )
+        StartupTaskPolicy.onColdStart()
         StartupTimelineProbe.mark("packageReady", processName)
         installStartupProbe()
         installer.install(CiweiMaoHookPlanner.packageReady, param.classLoader, "packageReady")
@@ -205,6 +207,7 @@ class CiweiMaoHookModule : XposedModule() {
             StartupTimelineProbe.configure(activity, "Activity.onCreate:$label")
             StartupTimelineProbe.mark("Activity.onCreate", label)
             if (activity.javaClass.name == CiweiMaoClasses.MAIN_FRAME_ACTIVITY) {
+                StartupTaskPolicy.onMainCreated(activity)
                 StartupTimelineProbe.dumpOnce("MainFrameActivity.onCreate")
             }
         }

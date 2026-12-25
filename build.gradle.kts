@@ -8,13 +8,15 @@ tasks.register("verifyArchitecture") {
     description = "Checks Xposed metadata and tracked files before publishing source."
     dependsOn(":app:validateModulePropVersion")
 
+    val root = layout.projectDirectory.asFile
+    val gitDirectory = root.resolve(".git")
     val trackedFiles = providers.exec {
-        workingDir(projectDir)
-        commandLine("git", "-c", "safe.directory=${projectDir.invariantSeparatorsPath}", "ls-files", "-z")
+        workingDir(root)
+        commandLine("git", "-c", "safe.directory=${root.invariantSeparatorsPath}", "ls-files", "-z")
     }.standardOutput.asText
 
     doLast {
-        if (!file(".git").exists()) return@doLast
+        if (!gitDirectory.exists()) return@doLast
 
         val forbiddenPrefixes = listOf(
             ".claude/",

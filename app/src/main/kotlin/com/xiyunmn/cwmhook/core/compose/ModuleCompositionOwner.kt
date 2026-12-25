@@ -95,7 +95,8 @@ internal class ModuleCompositionOwner(
     override val navigationEventDispatcher = NavigationEventDispatcher()
     var exitingOverlays = 0
     var pagePreview: PageBackPreview? = null
-    private val keyInput = DirectNavigationEventInput()
+    private val backInput = DirectNavigationEventInput()
+    private var platformBack: ModuleBackDispatcher? = null
     private var closed = false
     private var attached = false
     private var backKeyDown = false
@@ -138,8 +139,8 @@ internal class ModuleCompositionOwner(
                 if (!moveWindow) return
                 val progress = event.progress.coerceIn(0f, 1f)
                 val sign = if (event.swipeEdge == NavigationEvent.EDGE_RIGHT) -1f else 1f
-                content.translationX = sign * content.width * .14f * progress
-                content.scaleX = 1f - .05f * progress
+                content.translationX = sign * content.width * .22f * progress
+                content.scaleX = 1f - .075f * progress
                 content.scaleY = content.scaleX
             }
 
@@ -174,12 +175,14 @@ internal class ModuleCompositionOwner(
                 if (!closed && target != null && target.canStart()) target.settle()
             }
         })
-        if (Build.VERSION.SDK_INT >= 33) {
-            val platform = dialog.onBackInvokedDispatcher
-            val dispatcher = if (Build.VERSION.SDK_INT >= 34) ModuleBackDispatcher(v, platform) else platform
-            navigationEventDispatcher.addInput(OnBackInvokedDefaultInput(dispatcher))
+        navigationEventDispatcher.addInput(backInput)
+        if (Build.VERSION.SDK_INT >= 34) {
+            platformBack = ModuleBackDispatcher(v, dialog.onBackInvokedDispatcher, backInput, frame) {
+                exitingOverlays == 0 && (pagePreview?.canStart() ?: previewBack())
+            }
+        } else if (Build.VERSION.SDK_INT >= 33) {
+            navigationEventDispatcher.addInput(OnBackInvokedDefaultInput(dialog.onBackInvokedDispatcher))
         }
-        navigationEventDispatcher.addInput(keyInput)
         dialog.setOnKeyListener { _, code, event ->
             if (code != KeyEvent.KEYCODE_BACK) return@setOnKeyListener false
             when (event.action) {
@@ -187,7 +190,10 @@ internal class ModuleCompositionOwner(
                 KeyEvent.ACTION_UP -> {
                     val complete = backKeyDown && !event.isCanceled && !closed
                     backKeyDown = false
-                    if (complete) keyInput.backCompleted()
+                    if (complete) {
+                        if (Build.VERSION.SDK_INT >= 34) platformBack?.enableEdgeFallback()
+                        backInput.backCompleted()
+                    }
                 }
             }
             true
@@ -206,6 +212,8 @@ internal class ModuleCompositionOwner(
         if (attached) host.application.unregisterActivityLifecycleCallbacks(this)
         decor.removeOnAttachStateChangeListener(this)
         dialog.setOnKeyListener(null)
+        if (Build.VERSION.SDK_INT >= 34) runCatching { platformBack?.close() }
+        platformBack = null
         try {
             registry.currentState = Lifecycle.State.DESTROYED
         } finally {

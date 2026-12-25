@@ -5,11 +5,12 @@ import com.xiyunmn.cwmhook.feature.advancedsearch.AdvancedSearchFeature
 import com.xiyunmn.cwmhook.feature.autosignin.AutoSignInFeature
 import com.xiyunmn.cwmhook.feature.bottomtab.BottomTabFeature
 import com.xiyunmn.cwmhook.feature.bookdetail.BookDetailEnhanceFeature
-import com.xiyunmn.cwmhook.feature.bookshelf.BookshelfFeature
 import com.xiyunmn.cwmhook.feature.chapterbackup.ChapterBackupFeature
 import com.xiyunmn.cwmhook.feature.glassbar.GlassBarsFeature
 import com.xiyunmn.cwmhook.feature.library.LibraryActionsFeature
 import com.xiyunmn.cwmhook.feature.listening.ListeningFeature
+import com.xiyunmn.cwmhook.feature.performance.PerformanceFeature
+import com.xiyunmn.cwmhook.feature.popup.PopupFeature
 import com.xiyunmn.cwmhook.feature.readerbg.ReaderBackgroundFeature
 import com.xiyunmn.cwmhook.feature.readerfont.ReaderFontFeature
 import com.xiyunmn.cwmhook.feature.rewardad.RewardAdSkipFeature
@@ -27,8 +28,9 @@ internal object CiweiMaoHookPlanner {
         listOf(
             HookInstallEntry("statusbar", "状态栏", ImmersiveStatusBarFeature::install, ImmersiveStatusBarFeature::retryDeferredHooks),
             HookInstallEntry("bottomtab", "底栏", BottomTabFeature::install, BottomTabFeature::retryDeferredHooks),
-            HookInstallEntry("bookshelf", "书架浮层", BookshelfFeature::install, BookshelfFeature::retryDeferredHooks),
-            HookInstallEntry("startup", "启动优化", StartupOptimizeFeature::install, StartupOptimizeFeature::retryDeferredHooks, early = true),
+            HookInstallEntry(PopupFeature.ID, PopupFeature.LABEL, PopupFeature::install, PopupFeature::retryDeferredHooks),
+            HookInstallEntry("startup", "启动加速", StartupOptimizeFeature::install, StartupOptimizeFeature::retryDeferredHooks, early = true),
+            HookInstallEntry(PerformanceFeature.ID, PerformanceFeature.LABEL, PerformanceFeature::install, PerformanceFeature::retryDeferredHooks),
             HookInstallEntry("startuptab", "启动页", StartupTabFeature::install, StartupTabFeature::retryDeferredHooks),
             HookInstallEntry("readerfont", "阅读字体", ReaderFontFeature::install, ReaderFontFeature::retryDeferredHooks),
             HookInstallEntry("autosignin", "自动签到", AutoSignInFeature::install, AutoSignInFeature::retryDeferredHooks),

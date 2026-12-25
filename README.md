@@ -1,79 +1,96 @@
 # CWMHook
 
-CWMHook 是一款为刺猬猫阅读设计的 LSPosed 增强模块，提供高级搜索、第三方听书、阅读界面定制和自动签到等功能。
+[![Release](https://img.shields.io/github/v/release/Xposed-Modules-Repo/com.xiyunmn.cwmhook?style=flat-square&labelColor=334155&color=79c0ff&label=Release&logo=github&logoColor=white)](https://github.com/Xposed-Modules-Repo/com.xiyunmn.cwmhook/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/Xposed-Modules-Repo/com.xiyunmn.cwmhook/total?style=flat-square&labelColor=334155&color=6ee7b7&label=Downloads)](https://github.com/Xposed-Modules-Repo/com.xiyunmn.cwmhook/releases/latest)
+[![Stars](https://img.shields.io/github/stars/xiyunmn/CWMHook?style=flat-square&labelColor=334155&color=fcd34d&label=Stars)](https://github.com/xiyunmn/CWMHook/stargazers)
+[![License](https://img.shields.io/badge/License-GPL--3.0-cbd5e1?style=flat-square&labelColor=334155&color=cbd5e1)](LICENSE)
+[![Android 9.0+](https://img.shields.io/badge/Android-9.0%2B-86efac?style=flat-square&labelColor=334155&color=86efac&logo=android&logoColor=white)](#安装与入口)
+[![libxposed API 102](https://img.shields.io/badge/libxposed-API%20102-7dd3fc?style=flat-square&labelColor=334155&color=7dd3fc)](https://github.com/libxposed/api)
+[![Kotlin](https://img.shields.io/badge/Kotlin-c4b5fd?style=flat-square&labelColor=334155&color=c4b5fd&logo=kotlin&logoColor=white)](https://kotlinlang.org/)
 
-**适配刺猬猫阅读 2.9.371**，需要 Android 9（API 28）及以上系统和支持 libxposed API 102 的 LSPosed 2.x。
+CWMHook 是一款为**刺猬猫阅读**设计的 LSPosed 模块，支持书架搜索、高级搜索、第三方听书、阅读界面定制和自动签到。
 
-[下载模块](https://github.com/Xposed-Modules-Repo/com.xiyunmn.cwmhook/releases) · [反馈问题](https://github.com/xiyunmn/CWMHook/issues)
+当前版本 `2.0.0` · 适配刺猬猫阅读 `2.9.371`
 
-## 安装与设置
+[下载模块](https://github.com/Xposed-Modules-Repo/com.xiyunmn.cwmhook/releases/latest) · [查看源码](https://github.com/xiyunmn/CWMHook) · [反馈问题](https://github.com/xiyunmn/CWMHook/issues)
 
-1. 安装 CWMHook，在 LSPosed 中启用模块，作用域选择「刺猬猫阅读」。
+> [!CAUTION]
+> **免责声明**
+>
+> CWMHook 是独立开发的**非官方模块**，与刺猬猫阅读及其运营方无关，仅供学习、技术研究和个人设备功能增强使用。
+>
+> 使用模块可能导致**应用异常、数据损坏或账号风险**。请先备份重要数据，并遵守适用法律及平台规则。因违规或不当使用产生的责任由使用者自行承担。
+
+[安装与入口](#安装与入口) · [功能概览](#功能概览) · [章节导出](#章节导出) · [排查与反馈](#排查与反馈) · [致谢](#致谢)
+
+## 安装与入口
+
+请使用 **Android 9 或更高版本**，并安装支持 **libxposed API 102** 的 LSPosed 2.x。
+
+1. 安装 CWMHook，在 LSPosed 中启用模块，作用域勾选 **刺猬猫阅读**（`com.kuangxiangciweimao.novel`）。
 2. 强制停止刺猬猫阅读后重新打开。
 3. 在书架页或阅读页，**长按右上角的「更多」（···）** 进入模块设置。
-4. 调整选项后点击「保存并应用」。更改启动设置后，点击「保存并重启」。
+4. 修改后点「保存并应用」。调整启动选项或标有「重启后生效」的功能时，点「保存并重启」。
 
-## 主要功能
+> [!TIP]
+> 在「关于」中连续点按 **「版本信息」5 次** 可解锁隐藏功能。
 
-| 功能 | 说明 |
-| --- | --- |
-| 书架搜索 | 按书名或作者跨分组搜索本机书架，按分组和标签筛选结果。 |
-| 高级搜索 | 在站内搜索页按书名、作者、简介、标签、字数和更新时间等条件找书。关键词可留空，范围可只填一端。 |
-| 作品标签 | 在当前标签下搜索作品，在书籍详情页的目录下方查看标签。 |
-| 查看封面原图 | 在「书籍详情」中开启后，点按封面可全屏查看、缩放或保存原图。GIF 和动态 WebP 封面会自动播放。 |
-| 第三方听书 | 使用系统语音或在线朗读源，支持后台续听、段落跟读、调速和定时停止。 |
-| 阅读背景 | 为日间和夜间分别设置纯色或图片背景，支持裁剪、旋转和镜像。 |
-| 字体与插图 | 导入和管理本地字体，将正文插图保存到相册。 |
-| 界面定制 | 让状态栏跟随页面配色，开启详情页模糊顶栏，隐藏书架续读卡片。 |
-| 底栏设置 | 调整底栏标签的顺序和显隐，分别预览和设置主界面、详情页及目录页的悬浮底栏。 |
-| 启动与签到 | 设置默认启动页、跳过开屏广告、开启每日自动签到。 |
-| 章节导出 | 按卷或章节选择内容，保存为 EPUB 或 TXT，供个人备份。 |
+## 功能概览
 
-在「关于」中连续点击「版本信息」5 次可解锁隐藏功能。「每周宝箱免广告」位于「应用行为」。设备具备 Root 框架支持时，「阅读与听书」中还会显示「章节导出」。
+### 搜索与书架
 
-### 高级搜索
+- **书架搜索**　点「搜书架」，按书名或作者跨分组查找，再按分组或标签筛选。
+- **高级搜索**　点站内搜索框右侧的「高级」，按分类、标签、字数和更新时间等条件找书。关键词可留空，标签可设为「包含」「可包含」或「排除」。
+- **标签内搜索**　在当前标签下继续搜索作品。
 
-在「搜索与书架」中开启「高级搜索」，点站内搜索框右侧的「高级」进入。可以在「范围」「分类」「标签」「筛选」「排序」之间切换，选好后点「应用」。点「符合／已查」可展开各路径的查找进度。
+### 阅读与听书
 
-先选「包含」「可包含」或「排除」，再点标签。多个「包含」标签可选「全部符合」或「任一符合」。按匹配程度排序时，命中的「可包含」标签越多，作品越靠前。标签信息不足的作品可在「待核实」中查看。
+- **阅读背景**　日间和夜间可分别设置纯色或图片背景，支持裁剪、旋转和镜像。
+- **字体与插图**　导入、排序和切换本地字体，保存正文插图到相册。
+- **第三方听书**　开启后，点阅读页顶部的耳机图标，选择「CWMHook」。支持后台续听、跟读、调速和定时停止。
+- **音色库**　在播放页点「音色」试听或切换，选择「仅本书」或「默认音色」。进入音色库可搜索、收藏音色。
+- **朗读源**　在「音色库 → 管理来源」中选择本机语音引擎或添加在线服务。支持 IndexTTS、OpenAI 兼容接口、Azure Speech、小米 MiMo、Fish Audio、MiniMax、百炼和豆包语音。
 
-输入关键词后稍停即可搜索。首轮自动查找最多 1,000 本作品，结果分批显示。向下浏览时会提前加载下一批，也可以点开结果统计或滑到列表底部，选择「持续查找」。点红色「停止」可随时暂停。
+> [!NOTE]
+> 在线朗读会将正文发送给你确认的服务商。使用小米 MiMo 参考音频时，音频也会随正文发送。合成试听和朗读可能产生费用。
 
-### 第三方听书
+### 界面与导航
 
-在「阅读与听书」中开启「第三方听书」，点阅读页顶部的耳机图标，选择「CWMHook」或「刺猬猫原生」。使用 CWMHook 时，可从当前页开始或继续上次朗读。
+- **底栏布局与启动页**　长按拖动标签调整顺序，也可隐藏不常用的标签。点按预览中的标签即可设为启动页。
+- **悬浮底栏**　分别预览和调整主界面、书籍详情及目录页的液态玻璃效果。
+- **状态栏与书籍详情**　让状态栏跟随页面配色，开启详情页顶栏模糊，或在目录下方显示旧版作品标签。
+- **查看封面原图**　点按书籍详情页的封面即可放大或保存，支持 GIF 和动态 WebP。
 
-在阅读菜单、主界面、书籍详情等页面，点左侧悬浮播放器的封面进入听书页，下滑封面可收起。手动翻页或跳章时朗读继续，点「回原文」恢复跟读，点「从这里读」切换起点。拖动进度条可按本章预计时长定位。
+### 应用行为
 
-点播放页底部的「音色」打开快选面板，选择「仅本书」或「默认音色」。点播放图标可以试听，点音色名称切换。进入「音色库」后，可以按来源筛选、搜索和收藏音色。选中后再确认使用。
+- **性能优化**　按启动、网络、书架和阅读分别设置。可跳过开屏广告、优先显示书籍详情、合并重复请求，或在正文加载失败后原地重试。启动加速的六项设置下次启动生效。
+- **自动签到**　可开启每日自动签到，或点按开关旁的按钮立即签到。
+- **弹窗与引导**　可分别关闭活动推广、加书提醒、目录更新成功提示、新手教学和开启推送的提示。
+- **续读卡片**　在「弹窗与引导 → 首页」中选择「跟随宿主」「仅隐藏推广」或「全部隐藏」。
+- **全站广播**　在「弹窗与引导 → 提醒」中可选「阅读时隐藏」。开启「全局隐藏」会同步关闭刺猬猫的「宝箱广播」。
 
-「本机应用」列出已安装的 Android 语音引擎。像 CloneTTS 这类应用可以直接使用应用默认音色，也可从应用提供的列表中选择。在音色库点「管理来源」可添加来源、修改配置或管理关联音色。
+## 章节导出
 
-- 支持 IndexTTS-Server、OpenAI 兼容的标准语音和对话语音接口，以及 Azure Speech。自建服务可用本机或局域网 IP 地址连接。服务缺少音色目录时，可在对应来源下点「添加音色」填写 ID。
-- 小米 MiMo 可直接选用预置音色，也可用文字描述声音或导入 WAV、MP3 参考音频。参考音频保存在本机，每次合成时随文字发送给小米。
-- Fish Audio 支持音色库检索和官方链接导入。另支持 MiniMax、百炼 CosyVoice 和豆包语音。
-- 自定义朗读源支持文件、剪贴板导入及手动编辑，兼容直接返回音频的静态 HTTPS 模板。手机上运行的 HTTP 服务可用 `127.0.0.1` 或 `[::1]` 加端口接入。
+解锁后，在「阅读与听书 → 章节导出」中开启功能并选择保存目录。打开书籍目录，点「章节导出」，按卷或章节选择内容，保存为 **EPUB** 或 **TXT**。
 
-在线音色优先播放已有样音。合成试听会发送固定短句，可能产生费用。首次使用在线朗读时，会请你确认接收正文的服务。平台密钥加密保存在本机，朗读请求由刺猬猫进程发出。
+> [!WARNING]
+> **仅限个人备份。** 导出范围限于本人已合法取得阅读权限或已合法缓存的章节，供临时备份、离线阅读或数据迁移使用。购买、订阅和章节权限由刺猬猫阅读校验。
+>
+> 禁止传播、共享、售卖或制作盗版资源。请在导出后 **24 小时内删除相关文件**。长期阅读请通过官方渠道使用正版内容。
 
-系统媒体控件显示书名和当前朗读内容。Android 11 及以上允许刺猬猫发送通知后，还可展开听书通知切换章节、暂停、结束朗读或「查看原文」。后台续听取决于系统对刺猬猫的后台运行限制。
+## 排查与反馈
 
-## 问题反馈
+- **找不到设置入口**　核对应用版本、模块启用状态及作用域，强制停止刺猬猫阅读后重新打开。
+- **单项功能失效**　查看「诊断与日志 → 功能诊断」。需要日志时，开启「详细日志」并保存，再复现问题。
 
-如无法进入设置，请检查模块是否启用、作用域是否正确。单项功能异常时，可在「诊断与日志」中查看「功能诊断」。
+反馈时请注明刺猬猫阅读、CWMHook、Android 和 LSPosed 的版本，附上复现步骤与实际现象。截图和日志请先遮盖个人信息及密钥。**[提交问题 →](https://github.com/xiyunmn/CWMHook/issues)**
 
-请在反馈中注明刺猬猫阅读、CWMHook、Android 和 LSPosed 的版本，说明操作步骤和实际现象。提交截图或日志前，请遮盖个人信息。[提交问题](https://github.com/xiyunmn/CWMHook/issues)
+## 致谢
 
-## 使用与版权说明
+- **界面**　[Jetpack Compose](https://developer.android.com/compose) · [COUI](https://github.com/suqi8/coui)
+- **图标**　[Lucide](https://lucide.dev/)（[许可](app/src/main/resources/licenses/lucide-ISC.txt)）· [Compose Icons](https://github.com/composablehorizons/composeicons)（[许可](app/src/main/resources/licenses/compose-icons-MIT.txt)）· [Lobe Icons](https://github.com/lobehub/lobe-icons)（[许可](app/src/main/resources/licenses/lobe-icons-MIT.txt)）
+- **液态玻璃与动效**　[ForbidAd4TieBa](https://github.com/aikavvak12una/ForbidAd4TieBa) · [miuix](https://github.com/compose-miuix-ui/miuix) · [AndroidLiquidGlass](https://github.com/Kyant0/AndroidLiquidGlass) · [KernelSU](https://github.com/tiann/KernelSU) · [WeChat-LiquidGlass](https://github.com/liuran001/WeChat-LiquidGlass)（[第三方代码声明](app/src/main/resources/licenses/glass-notices.txt)）
 
-CWMHook 是独立开发的非官方模块，与刺猬猫阅读及其运营方无关。项目仅供学习、技术研究和个人设备功能增强使用。使用前请自行评估应用异常、数据损坏和账号风险，并备份重要数据。
+Copyright © 2026 xiyunmn
 
-章节导出仅限本人已合法取得阅读权限或已合法缓存的内容，供个人临时备份、离线阅读和数据迁移。购买、订阅和章节权限由刺猬猫阅读校验。禁止传播、共享、售卖或制作盗版资源。请在导出后 **24 小时内删除相关文件**，长期阅读请通过官方渠道使用正版内容。使用者须遵守适用法律法规和平台规则，并对不当使用造成的后果负责。
-
-## 致谢与许可
-
-模块界面使用 [Jetpack Compose](https://developer.android.com/compose) 和 [COUI](https://github.com/suqi8/coui)，部分图标来自 [Lucide](https://lucide.dev/)、[Compose Icons](https://github.com/composablehorizons/composeicons) 与 [Lobe Icons](https://github.com/lobehub/lobe-icons)。[Lucide 许可](app/src/main/resources/licenses/lucide-ISC.txt) · [Compose Icons 许可](app/src/main/resources/licenses/compose-icons-MIT.txt) · [Lobe Icons 许可](app/src/main/resources/licenses/lobe-icons-MIT.txt)
-
-悬浮底栏的绘制与动效参考或改编自 [ForbidAd4TieBa](https://github.com/aikavvak12una/ForbidAd4TieBa)、[miuix](https://github.com/compose-miuix-ui/miuix)、[AndroidLiquidGlass](https://github.com/Kyant0/AndroidLiquidGlass)、[KernelSU](https://github.com/tiann/KernelSU) 和 [WeChat-LiquidGlass](https://github.com/liuran001/WeChat-LiquidGlass)。感谢各项目的作者与贡献者。
-
-Copyright © 2026 xiyunmn。项目自有代码和素材采用 GPL-3.0-only 许可。分发或修改时请遵守许可条款，向接收者提供相应源代码与相同的许可权利。刺猬猫阅读、导出内容及其他第三方作品的权利归各自权利人所有。[开源许可](LICENSE) · [第三方代码声明](app/src/main/resources/licenses/glass-notices.txt)
+项目自有代码和素材采用 [GPL-3.0-only](LICENSE) 许可。分发或修改时请遵守许可条款，向接收者提供对应源代码及相同的许可权利。刺猬猫阅读、导出内容和其他第三方作品的权利归各自权利人所有。

@@ -14,7 +14,6 @@
     <string name="settings_tag_search">标签内搜索</string>
     <string name="settings_shelf_search">书架搜索</string>
     <string name="settings_shelf_search_summary">跨分组搜索书名或作者</string>
-    <string name="settings_hide_continue">隐藏续读卡片</string>
 
     <string name="settings_group_book_detail">书籍详情</string>
     <string name="settings_detail_blur">顶栏模糊</string>

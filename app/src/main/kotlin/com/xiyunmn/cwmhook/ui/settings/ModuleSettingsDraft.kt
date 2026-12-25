@@ -3,8 +3,6 @@ package com.xiyunmn.cwmhook.ui.settings
 import android.content.Context
 import com.xiyunmn.cwmhook.config.autosignin.AutoSignInConfig
 import com.xiyunmn.cwmhook.config.autosignin.AutoSignInConfigStore
-import com.xiyunmn.cwmhook.config.bookshelf.BookshelfConfig
-import com.xiyunmn.cwmhook.config.bookshelf.BookshelfConfigStore
 import com.xiyunmn.cwmhook.config.bottomtab.BottomTabConfig
 import com.xiyunmn.cwmhook.config.bottomtab.BottomTabConfigStore
 import com.xiyunmn.cwmhook.config.chapterbackup.ChapterBackupConfig
@@ -15,6 +13,10 @@ import com.xiyunmn.cwmhook.config.glassbar.GlassBarsConfig
 import com.xiyunmn.cwmhook.config.glassbar.GlassBarsConfigStore
 import com.xiyunmn.cwmhook.config.library.LibraryToolsConfig
 import com.xiyunmn.cwmhook.config.library.LibraryToolsConfigStore
+import com.xiyunmn.cwmhook.config.performance.PerformanceConfig
+import com.xiyunmn.cwmhook.config.performance.PerformanceConfigStore
+import com.xiyunmn.cwmhook.config.popup.PopupConfig
+import com.xiyunmn.cwmhook.config.popup.PopupConfigStore
 import com.xiyunmn.cwmhook.config.readerbg.ReaderBackgroundConfig
 import com.xiyunmn.cwmhook.config.readerbg.ReaderBackgroundConfigStore
 import com.xiyunmn.cwmhook.config.readerfont.ReaderFontConfig
@@ -31,7 +33,10 @@ import com.xiyunmn.cwmhook.ui.readerbg.BackgroundEditorState
 
 internal data class ModuleSettingsDraft(
     var statusBar: StatusBarConfig = StatusBarConfigStore.defaultConfig(),
-    var bookshelf: BookshelfConfig = BookshelfConfigStore.defaultConfig(),
+    var performance: PerformanceConfig = PerformanceConfig(),
+    var popups: PopupConfig = PopupConfig(),
+    // 宿主偏好只在打开弹窗设置时读取，空值表示尚未取得有效的原值。
+    var broadcastEnabled: Boolean? = null,
     var bottomTab: BottomTabConfig = BottomTabConfigStore.defaultConfig(),
     var glassBars: GlassBarsConfig = GlassBarsConfigStore.defaultConfig(),
     var readerFont: ReaderFontConfig = ReaderFontConfigStore.defaultConfig(),
@@ -47,7 +52,8 @@ internal data class ModuleSettingsDraft(
     companion object {
         fun readLocal(context: Context) = ModuleSettingsDraft(
             statusBar = StatusBarConfigStore.readLocal(context),
-            bookshelf = BookshelfConfigStore.readLocal(context),
+            performance = PerformanceConfigStore.readLocal(context),
+            popups = PopupConfigStore.readLocal(context),
             bottomTab = BottomTabConfigStore.readLocal(context),
             glassBars = GlassBarsConfigStore.readLocal(context),
             readerFont = ReaderFontConfigStore.readLocal(context),
@@ -85,6 +91,8 @@ internal class ModuleSettingsSession(
     var backgroundNightSlot: Boolean = false,
 ) {
     var draft = saved.copy()
+    val popupPage by lazy { PopupPageState() }
+    val performancePage by lazy { PerformancePageState() }
     var glassScene = ModuleSettingsGlassBarRows.Scene.MAIN
     var saving = false
     var backgroundEdit: BackgroundEditorState? = null

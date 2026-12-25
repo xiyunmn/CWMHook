@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="performance_title">性能优化</string>
+    <string name="performance_disabled">未启用</string>
+    <string name="performance_summary">已启用 %1$d/%2$d 项</string>
+
+    <string name="performance_tab_start">启动</string>
+    <string name="performance_master">启用启动加速</string>
+    <string name="performance_master_summary">仅控制下方六项，下次启动生效</string>
+    <string name="performance_self">跳过本站开屏</string>
+    <string name="performance_third">跳过第三方开屏</string>
+    <string name="performance_prefetch_ad">禁用开屏预取</string>
+    <string name="performance_prefetch_ad_summary">停止获取开屏素材及展示频次配置</string>
+    <string name="performance_fallback">跳过旧版开屏页</string>
+    <string name="performance_log">精简网络日志</string>
+    <string name="performance_log_summary">减少网络调试输出，保留错误日志</string>
+    <string name="performance_delay">延后非首屏任务</string>
+    <string name="performance_delay_summary">优先加载当前页面，再处理辅助请求</string>
+
+    <string name="performance_tab_network">网络</string>
+    <string name="performance_group_network">网络与恢复</string>
+    <string name="performance_refresh">联网后补查</string>
+    <string name="performance_refresh_summary">网络切换时暂缓书架自动查询，恢复后按需补查</string>
+    <string name="performance_stale_errors">减少过期网络提示</string>
+    <string name="performance_stale_errors_summary">忽略已离开页面或旧分组的自动刷新错误</string>
+    <string name="performance_reader_recovery">正文加载失败重试</string>
+    <string name="performance_reader_recovery_summary">加载失败后可在原页重试当前章</string>
+
+    <string name="performance_tab_shelf">书架</string>
+    <string name="performance_group_shelf">书架与详情</string>
+    <string name="performance_shelf_empty">加快返回书架</string>
+    <string name="performance_shelf_empty_summary">检查分组是否为空时仅读取一条记录</string>
+    <string name="performance_shelf_priority">优先加载当前分组</string>
+    <string name="performance_shelf_priority_summary">首次同步时错开其他分组的请求</string>
+    <string name="performance_detail">优先显示书籍详情</string>
+    <string name="performance_detail_summary">书籍信息就绪后即可操作，评论和榜单继续加载</string>
+
+    <string name="performance_tab_reader">阅读</string>
+    <string name="performance_group_reader">阅读与搜索</string>
+    <string name="performance_catalog">加快目录加载</string>
+    <string name="performance_catalog_summary">合并多卷目录的本地查询</string>
+    <string name="performance_bookmarks">合并重复书签请求</string>
+    <string name="performance_prefetch">减少相邻章节重复预取</string>
+    <string name="performance_search">精简搜索联想</string>
+    <string name="performance_search_summary">输入停顿后再查询，忽略旧关键词的结果</string>
+    <string name="performance_search_paging">优化搜索翻页</string>
+    <string name="performance_search_paging_summary">接近作品列表底部时自动加载下一页，失败后可上拉重试</string>
+</resources>

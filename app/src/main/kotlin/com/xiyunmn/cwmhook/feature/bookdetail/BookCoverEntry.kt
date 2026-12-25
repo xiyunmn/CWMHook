@@ -56,7 +56,7 @@ internal class BookCoverEntry(
             viewer.requestWindowFeature(Window.FEATURE_NO_TITLE)
             val window = checkNotNull(viewer.window)
             ModuleSystemBarWindows.mark(window)
-            window.setBackgroundDrawable(ColorDrawable(Color.BLACK))
+            window.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
             window.setWindowAnimations(0)
             val frame = ModuleSystemBarFrame(activity)
             frame.addView(moduleComposeView(activity) {

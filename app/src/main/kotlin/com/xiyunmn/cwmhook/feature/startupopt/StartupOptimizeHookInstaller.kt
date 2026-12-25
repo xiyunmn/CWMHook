@@ -2,6 +2,7 @@ package com.xiyunmn.cwmhook.feature.startupopt
 
 import android.app.Activity
 import android.os.Handler
+import android.os.Message
 import com.xiyunmn.cwmhook.config.startupopt.StartupOptimizeConfig
 import com.xiyunmn.cwmhook.config.startupopt.StartupOptimizeConfigStore
 import com.xiyunmn.cwmhook.core.XposedCompat
@@ -9,6 +10,8 @@ import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
 import com.xiyunmn.cwmhook.feature.startupprobe.StartupNetworkTaskProbe
 import com.xiyunmn.cwmhook.feature.startupprobe.StartupTimelineProbe
 import com.xiyunmn.cwmhook.host.CiweiMaoClasses
+import com.xiyunmn.cwmhook.host.performance.PerformanceHost
+import com.xiyunmn.cwmhook.host.performance.StartupHost
 import io.github.libxposed.api.XposedModule
 import java.lang.reflect.Field
 import java.lang.reflect.InvocationTargetException
@@ -18,7 +21,9 @@ import java.util.WeakHashMap
 
 object StartupOptimizeHookInstaller {
     private const val TAG = "CWMHook.StartupOptimize"
+    private const val WELCOME_CHECK = 11
     private const val THIRD_PARTY_SPLASH_MESSAGE = 12
+    private val checkingWelcome = ThreadLocal<Activity>()
 
     private val continuedWelcomeActivities = Collections.newSetFromMap(WeakHashMap<Activity, Boolean>())
     private val skippedAdvertisementActivities = Collections.newSetFromMap(WeakHashMap<Activity, Boolean>())
@@ -34,7 +39,7 @@ object StartupOptimizeHookInstaller {
 
     fun install(module: XposedModule, classLoader: ClassLoader) {
         installSplashHook(module, classLoader)
-        installWelcomeDelayedMessageHook(module)
+        installWelcomeDelayedMessageHook(module, classLoader)
         installWelcomeSplashHook(module, classLoader)
         installStartPagePrefetchHooks(module, classLoader)
         installAdvertisementFallbackHook(module, classLoader)
@@ -42,8 +47,8 @@ object StartupOptimizeHookInstaller {
     }
 
     fun retryDeferredHooks(module: XposedModule, classLoader: ClassLoader, reason: String) {
-        StartupNetworkTaskProbe.install(module, classLoader)
         if (allHooksInstalled()) {
+            StartupNetworkTaskProbe.install(module, classLoader)
             return
         }
         ModuleFileLogger.i(TAG, "Retry startup optimize hooks: $reason")
@@ -73,45 +78,35 @@ object StartupOptimizeHookInstaller {
         }
     }
 
-    private fun installWelcomeDelayedMessageHook(module: XposedModule) {
-        if (welcomeDelayedMessageHooked) {
+    private fun installWelcomeDelayedMessageHook(module: XposedModule, classLoader: ClassLoader) {
+        if (welcomeDelayedMessageHooked) return
+        val welcome = runCatching { StartupHost.Welcome(PerformanceHost(classLoader)) }.getOrElse {
+            ModuleFileLogger.w(TAG, "Welcome splash dispatch unavailable", it)
             return
         }
-        val method = runCatching {
-            Handler::class.java.getDeclaredMethod(
-                "sendEmptyMessageDelayed",
-                Int::class.javaPrimitiveType,
-                Long::class.javaPrimitiveType,
-            )
-        }.getOrElse { throwable ->
-            ModuleFileLogger.e(TAG, "Handler.sendEmptyMessageDelayed not found", throwable)
-            return
+        // 仅接管欢迎页已经选中的开屏分支，任务页和网页初始化仍由宿主处理。
+        val initHooked = XposedCompat.interceptProtective(module, welcome.initAd, "$TAG.WelcomeActivity.initAd") { chain ->
+            val activity = checkingWelcome.get() ?: return@interceptProtective chain.proceed()
+            checkingWelcome.remove()
+            if (continueWelcomeToMain(activity, "skip welcome ad initialization")) null else chain.proceed()
         }
-        val hooked = XposedCompat.interceptProtective(
-            module,
-            method,
-            "$TAG.WelcomeActivity.thirdPartyDelay",
+        if (!initHooked) return
+        welcomeDelayedMessageHooked = XposedCompat.interceptProtective(
+            module, welcome.dispatch, "$TAG.WelcomeActivity.handleMessage",
         ) { chain ->
+            val message = chain.getArg(0) as? Message
             val handler = chain.thisObject as? Handler
-            val what = chain.getArg(0) as? Int
-            if (handler?.javaClass?.name == CiweiMaoClasses.WELCOME_ACTIVITY_HANDLER &&
-                what == THIRD_PARTY_SPLASH_MESSAGE
-            ) {
-                val activity = outerActivity(handler)
-                val config = activity?.startupOptimizeConfig()
-                if (config?.shouldSkipThirdPartySplash() == true) {
-                    val delay = chain.getArg(1) as? Long
-                    if (continueWelcomeToMain(activity, "skip third-party splash delay=$delay")) {
-                        StartupTimelineProbe.mark("StartupOptimize.thirdPartyDelaySkipped", "delay=$delay")
-                        return@interceptProtective true
-                    }
-                }
+            if (handler == null || message?.what != WELCOME_CHECK) return@interceptProtective chain.proceed()
+            val page = welcome.activity(handler) ?: return@interceptProtective chain.proceed()
+            if (!page.startupOptimizeConfig().shouldSkipThirdPartySplash()) return@interceptProtective chain.proceed()
+            checkingWelcome.set(page)
+            try {
+                chain.proceed()
+            } finally {
+                checkingWelcome.remove()
+                // 宿主在 initTob 后排入 12 并更新开屏次数。已跳转时只撤销该 Handler 的展示消息。
+                if (page in continuedWelcomeActivities) handler.removeMessages(THIRD_PARTY_SPLASH_MESSAGE)
             }
-            chain.proceed()
-        }
-        if (hooked) {
-            welcomeDelayedMessageHooked = true
-            ModuleFileLogger.i(TAG, "WelcomeActivity third-party delay hook installed")
         }
     }
 
@@ -320,10 +315,6 @@ object StartupOptimizeHookInstaller {
         return runCatching {
             clazz.getDeclaredField(name).also { it.isAccessible = true }
         }.getOrNull()
-    }
-
-    private fun outerActivity(handler: Handler): Activity? {
-        return declaredField(handler.javaClass, "this$0")?.get(handler) as? Activity
     }
 
     private fun allHooksInstalled(): Boolean {

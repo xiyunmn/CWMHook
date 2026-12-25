@@ -7,6 +7,7 @@ import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.drawable.ColorDrawable
 import android.os.Build
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.Window
@@ -47,6 +48,26 @@ internal class ModuleSystemBarFrame(
     private var transparent = false
     private var darkStatusIcons = false
     private var darkNavigationIcons = false
+    internal var backGesture: ((MotionEvent) -> Boolean)? = null
+    private var trackingBack = false
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        val gesture = backGesture ?: return super.dispatchTouchEvent(event)
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) trackingBack = false
+        val handled = gesture(event)
+        if (!trackingBack && handled) {
+            // 方向确定前仍允许列表纵滑和普通点击。接管后只向原控件发一次取消。
+            trackingBack = true
+            val cancel = MotionEvent.obtain(event)
+            try {
+                cancel.action = MotionEvent.ACTION_CANCEL
+                super.dispatchTouchEvent(cancel)
+            } finally {
+                cancel.recycle()
+            }
+        }
+        return trackingBack || super.dispatchTouchEvent(event)
+    }
 
     init {
         setWillNotDraw(false)

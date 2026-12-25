@@ -4,12 +4,13 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import com.xiyunmn.cwmhook.config.autosignin.AutoSignInConfigStore
-import com.xiyunmn.cwmhook.config.bookshelf.BookshelfConfigStore
 import com.xiyunmn.cwmhook.config.bottomtab.BottomTabConfigStore
 import com.xiyunmn.cwmhook.config.chapterbackup.ChapterBackupConfigStore
 import com.xiyunmn.cwmhook.config.debug.DebugConfigStore
 import com.xiyunmn.cwmhook.config.glassbar.GlassBarsConfigStore
 import com.xiyunmn.cwmhook.config.library.LibraryToolsConfigStore
+import com.xiyunmn.cwmhook.config.performance.PerformanceConfigStore
+import com.xiyunmn.cwmhook.config.popup.PopupConfigStore
 import com.xiyunmn.cwmhook.config.readerfont.ReaderFontConfigStore
 import com.xiyunmn.cwmhook.config.rewardad.RewardAdSkipConfigStore
 import com.xiyunmn.cwmhook.config.startupopt.StartupOptimizeConfigStore
@@ -19,6 +20,7 @@ import com.xiyunmn.cwmhook.core.XposedCompat
 import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
 import com.xiyunmn.cwmhook.core.runtime.ModuleLifetime
 import com.xiyunmn.cwmhook.feature.readerbg.ReaderBackgroundImporter
+import com.xiyunmn.cwmhook.host.popup.BroadcastPopupHost
 import com.xiyunmn.cwmhook.ui.settings.ModuleSettingsDraft
 import com.xiyunmn.cwmhook.ui.settings.SettingsAction
 import com.xiyunmn.cwmhook.ui.settings.SettingsSaveResult
@@ -151,9 +153,15 @@ internal object ModuleSettingsSaver {
         saved.statusBar = changed(
             "状态栏", old.statusBar, old.statusBar.version, StatusBarConfigStore::readLocal, StatusBarConfigStore::writeLocal,
         ) { draft.statusBar.copy(version = it) }
-        saved.bookshelf = changed(
-            "隐藏续读卡片", old.bookshelf, old.bookshelf.version, BookshelfConfigStore::readLocal, BookshelfConfigStore::writeLocal,
-        ) { draft.bookshelf.copy(version = it) }
+        saved.popups = changed(
+            "弹窗与引导", old.popups, old.popups.version, PopupConfigStore::readLocal, PopupConfigStore::writeLocal,
+        ) { draft.popups.copy(version = it) }
+        val broadcast = draft.broadcastEnabled
+        if (broadcast != null && old.broadcastEnabled != null && broadcast != old.broadcastEnabled &&
+            commit("宝箱广播") { BroadcastPopupHost.writeEnabled(context, broadcast) }
+        ) {
+            saved.broadcastEnabled = broadcast
+        }
         saved.bottomTab = changed(
             "底栏", old.bottomTab, old.bottomTab.version, BottomTabConfigStore::readLocal, BottomTabConfigStore::writeLocal,
         ) { draft.bottomTab.copy(version = it) }
@@ -166,6 +174,10 @@ internal object ModuleSettingsSaver {
         saved.autoSignIn = changed(
             "自动签到", old.autoSignIn, old.autoSignIn.version, AutoSignInConfigStore::readLocal, AutoSignInConfigStore::writeLocal,
         ) { draft.autoSignIn.copy(version = it) }
+        saved.performance = changed(
+            "性能优化", old.performance, old.performance.version,
+            PerformanceConfigStore::readLocal, PerformanceConfigStore::writeLocal,
+        ) { draft.performance.copy(version = it) }
         saved.startupOptimize = changed(
             "启动加速", old.startupOptimize, old.startupOptimize.version, StartupOptimizeConfigStore::readLocal, StartupOptimizeConfigStore::writeLocal,
         ) { draft.startupOptimize.copy(version = it) }

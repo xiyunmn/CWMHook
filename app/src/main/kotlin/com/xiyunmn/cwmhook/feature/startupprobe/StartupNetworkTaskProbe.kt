@@ -34,26 +34,31 @@ object StartupNetworkTaskProbe {
     private var hookedNetUtils: Class<*>? = null
 
     @Volatile
-    private var startupConfig = StartupOptimizeConfigStore.defaultConfig()
+    internal var config = StartupOptimizeConfigStore.defaultConfig()
+        private set
 
     @Volatile
-    private var probeEnabled = false
-
-    @Volatile
-    private var lastConfigReadMs = 0L
+    internal var probeEnabled = false
+        private set
 
     fun configure(context: Context) {
-        val now = SystemClock.elapsedRealtime()
-        if (now - lastConfigReadMs < 1_500L) {
+        config = runCatching { StartupOptimizeConfigStore.readLocal(context) }
+            .getOrDefault(StartupOptimizeConfigStore.defaultConfig())
+        probeEnabled = runCatching { DebugConfigStore.readLocal(context).detailedFileLogEnabled }
+            .getOrDefault(false)
+    }
+
+    fun setDiagnostics(enabled: Boolean) {
+        if (probeEnabled == enabled) return
+        probeEnabled = enabled
+        if (!enabled) {
+            NetworkResponseProbe.clear()
             return
         }
-        lastConfigReadMs = now
-        startupConfig = runCatching {
-            StartupOptimizeConfigStore.readLocal(context)
-        }.getOrDefault(StartupOptimizeConfigStore.defaultConfig())
-        probeEnabled = runCatching {
-            DebugConfigStore.readLocal(context).detailedFileLogEnabled
-        }.getOrDefault(false)
+        // 只补装计时入口，网络日志精简仍遵循本次启动的配置。
+        val module = XposedCompat.module ?: return
+        val loader = hookedBaseTask?.classLoader ?: return
+        NetworkResponseProbe.install(module, loader, quiet = false)
     }
 
     fun install(module: XposedModule, classLoader: ClassLoader) {
@@ -62,9 +67,12 @@ object StartupNetworkTaskProbe {
         }
         installBaseTaskProbe(module, classLoader)
         installNetUtilsProbe(module, classLoader)
+        if (config.enabled && config.delayAuxiliaryStartupTasks) StartupTaskPolicy.install(module, classLoader)
+        NetworkResponseProbe.install(module, classLoader, config.enabled && config.disableNativeNetworkLog)
     }
 
     fun prepareForHotReload() {
+        NetworkResponseProbe.clear()
         hookedBaseTask = null
         hookedNetUtils = null
     }
@@ -75,26 +83,13 @@ object StartupNetworkTaskProbe {
         val executeMethod = runCatching {
             baseTaskClass.getDeclaredMethod("execute", Array<Any>::class.java).also { it.isAccessible = true }
         }.getOrNull() ?: return
-        val taskContextField = runCatching {
-            baseTaskClass.getDeclaredField("context").also { it.isAccessible = true }
-        }.getOrNull()
-
         val hooked = XposedCompat.interceptProtective(module, executeMethod, "$TAG.BaseTaskNew.execute") { chain ->
             HostLoadActivityTracker.onTaskScheduled()
+            if (!probeEnabled) return@interceptProtective chain.proceed()
             val task = chain.thisObject ?: return@interceptProtective chain.proceed()
-            runCatching { taskContextField?.get(task) as? Context }.getOrNull()?.let(::configure)
-            val config = startupConfig
-            if (!config.enabled && !probeEnabled) {
-                return@interceptProtective chain.proceed()
-            }
-
             val startMs = SystemClock.elapsedRealtime()
-            val scheduledMs = StartupTaskPolicy.consumeDelivery(task)
             val args = chain.getArg(0) as? Array<*>
-            val deferred = scheduledMs == null && StartupTaskPolicy.deferIfNeeded(
-                config, startMs - baseElapsedMs, startMs, task, executeMethod, args,
-            )
-            val result = if (deferred) null else chain.proceed()
+            val result = chain.proceed()
             if (probeEnabled && shouldLogTask(startMs)) {
                 // 观测失败不能让保护模式重新执行已经接管的调用。
                 runCatching {
@@ -103,10 +98,10 @@ object StartupNetworkTaskProbe {
                     logTask(
                         startMs = startMs,
                         taskName = taskName,
-                        category = if (deferred) "$category-delayed" else category,
+                        category = category,
                         args = args,
                         scheduleCostMs = SystemClock.elapsedRealtime() - startMs,
-                        caller = if (scheduledMs != null) "delayed:${startMs - scheduledMs}ms" else callerFromStack(),
+                        caller = callerFromStack(),
                     )
                 }
             }
@@ -189,8 +184,7 @@ object StartupNetworkTaskProbe {
 
         return XposedCompat.interceptProtective(module, method, "$TAG.NetUtils.isDisplayLog") { chain ->
             val requested = chain.getArg(0) as? Boolean
-            val config = startupConfig
-            if (requested == true && StartupTaskPolicy.suppressNativeLog(config)) {
+            if (requested == true && config.enabled && config.disableNativeNetworkLog) {
                 ModuleFileLogger.throttled(
                     key = "$TAG.disableNativeLog",
                     intervalMs = 60_000L,
@@ -218,20 +212,17 @@ object StartupNetworkTaskProbe {
         return XposedCompat.interceptProtective(module, method, "$TAG.NetUtils.$name") { chain ->
             HostLoadActivityTracker.onNetworkCallStarted()
             try {
-                val context = chain.getArg(0) as? Context
-                if (context != null) {
-                    configure(context)
-                }
                 if (!probeEnabled) {
                     return@interceptProtective chain.proceed()
                 }
 
                 val startMs = SystemClock.elapsedRealtime()
+                val startUptime = SystemClock.uptimeMillis()
                 val call = describeNetCall(method, chain.getArgs())
                 val caller = if (shouldPrepareCaller(startMs)) callerFromStack() else ""
                 val outcome = runCatching { chain.proceed() }
                 runCatching {
-                    logNetCallIfNeeded(startMs, call, caller, outcome.getOrNull() as? String, outcome.exceptionOrNull())
+                    logNetCallIfNeeded(startMs, startUptime, call, caller, outcome.getOrNull() as? String, outcome.exceptionOrNull())
                 }
                 outcome.getOrThrow()
             } finally {
@@ -254,6 +245,7 @@ object StartupNetworkTaskProbe {
 
     private fun logNetCallIfNeeded(
         startMs: Long,
+        startUptime: Long,
         call: String,
         caller: String,
         response: String?,
@@ -264,7 +256,7 @@ object StartupNetworkTaskProbe {
         val withinStartupWindow = ageMs <= STARTUP_WINDOW_MS && netLines.incrementAndGet() <= MAX_NET_LINES
         val ok = throwable == null && !response.isNullOrBlank() && !response.startsWith("herror")
         val message = "native request +${ageMs}ms $call cost=${costMs}ms ok=$ok " +
-            "bytes=${response?.length ?: 0} caller=${caller.ifBlank { "-" }}"
+            "uptime=${SystemClock.uptimeMillis() - startUptime}ms chars=${response?.length ?: 0} caller=${caller.ifBlank { "-" }}"
         if (withinStartupWindow) {
             ModuleFileLogger.i(TAG, message)
         } else if (costMs >= SLOW_NET_MS) {
@@ -306,17 +298,8 @@ object StartupNetworkTaskProbe {
                 val userType = args.getOrNull(3) as? Int
                 "$name subUrl=${subUrl ?: -1} userType=${userType ?: -1}"
             }
-            "trackS" -> {
-                val endpoint = (args.getOrNull(1) as? String).orEmpty()
-                "$name endpoint=${redactEndpoint(endpoint)}"
-            }
             else -> name
         }
-    }
-
-    private fun redactEndpoint(endpoint: String): String {
-        val noQuery = endpoint.substringBefore('?')
-        return noQuery.takeLast(96).ifBlank { "-" }
     }
 
     private fun taskCategory(className: String): String {

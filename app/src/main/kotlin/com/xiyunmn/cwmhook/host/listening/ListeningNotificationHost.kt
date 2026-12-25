@@ -246,7 +246,7 @@ internal class ListeningNotificationHost(
 
     private fun buttonBitmap(button: Button, night: Boolean) = bitmap(button.size, button.size) { paint ->
         translate(button.size / 2f, button.size / 2f)
-        paint.color = if (night) 0xfff3f6fb.toInt() else 0xff202c30.toInt()
+        paint.color = ink(night)
         when (button) {
             Button.PREVIOUS, Button.NEXT -> {
                 if (button == Button.PREVIOUS) scale(-1f, 1f)
@@ -254,7 +254,6 @@ internal class ListeningNotificationHost(
                 drawTriangle(-6.5f, 3.5f, paint)
             }
             Button.PLAY, Button.PAUSE -> {
-                paint.color = ink(night)
                 paint.style = Paint.Style.STROKE
                 paint.strokeWidth = 1.6f
                 drawCircle(0f, 0f, 15.5f, paint)
@@ -267,6 +266,7 @@ internal class ListeningNotificationHost(
                 }
             }
             Button.CLOSE -> {
+                paint.color = if (night) 0xfff3f6fb.toInt() else 0xff202c30.toInt()
                 paint.strokeWidth = 1.4f
                 paint.strokeCap = Paint.Cap.ROUND
                 drawLine(-4f, -4f, 4f, 4f, paint)
