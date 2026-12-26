@@ -20,6 +20,7 @@
     <string name="listening_player_timeline">本章朗读进度，已播 %1$s，预计总时长 %2$s</string>
     <string name="listening_player_catalog">目录</string>
     <string name="listening_player_speed">语速</string>
+    <string name="listening_player_rate">%1$s 语速</string>
     <string name="listening_player_voice">音色</string>
     <string name="listening_player_timer">定时</string>
     <string name="listening_player_original">回原文</string>

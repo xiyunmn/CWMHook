@@ -14,6 +14,11 @@ internal class SpeechMarkers(private val length: Int) {
     var sampleRate = 0
     private val queue = ArrayDeque<Marker>()
 
+    fun copy() = SpeechMarkers(length).also {
+        it.sampleRate = sampleRate
+        it.queue.addAll(queue)
+    }
+
     fun add(start: Int, end: Int, frame: Int) {
         val marker = when {
             start in 0 until end && end <= length && frame >= 0 -> Marker(frame, start, end)
@@ -54,7 +59,10 @@ internal class SpeechPlayback(
     private var rate = 1f
     private val update = Runnable { updateRange() }
 
-    fun prepare(file: File, playbackSpeed: Float, engineFile: Boolean = false, onReady: ((Long) -> Unit)? = null) {
+    fun prepare(
+        file: File, engineFile: Boolean = false, seekFraction: Double = 0.0,
+        onPrepared: (Long, Long) -> Unit,
+    ) {
         try {
             val media = MediaPlayer()
             player = media
@@ -70,24 +78,36 @@ internal class SpeechPlayback(
                     val duration = it.duration.toLong()
                     // 系统引擎输出的 WAV 必须有有效时长，损坏的文件交回同一个引擎直接朗读。
                     if (duration == 0L || engineFile && duration < 0L) return@setOnPreparedListener onFailure()
-                    if (onReady != null) {
-                        // 平台音频交给主线程判定是否仍可起播，准备完成本身不发声。
-                        onReady(duration)
-                    } else if (isCurrent()) {
-                        playAt(playbackSpeed)
-                        onStart(duration)
-                        updateRange()
+                    val offset = if (duration > 1L) (duration * seekFraction).toLong().coerceIn(0L, duration - 1) else 0L
+                    fun ready() {
+                        if (!isCurrent()) return
+                        onPrepared(duration, offset)
+                    }
+                    if (offset > 0L) {
+                        // 等待实际定位完成再起播，避免回退时先漏出一小段段首音频。
+                        it.setOnSeekCompleteListener { source ->
+                            source.setOnSeekCompleteListener(null)
+                            try { ready() } catch (_: Exception) { if (isCurrent()) onFailure() }
+                        }
+                        it.seekTo(offset, MediaPlayer.SEEK_CLOSEST)
+                    } else {
+                        ready()
                     }
                 } catch (_: Exception) {
                     if (isCurrent()) onFailure()
                 }
             }
             FileInputStream(file).use { media.setDataSource(it.fd) }
-            file.delete()
             media.prepareAsync()
         } catch (_: Exception) {
             if (isCurrent()) onFailure()
         }
+    }
+
+    fun startPrepared(playbackSpeed: Float, duration: Long) {
+        playAt(playbackSpeed)
+        onStart(duration)
+        updateRange()
     }
 
     /** 设置非零倍速会启动 Prepared 或 Paused 状态的播放器，仅在允许发声时调用。 */

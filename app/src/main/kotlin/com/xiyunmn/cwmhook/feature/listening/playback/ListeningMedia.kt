@@ -60,7 +60,7 @@ internal class ListeningMedia(
     private var state = PlaybackState.STATE_NONE
     private var timeline: ChapterTimeline? = null
     private var clip = 0L
-    private val lyrics = StringBuilder()
+    private var lyrics: SpokenLyrics? = null
     private var lastNotify = 0L
     private val postNotification = Runnable { deliverContent() }
     private var lastContent: MediaContent? = null
@@ -132,8 +132,9 @@ internal class ListeningMedia(
         chapter = chapterTitle
         segment = text
         line = text
-        lyrics.setLength(0)
-        if (colorOs && text.isNotEmpty()) appendLyric(text)
+        lyrics = if (colorOs && clock != null && text.isNotBlank()) {
+            SpokenLyrics(text).also { it.prepare(clock) }
+        } else null
     }
 
     fun setArtwork(image: Bitmap?, color: Int?) {
@@ -180,22 +181,11 @@ internal class ListeningMedia(
         publish(PlaybackState.STATE_PLAYING, 80L)
     }
 
-    private fun appendLyric(value: String) {
-        val ms = timeline?.position(SystemClock.elapsedRealtime()) ?: 0L
-        if (lyrics.isNotEmpty()) lyrics.appendLine()
-        lyrics.append(String.format(Locale.ROOT, "[%02d:%02d.%03d]", ms / 60_000, ms / 1000 % 60, ms % 1000))
-            .append(value)
-    }
-
     fun range(start: Int, end: Int) {
         if (state != PlaybackState.STATE_PLAYING || start !in 0 until end || end > segment.length) return
         val next = spokenLine(segment, start, end)
-        if (next.isBlank() || next == line) return
-        if (colorOs) {
-            // 首个词级回调将整段替换为首句。后续时间戳来自实际播放，不按字数推算。
-            if (line == segment) lyrics.setLength(0)
-            appendLyric(next)
-        }
+        val cueChanged = lyrics?.range(start, timeline?.position(SystemClock.elapsedRealtime()) ?: 0L) == true
+        if (next.isBlank() || next == line && !cueChanged) return
         line = next
         queueContent()
     }
@@ -205,7 +195,7 @@ internal class ListeningMedia(
         timeline?.pause(SystemClock.elapsedRealtime())
         if (reason != null || state == PlaybackState.STATE_BUFFERING) {
             segment = ""
-            lyrics.setLength(0)
+            lyrics = null
             line = reason ?: chapter.ifBlank { "已暂停" }
         }
         publish(PlaybackState.STATE_PAUSED)
@@ -247,21 +237,24 @@ internal class ListeningMedia(
         val artwork: Bitmap?,
         val original: PendingIntent?,
         val playing: Boolean,
+        val lyrics: String?,
     )
 
     private fun deliverContent() {
         if (closed || line.isBlank()) return
-        val content = MediaContent(clip, chapter, line, timeline?.duration, artwork, original, state != PlaybackState.STATE_PAUSED)
+        val content = MediaContent(clip, chapter, line, timeline?.duration, artwork, original,
+            state != PlaybackState.STATE_PAUSED, lyrics?.toString())
         if (lastContent != content) {
+            val refreshPlayer = lastContent?.copy(lyrics = content.lyrics) != content
             lastContent = content
             lastNotify = SystemClock.uptimeMillis()
-            metadata()
-            notifyPlayer()
+            metadata(content.lyrics)
+            if (refreshPlayer) notifyPlayer()
         }
         notifyChapter()
     }
 
-    private fun metadata() {
+    private fun metadata(cues: String?) {
         val data = MediaMetadata.Builder()
             .putString(MediaMetadata.METADATA_KEY_MEDIA_ID, "$action:$clip")
             .putString(MediaMetadata.METADATA_KEY_TITLE, book)
@@ -276,18 +269,17 @@ internal class ListeningMedia(
                 .putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, image)
                 .putBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON, image)
         }
-        if (colorOs) data.putString("lyricInfo", lyricInfo())
+        if (colorOs) data.putString("lyricInfo", lyricInfo(cues))
         runCatching { session.setMetadata(data.build()) }.onFailure {
             ModuleFileLogger.w("CWMHook.Listening", "Media metadata unavailable: " + it.javaClass.simpleName)
         }
     }
 
-    // ColorOS 的时间轴只覆盖本次合成片段。按实际范围回调记录换句时间，暂停时间不计入。
-    private fun lyricInfo(): String {
+    private fun lyricInfo(cues: String?): String {
         val payload = JSONObject().put("songName", book).put("artist", chapter)
             .put("songId", "$action:$clip").put("lyricType", 0).put("provider", app.packageName)
-        if (segment.isEmpty()) return payload.put("noLyric", true).put("noLyricReason", "idle").toString()
-        return payload.put("noLyric", false).put("lyric", lyrics.toString()).toString()
+        if (cues.isNullOrBlank()) return payload.put("noLyric", true).put("noLyricReason", "idle").toString()
+        return payload.put("noLyric", false).put("lyric", cues).toString()
     }
 
     private fun control(command: PlaybackCommand): PendingIntent {

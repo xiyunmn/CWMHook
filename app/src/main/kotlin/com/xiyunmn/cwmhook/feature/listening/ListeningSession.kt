@@ -260,10 +260,10 @@ internal class ListeningSession(
         end = selected.end
         remember()
         if (playing) speak(continuing) else {
-            playback.silence()
+            playback.silence(keepReplay = true)
             val timeline = checkNotNull(track).timeline
             timeline.locate(index, start)
-            playback.position(book.bookTitle, chapter.title, captionAt(index), timeline)
+            playback.position(book.bookTitle, chapter.title, captionAt(index).substring(start - selected.start), timeline)
             changed()
         }
     }
@@ -288,24 +288,25 @@ internal class ListeningSession(
         val base = current.start + from
         val content = checkNotNull(track)
         val timeline = content.timeline
-        // 只取这次载入并通过宿主授权的正文。跳转到相邻段也按重新定位处理。
-        val window = if (selected.profileId != null) {
+        timeline.locate(index, base)
+        val following = if (selected.profileId != null) {
             // 在会话线程截取时间轴快照，音频线程不读取正在校准的章节边界。
             val last = minOf(index + SpeechWindow.MAX_AHEAD, content.parts.lastIndex)
-            val following = (index + 1..last).map { next ->
+            (index + 1..last).map { next ->
                 SpeechWindow.Upcoming(content.text(content.parts[next]), timeline.segmentDuration(next))
             }
-            val readerId = book.readerId
-            val grants = store
-            SpeechWindow(index, following, continuing, onWaiting = changed) {
-                !XposedCompat.isRetiring() && ListeningReader.accountId() == readerId && grants.allowed(selected)
-            }
-        } else null
-        timeline.locate(index, base)
+        } else emptyList()
+        val readerId = book.readerId
+        val grants = store
+        val window = SpeechWindow(content, index, text, from, timeline.segmentFraction(),
+            following, continuing && selected.profileId != null, onWaiting = changed) {
+            !XposedCompat.isRetiring() && ListeningReader.accountId() == readerId &&
+                (!selected.remote || grants.allowed(selected))
+        }
         val request = ++generation
         started = false
         // 队列命中时沿用朗读状态，首个范围回调直接切换正文，避免每段闪一下“正在生成”。
-        if (window?.continuing != true) changed()
+        if (!window.continuing) changed()
         playback.speak(text.substring(from), selected, speed, book.bookTitle, chapter.title, timeline,
             window = window,
             onRange = { first, last ->

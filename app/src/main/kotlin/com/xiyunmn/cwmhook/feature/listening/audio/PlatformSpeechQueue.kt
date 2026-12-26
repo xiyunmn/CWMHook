@@ -20,15 +20,21 @@ import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
-/** 由会话从同一章截取。只有上一段自然播完时才能沿用上一个窗口。 */
+/** 一次已授权章节加载使用同一 scope。音频线程只读取定位时的快照。 */
 internal class SpeechWindow(
+    val scope: Any,
     val index: Int,
+    val fullText: String,
+    val from: Int,
+    val fraction: Double,
     val following: List<Upcoming>,
     val continuing: Boolean,
     val onWaiting: () -> Unit,
     val allowed: () -> Boolean,
 ) {
     class Upcoming(val text: String, val durationMs: Long)
+
+    fun isAllowed() = runCatching(allowed).getOrDefault(false)
 
     // 与 Media3 的缓冲时长换算一致。时间轴是 1× 时长，倍速越高，需提前准备的正文越多。
     fun aheadCount(rate: Float, silent: (Int) -> Boolean): Int {
@@ -56,9 +62,10 @@ internal class SpeechWindow(
 internal class PlatformSpeechQueue(
     private val app: Context,
     private val audio: Handler,
-    val voice: ListeningVoice,
+    private val voice: ListeningVoice,
     private val authorized: () -> Boolean,
     private val throttle: Throttle,
+    private val replay: SpeechReplay,
     private val temporaryFile: () -> File?,
 ) {
     // 由同一输出持有，手动定位不会绕过服务刚返回的等待时间。
@@ -68,7 +75,7 @@ internal class PlatformSpeechQueue(
         var serialUntil = 0L
     }
 
-    private class Part(val index: Int, val text: String) {
+    private class Part(val index: Int, val text: String, val estimatedMs: Long = 0L) {
         var request: Request? = null
         var ready: File? = null
         var silent = false
@@ -76,7 +83,7 @@ internal class PlatformSpeechQueue(
         var rejections = 0
     }
 
-    private class Receiver(val onReady: (File?) -> Unit, val onError: (String) -> Unit) {
+    private class Receiver(val onReady: (File?, Boolean) -> Unit, val onError: (String) -> Unit) {
         val since = SystemClock.elapsedRealtime()
     }
 
@@ -101,15 +108,67 @@ internal class PlatformSpeechQueue(
 
     private fun lookahead() = if (receiver == null) parts else parts.drop(1)
 
-    fun take(window: SpeechWindow, text: String, onReady: (File?) -> Unit, onError: (String) -> Unit): Boolean {
+    fun take(
+        window: SpeechWindow,
+        text: String,
+        cached: Boolean,
+        onReady: (File?, Boolean) -> Unit,
+        onError: (String) -> Unit,
+    ): Boolean {
         if (closed) return false
-        val first = parts.firstOrNull()
-        if (first != null && (first.index != window.index || first.text != text)) clear()
-        if (parts.isEmpty()) parts.addLast(Part(window.index, text))
+        if (!window.continuing || cached || parts.firstOrNull()?.index != window.index) {
+            // 同章定位复用重合的成品和在途请求，当前段优先，真正起播后再补后文。
+            audio.removeCallbacks(wake)
+            audio.removeCallbacks(expire)
+            started = false
+            val old = parts.associateByTo(linkedMapOf()) { it.index }
+            parts.clear()
+            if (!cached) {
+                val current = old[window.index]
+                if (current != null && current.problem == null && (current.text == window.fullText || current.text == text)) {
+                    parts.addLast(current)
+                    old.remove(window.index)
+                } else parts.addLast(Part(window.index, text))
+            }
+            window.following.forEachIndexed { offset, upcoming ->
+                val index = window.index + offset + 1
+                val part = old[index]
+                if (part != null && part.text == upcoming.text) {
+                    parts.addLast(part)
+                    old.remove(index)
+                } else parts.addLast(Part(index, upcoming.text, upcoming.durationMs))
+            }
+            // 快进跨过的已完成预取同样可供回听。只保存已知为整段的成功结果。
+            for (part in old.values) {
+                val file = part.ready
+                if (file != null && part.estimatedMs > 0L) {
+                    part.ready = null
+                    replay.keep(part.index, SpeechReplay.Clip(
+                        file, part.text, 0, 0.0, 1f, SpeechMarkers(part.text.length), part.estimatedMs,
+                    ))
+                }
+                discard(part)
+            }
+        }
         this.window = window
+        if (cached) {
+            receiver = null
+            return false
+        }
         receiver = Receiver(onReady, onError)
         pump()
         return receiver != null
+    }
+
+    fun reposition() {
+        paused = false
+        audio.post {
+            receiver = null
+            started = false
+            window = null
+            audio.removeCallbacks(wake)
+            audio.removeCallbacks(expire)
+        }
     }
 
     fun started(rate: Float) {
@@ -178,10 +237,12 @@ internal class PlatformSpeechQueue(
         val first = if (waiting) 1 else 0
         val depth = current.aheadCount(playbackRate) { parts.getOrNull(first + it)?.silent == true }
         for (offset in 0 until depth) {
+            val upcoming = current.following[offset]
             val part = parts.getOrNull(first + offset) ?: Part(
-                current.index + 1 + offset, current.following[offset].text,
+                current.index + 1 + offset, upcoming.text, upcoming.durationMs,
             ).also(parts::addLast)
             if (part.problem != null) return null
+            if (replay.hasFull(part.index, part.text)) continue
             if (!part.silent && part.ready == null && part.request == null) return part
         }
         return null
@@ -203,7 +264,8 @@ internal class PlatformSpeechQueue(
                     ModuleFileLogger.i("CWMHook.Speech", "queue=$sequence part=${first.index} waitMs=$waited rate=$playbackRate")
                 }
                 // 文件所有权只转交一次。只有播放器结束回调可以推进下一个窗口。
-                waiting.onReady(first.ready)
+                waiting.onReady(first.ready, first.text == window?.fullText)
+                if (window == null || closed) return
             }
         }
         if (paused || closed) return

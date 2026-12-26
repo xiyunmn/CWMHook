@@ -114,7 +114,7 @@ internal class ListeningPlayback(
     ) {
         val controls = media ?: return onFinish(startError)
         if (book == null && holdingPlatform) endPreview()
-        else stopOutput(continuing = book != null && window?.continuing == true)
+        else stopOutput(keepPlayer = book != null && window != null)
         try {
             if (!acquireAudio()) return onFinish("暂时无法使用音频，请稍后继续")
             if (book == null) {
@@ -195,16 +195,17 @@ internal class ListeningPlayback(
         return Resume.ACCEPTED
     }
 
-    private fun stopOutput(continuing: Boolean = false) {
+    private fun stopOutput(keepPlayer: Boolean = false) {
         endPreview()
         held = false
         speaking = false
         bookStarted = false
-        if (!continuing) player?.stop()
+        if (!keepPlayer) player?.stop()
     }
 
-    fun silence(reason: String? = null) {
-        stopOutput()
+    fun silence(reason: String? = null, keepReplay: Boolean = false) {
+        stopOutput(keepPlayer = keepReplay)
+        if (keepReplay) player?.park()
         pauseAudio(false)
         media?.pause(reason)
     }

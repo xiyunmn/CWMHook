@@ -11,6 +11,7 @@ import android.widget.ImageView
 import com.xiyunmn.cwmhook.core.hostui.HostActionUi
 import com.xiyunmn.cwmhook.core.hostui.HostSkinPalette
 import com.xiyunmn.cwmhook.host.bookshelf.ShelfCoverLoader
+import com.xiyunmn.cwmhook.host.listening.TransportGlyph
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -23,7 +24,7 @@ internal class ListeningTheme(context: Context) {
     val skin = if (night) context.getSharedPreferences("settings", Context.MODE_PRIVATE)
         .getString("skinType", "yellow") else host.skinKey
     val surface = if (night) 0xff242726.toInt() else host.rowBackground
-    val page = if (night) 0xff181b1a.toInt() else host.rowBackground
+    val page = if (night) 0xff181b1a.toInt() else host.mainBackground
     val text = if (night) 0xffedf0ee.toInt() else host.primaryText
     val sub = if (night) 0xffb2bbb6.toInt() else host.secondaryText
     val accent = if (!night) host.accent else when (skin) {
@@ -42,9 +43,9 @@ internal class ListeningTheme(context: Context) {
     val ripple = HostActionUi.withAlpha(text, 26)
     val soft = HostActionUi.withAlpha(accent, if (night) 38 else 32)
     val top = Color.rgb(
-        (Color.red(page) * 7 + Color.red(accent)) / 8,
-        (Color.green(page) * 7 + Color.green(accent)) / 8,
-        (Color.blue(page) * 7 + Color.blue(accent)) / 8,
+        (Color.red(page) * 15 + Color.red(accent)) / 16,
+        (Color.green(page) * 15 + Color.green(accent)) / 16,
+        (Color.blue(page) * 15 + Color.blue(accent)) / 16,
     )
 }
 
@@ -203,12 +204,8 @@ internal class ListeningIcon(context: Context, icon: PlayerIcon, color: Int, siz
                     canvas.drawRoundRect(rect, 2f, 2f, ink)
                 }
             }
-            PlayerIcon.PLAY -> triangle(canvas, 6.5f, 19.5f)
-            PlayerIcon.PAUSE -> {
-                ink.strokeWidth = 4.2f
-                canvas.drawLine(8f, 5.6f, 8f, 18.4f, ink)
-                canvas.drawLine(16f, 5.6f, 16f, 18.4f, ink)
-            }
+            PlayerIcon.PLAY -> TransportGlyph.PLAY.draw(canvas, ink, path)
+            PlayerIcon.PAUSE -> TransportGlyph.PAUSE.draw(canvas, ink, path)
             PlayerIcon.EXIT -> {
                 canvas.drawLine(6f, 6f, 18f, 18f, ink)
                 canvas.drawLine(18f, 6f, 6f, 18f, ink)
@@ -217,12 +214,8 @@ internal class ListeningIcon(context: Context, icon: PlayerIcon, color: Int, siz
                 canvas.drawLine(4f, 9f, 12f, 16f, ink)
                 canvas.drawLine(12f, 16f, 20f, 9f, ink)
             }
-            PlayerIcon.PREVIOUS, PlayerIcon.NEXT -> {
-                if (icon == PlayerIcon.PREVIOUS) canvas.scale(-1f, 1f, 12f, 12f)
-                triangle(canvas, 4.5f, 16f)
-                ink.strokeWidth = 3f
-                canvas.drawLine(20f, 5f, 20f, 19f, ink)
-            }
+            PlayerIcon.PREVIOUS -> TransportGlyph.PREVIOUS.draw(canvas, ink, path)
+            PlayerIcon.NEXT -> TransportGlyph.NEXT.draw(canvas, ink, path)
             PlayerIcon.BACK, PlayerIcon.FORWARD, PlayerIcon.CHEVRON -> {
                 if (icon == PlayerIcon.BACK) canvas.scale(-1f, 1f, 12f, 12f)
                 if (icon == PlayerIcon.CHEVRON) chevron(canvas, 9f) else {
@@ -276,14 +269,4 @@ internal class ListeningIcon(context: Context, icon: PlayerIcon, color: Int, siz
         canvas.drawLine(x + 6f, 12f, x, 18f, ink)
     }
 
-    private fun triangle(canvas: Canvas, start: Float, tip: Float) {
-        ink.style = Paint.Style.FILL_AND_STROKE
-        path.rewind()
-        path.moveTo(start, 5f)
-        path.lineTo(tip, 12f)
-        path.lineTo(start, 19f)
-        path.close()
-        canvas.drawPath(path, ink)
-        ink.style = Paint.Style.STROKE
-    }
 }

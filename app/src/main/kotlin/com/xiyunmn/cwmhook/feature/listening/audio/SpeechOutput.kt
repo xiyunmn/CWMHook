@@ -9,6 +9,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
 import com.xiyunmn.cwmhook.feature.listening.voice.DeviceEngine
 import com.xiyunmn.cwmhook.feature.listening.voice.ListeningVoice
 import com.xiyunmn.cwmhook.feature.listening.voice.OnlineSpeechRequest
@@ -28,6 +29,7 @@ internal class SpeechOutput(context: Context) {
     private val downloads = Executors.newSingleThreadExecutor { Thread(it, "CWMHook-SpeechDownload") }
     private val throttle = PlatformSpeechQueue.Throttle()
     private var queue: PlatformSpeechQueue? = null
+    private var replay: SpeechReplay? = null
     private val attributes = AudioAttributes.Builder()
         .setUsage(AudioAttributes.USAGE_MEDIA)
         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
@@ -49,16 +51,25 @@ internal class SpeechOutput(context: Context) {
         onDone: () -> Unit,
         onError: (String) -> Unit,
     ) {
-        if (window?.continuing != true || current != null || queue?.voice?.sameOutput(voice) != true) stop()
         if (released) return onError("朗读已结束")
+        if (window == null || replay?.matches(window, voice, speed) != true) {
+            stop()
+        } else if (!window.continuing || current != null) {
+            queue?.reposition()
+            detachSegment()
+        }
         if (text.isBlank()) return onError("当前片段没有可朗读的内容")
         if (!speed.isFinite()) return onError("朗读语速无效")
-        if (window != null && queue == null) {
-            queue = PlatformSpeechQueue(app, audio, voice, window.allowed, throttle, ::temporaryFile)
+        if (window != null && replay == null) {
+            val history = SpeechReplay(window.scope, voice, speed, audio)
+            replay = history
+            if (voice.profileId != null) {
+                queue = PlatformSpeechQueue(app, audio, voice, window.allowed, throttle, history, ::temporaryFile)
+            }
         }
-        val segment = Segment(text, voice, speed.coerceIn(0.5f, 3f), onStart, onRange, onDone, onError, queue)
+        val segment = Segment(text, voice, speed.coerceIn(0.5f, 3f), onStart, onRange, onDone, onError, queue, window, replay)
         current = segment
-        segment.start(window)
+        segment.start()
     }
 
     /** 平台语音从请求提交起即可暂停，其他来源仍只保留已开始播放的文件。 */
@@ -79,10 +90,18 @@ internal class SpeechOutput(context: Context) {
         return true
     }
 
+    fun park() {
+        queue?.reposition()
+        queue?.hold(true)
+        detachSegment()
+    }
+
     fun stop() {
         queue?.close()
         queue = null
         detachSegment()
+        replay?.let { history -> audio.post { history.clear() } }
+        replay = null
     }
 
     private fun detachSegment() {
@@ -131,6 +150,8 @@ internal class SpeechOutput(context: Context) {
         private val onDone: () -> Unit,
         private val onError: (String) -> Unit,
         private val buffered: PlatformSpeechQueue?,
+        private val window: SpeechWindow?,
+        private val history: SpeechReplay?,
     ) {
         private var deadline: Runnable? = null
         @Volatile private var timedOut = false
@@ -158,36 +179,48 @@ internal class SpeechOutput(context: Context) {
         private var directStarted = false
         @Volatile private var awaitingAudio: String? = null
         private var started = false
-        private val markers = SpeechMarkers(text.length)
+        private var markers = SpeechMarkers(text.length)
+        private var reusable: SpeechReplay.Clip? = null
+        private var initialPosition = 0L
         private val fileTimeout = Runnable {
             if (active && utterance != null && !direct) speakDirectly()
         }
         private val active get() = current === this && !finished
 
-        fun start(window: SpeechWindow?) {
-            if (buffered != null && window != null) {
-                // 队列对每次请求单独计时，等待限流解除期间不占用播放超时。
-                audio.post {
-                    if (!active) return@post
-                    val waiting = buffered.take(window, text, onReady = { output ->
+        fun start() {
+            if (buffered == null) {
+                if (voice.remote) watch(60_000L, "在线语音下载超时")
+                else watch(15_000L, "语音引擎初始化超时")
+            }
+            audio.post {
+                if (!active) return@post
+                if (window != null && !window.isAllowed()) {
+                    return@post finish(PlatformSpeechQueue.DENIED)
+                }
+                val cached = if (window != null) history?.take(window) else null
+                if (buffered != null && window != null) {
+                    val waiting = buffered.take(window, text, cached != null, onReady = { output, full ->
                         if (output == null) {
                             // Fish 无法朗读纯标点分隔行，走自然段末回调，保留已预取的后文。
                             finish()
                         } else if (active) {
                             file = output
-                            play(output)
+                            play(output, full = full)
                         } else output.delete()
                     }, onError = { finish(it) })
                     if (waiting && window.continuing) {
                         main.post { if (current === this && !paused && !finished) window.onWaiting() }
                     }
                 }
-            } else if (voice.remote) {
-                watch(60_000L, "在线语音下载超时")
-                audio.post { if (active) download() }
-            } else {
-                watch(15_000L, "语音引擎初始化超时")
-                audio.post { if (active) initialize() }
+                if (window != null && cached != null) {
+                    file = cached.file
+                    reusable = cached
+                    markers = cached.markers.copy()
+                    ModuleFileLogger.i("CWMHook.Speech", "part=${window.index} replay=true")
+                    play(cached.file, cached.playbackSpeed)
+                } else if (buffered == null) {
+                    if (voice.remote) download() else initialize()
+                }
             }
         }
 
@@ -262,7 +295,7 @@ internal class SpeechOutput(context: Context) {
                         remainingMs = if (duration > 0) {
                             ((duration - position).coerceAtLeast(0L) / rate.toDouble()).toLong() + 15_000L
                         } else playbackBudget(rate)
-                        if (initial) onStart(duration.coerceAtLeast(0L), rate)
+                        if (initial) onStart((duration - initialPosition).coerceAtLeast(0L), rate)
                     } else playingSince = SystemClock.uptimeMillis()
                     watch(remainingMs, "朗读音频播放超时")
                     onRange(rangeStart, rangeEnd)
@@ -324,8 +357,7 @@ internal class SpeechOutput(context: Context) {
         }
 
         private fun complete(error: String?) {
-            // 当前播放器到此结束。只有正文自然播完时下一段才能接管已合成的文件。
-            if (error == null && buffered != null) detachSegment() else stop()
+            if (error == null && window != null) detachSegment() else stop()
             if (error == null) onDone() else onError(error)
         }
 
@@ -506,8 +538,14 @@ internal class SpeechOutput(context: Context) {
             }
         }
 
-        private fun play(output: File, playbackSpeed: Float = 1f) {
+        private fun play(output: File, playbackSpeed: Float = 1f, full: Boolean = false) {
             main.post { if (current === this) watch(15_000L, "朗读音频加载超时") }
+            val sourceFrom = reusable?.from ?: if (full) 0 else window?.from ?: 0
+            val sourceFraction = reusable?.fraction ?: if (full) 0.0 else window?.fraction ?: 0.0
+            val skip = (window?.from ?: 0) - sourceFrom
+            val seekFraction = if (skip > 0 && window != null && sourceFraction < 1.0) {
+                (window.fraction - sourceFraction) / (1.0 - sourceFraction)
+            } else 0.0
             val playback = SpeechPlayback(
                 audio, attributes, markers,
                 isCurrent = { active && player != null },
@@ -520,24 +558,33 @@ internal class SpeechOutput(context: Context) {
                     // 系统合成和部分在线源已在音频里应用语速，纯本地倍速则由播放器实现。
                     playing(budget, (duration * speed.toDouble() / playbackSpeed).toLong())
                 },
-                onRange = ::report,
+                onRange = { first, last -> report((first - skip).coerceAtLeast(0), last - skip) },
                 onDone = { if (started) finish() else finish("朗读音频未开始播放") },
                 onFailure = {
+                    reusable = null
                     if (!started && !voice.remote) speakDirectly()
                     else finish("朗读音频无法播放，请检查语音来源")
                 },
             )
             player = playback
-            if (platform) {
-                playback.prepare(output, playbackSpeed) { duration ->
-                    main.post {
-                        if (!active) return@post
-                        preparedDuration = duration
-                        clearWatch()
-                        if (!paused) postControl(false)
-                    }
+            playback.prepare(output, engineFile = !voice.remote, seekFraction = seekFraction) { duration, offset ->
+                if (window != null && !window.isAllowed()) {
+                    return@prepare finish(PlatformSpeechQueue.DENIED)
                 }
-            } else playback.prepare(output, playbackSpeed, engineFile = !voice.remote)
+                if (window != null && duration > 0) {
+                    val cached = reusable
+                    if (cached != null) cached.durationMs = duration
+                    else reusable = SpeechReplay.Clip(output, window.fullText, sourceFrom, sourceFraction,
+                        playbackSpeed, markers.copy(), duration)
+                }
+                if (platform) main.post {
+                    if (!active) return@post
+                    initialPosition = offset
+                    preparedDuration = duration
+                    clearWatch()
+                    if (!paused) postControl(false)
+                } else playback.startPrepared(playbackSpeed, duration - offset)
+            }
         }
 
         private fun playbackBudget(rate: Float = speed) = 20_000L + (text.length * 1000L / rate).toLong()
@@ -577,7 +624,12 @@ internal class SpeechOutput(context: Context) {
             stopUtterance()
             runCatching { engine?.tts?.setOnUtteranceProgressListener(null) }
             if (engine?.ready == false || timedOut && !voice.remote) closeEngine()
-            file?.delete()
+            val clip = reusable
+            if (clip != null && window != null && history != null && !timedOut) {
+                history.keep(window.index, clip)
+            } else file?.delete()
+            reusable = null
+            file = null
         }
     }
 

@@ -177,8 +177,12 @@ internal class ListeningNotificationHost(
         setViewLayoutMargin(art, RemoteViews.MARGIN_BOTTOM, 0f, COMPLEX_UNIT_DIP)
     }
 
-    private enum class Button(val label: String, val size: Int) {
-        PREVIOUS("上一章", 16), PLAY("继续", 36), PAUSE("暂停", 36), NEXT("下一章", 16), CLOSE("结束朗读", 12)
+    private enum class Button(val label: String, val size: Int, val glyph: TransportGlyph?) {
+        PREVIOUS("上一章", 22, TransportGlyph.PREVIOUS),
+        PLAY("继续", 28, TransportGlyph.PLAY),
+        PAUSE("暂停", 28, TransportGlyph.PAUSE),
+        NEXT("下一章", 22, TransportGlyph.NEXT),
+        CLOSE("结束朗读", 12, null),
     }
 
     private fun mediaButton(button: Button, pending: PendingIntent) =
@@ -245,43 +249,18 @@ internal class ListeningNotificationHost(
     }
 
     private fun buttonBitmap(button: Button, night: Boolean) = bitmap(button.size, button.size) { paint ->
-        translate(button.size / 2f, button.size / 2f)
-        paint.color = ink(night)
-        when (button) {
-            Button.PREVIOUS, Button.NEXT -> {
-                if (button == Button.PREVIOUS) scale(-1f, 1f)
-                drawRoundRect(4.5f, -6.5f, 7f, 6.5f, 1f, 1f, paint)
-                drawTriangle(-6.5f, 3.5f, paint)
-            }
-            Button.PLAY, Button.PAUSE -> {
-                paint.style = Paint.Style.STROKE
-                paint.strokeWidth = 1.6f
-                drawCircle(0f, 0f, 15.5f, paint)
-                paint.style = Paint.Style.FILL
-                if (button == Button.PLAY) {
-                    drawTriangle(-4f, 6.5f, paint)
-                } else {
-                    drawRoundRect(-4.3f, -5.2f, -1.3f, 5.2f, .7f, .7f, paint)
-                    drawRoundRect(1.3f, -5.2f, 4.3f, 5.2f, .7f, .7f, paint)
-                }
-            }
-            Button.CLOSE -> {
-                paint.color = if (night) 0xfff3f6fb.toInt() else 0xff202c30.toInt()
-                paint.strokeWidth = 1.4f
-                paint.strokeCap = Paint.Cap.ROUND
-                drawLine(-4f, -4f, 4f, 4f, paint)
-                drawLine(-4f, 4f, 4f, -4f, paint)
-            }
+        if (button.glyph != null) {
+            scale(button.size / 24f, button.size / 24f)
+            paint.color = ink(night)
+            button.glyph.draw(this, paint, Path())
+        } else {
+            translate(button.size / 2f, button.size / 2f)
+            paint.color = if (night) 0xfff3f6fb.toInt() else 0xff202c30.toInt()
+            paint.strokeWidth = 1.4f
+            paint.strokeCap = Paint.Cap.ROUND
+            drawLine(-4f, -4f, 4f, 4f, paint)
+            drawLine(-4f, 4f, 4f, -4f, paint)
         }
-    }
-
-    private fun Canvas.drawTriangle(left: Float, right: Float, paint: Paint) {
-        drawPath(Path().apply {
-            moveTo(left, -6f)
-            lineTo(right, 0f)
-            lineTo(left, 6f)
-            close()
-        }, paint)
     }
 
     private fun progressBitmap(percent: Int, night: Boolean): Bitmap {

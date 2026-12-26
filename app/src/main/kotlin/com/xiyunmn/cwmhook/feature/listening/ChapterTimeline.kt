@@ -22,6 +22,19 @@ internal class ChapterTimeline(private val text: String, private val parts: List
 
     fun segmentDuration(index: Int): Long = boundaries[index + 1] - boundaries[index]
 
+    /** 朗读从段中开始时，字幕和播放器定位都按同一份正文权重换算。 */
+    fun clipTimeAt(chars: Int): Long {
+        val end = parts[index].end
+        val span = (weights[end] - weights[offset]).coerceAtLeast(1L)
+        val before = weights[(offset + chars).coerceIn(offset, end)] - weights[offset]
+        return clipStart + (boundaries[index + 1] - clipStart) * before / span
+    }
+
+    fun segmentFraction(): Double {
+        val before = weights[offset] - weights[parts[index].start]
+        return before.toDouble() / lengths[index]
+    }
+
     init {
         for ((i, ch) in text.withIndex()) {
             val ms = when {
