@@ -11,6 +11,7 @@ data class LibraryToolsConfig(
     val advancedSearch: Boolean = false,
     val listening: Boolean = false,
     val originalCover: Boolean = false,
+    val keepNightFollow: Boolean = true,
 )
 
 object LibraryToolsConfigStore {
@@ -23,6 +24,7 @@ object LibraryToolsConfigStore {
     private const val ADVANCED_SEARCH = "advanced_search"
     private const val LISTENING = "listening"
     private const val ORIGINAL_COVER = "original_cover"
+    private const val KEEP_NIGHT_FOLLOW = "keep_night_follow"
 
     // SharedPreferences 在 commit 返回之前就会更新内存，失败时继续使用上一次确认的值。
     @Volatile private var previous: LibraryToolsConfig? = null
@@ -39,6 +41,7 @@ object LibraryToolsConfigStore {
             advancedSearch = prefs.getBoolean(ADVANCED_SEARCH, false),
             listening = prefs.getBoolean(LISTENING, false),
             originalCover = prefs.getBoolean(ORIGINAL_COVER, false),
+            keepNightFollow = prefs.getBoolean(KEEP_NIGHT_FOLLOW, true),
         )
     }
 
@@ -53,6 +56,7 @@ object LibraryToolsConfigStore {
             .putBoolean(ADVANCED_SEARCH, config.advancedSearch)
             .putBoolean(LISTENING, config.listening)
             .putBoolean(ORIGINAL_COVER, config.originalCover)
+            .putBoolean(KEEP_NIGHT_FOLLOW, config.keepNightFollow)
             .commit()
         if (saved) previous = null
         return saved

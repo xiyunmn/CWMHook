@@ -51,6 +51,7 @@ internal val LocalHostSkin = staticCompositionLocalOf<HostSkinPalette> { error("
 internal fun moduleComposeView(
     activity: Activity,
     scaffold: Boolean = true,
+    edgeToEdge: Boolean = false,
     content: @Composable () -> Unit,
 ): ComposeView = ComposeView(ModuleComposeContext.create(activity)).apply {
     id = View.generateViewId()
@@ -79,12 +80,8 @@ internal fun moduleComposeView(
                         contentWindowInsets = WindowInsets(0, 0, 0, 0),
                         containerColor = Color.Transparent,
                     ) {
-                        val area = owner?.frame?.contentInsets
-                        val safe = if (area == null) WindowInsets.safeDrawing
-                            else WindowInsets(area.left, area.top, area.right, area.bottom)
-                        Box(Modifier.fillMaxSize().windowInsetsPadding(safe).consumeWindowInsets(WindowInsets.safeDrawing)) {
-                            content()
-                        }
+                        val bounds = Modifier.fillMaxSize()
+                        Box(if (edgeToEdge) bounds else bounds.moduleSafeDrawing()) { content() }
                     }
                 } else {
                     content()
@@ -92,6 +89,16 @@ internal fun moduleComposeView(
             }
         }
     }
+}
+
+/** 在页面的平移、裁切和背景之后应用安全区，系统栏下方也能参与同一次转场。 */
+@Composable
+internal fun Modifier.moduleSafeDrawing(): Modifier {
+    val owner = LocalView.current.findViewTreeLifecycleOwner() as? ModuleCompositionOwner
+    val area = owner?.frame?.contentInsets
+    val safe = if (area == null) WindowInsets.safeDrawing
+        else WindowInsets(area.left, area.top, area.right, area.bottom)
+    return windowInsetsPadding(safe).consumeWindowInsets(WindowInsets.safeDrawing)
 }
 
 private fun HostSkinPalette.colors() = (if (night) darkColorScheme() else lightColorScheme()).let { base ->

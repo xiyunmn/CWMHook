@@ -13,19 +13,49 @@ internal object HookDiagnostics {
     private var application = ""
     private var reload = ""
 
-    internal class FeatureStatus(val label: String) {
-        val methods = mutableSetOf<String>()
-        val missing = linkedMapOf<String, String>()
-        @Volatile var receivedCallback = false
-            private set
+    data class Snapshot(
+        val hostVersion: String,
+        val process: String,
+        val application: String,
+        val reload: String,
+        val features: List<Feature>,
+    )
+
+    data class Feature(
+        val label: String,
+        val entries: List<Entry>,
+        val missing: Map<String, String>,
+    ) {
+        val installed get() = entries.size
+        val receivedCallback = entries.any { it.receivedCallback }
+    }
+
+    data class Entry(val id: String, val receivedCallback: Boolean)
+
+    // 同一方法和角色重用已安装的回调。首次触发后，热路径只读一个标志。
+    internal class EntryStatus(val id: String) {
+        private val feature = installing.get()
+        @Volatile private var received = false
 
         fun onCallback() {
-            if (receivedCallback) return
-            synchronized(this) {
-                if (receivedCallback) return
-                receivedCallback = true
-                ModuleFileLogger.i(TAG, "First callback: $label")
-            }
+            if (received) return
+            received = true
+            feature?.logFirstCallback()
+        }
+
+        fun snapshot() = Entry(id, received)
+    }
+
+    private class FeatureStatus(val label: String) {
+        val methods = linkedMapOf<String, EntryStatus>()
+        val missing = linkedMapOf<String, String>()
+        private var logged = false
+
+        @Synchronized
+        fun logFirstCallback() {
+            if (logged) return
+            logged = true
+            ModuleFileLogger.i(TAG, "First callback: $label")
         }
     }
 
@@ -54,23 +84,21 @@ internal object HookDiagnostics {
 
     fun end() = installing.remove()
 
-    fun current(): FeatureStatus? = installing.get()
-
-    fun installed(id: String) {
-        val status = current() ?: return
+    fun installed(entry: EntryStatus) {
+        val status = installing.get() ?: return
         synchronized(entries) {
-            status.methods.add(id)
-            status.missing.remove(id)
+            status.methods[entry.id] = entry
+            status.missing.remove(entry.id)
         }
     }
 
     fun unavailable(target: String, reason: String) {
-        val status = current() ?: return
+        val status = installing.get() ?: return
         synchronized(entries) { status.missing[target] = reason }
     }
 
     fun resolved(target: String) {
-        val status = current() ?: return
+        val status = installing.get() ?: return
         synchronized(entries) { status.missing.remove(target) }
     }
 
@@ -78,22 +106,9 @@ internal object HookDiagnostics {
         synchronized(entries) { reload = message }
     }
 
-    fun summary(): String = synchronized(entries) {
-        buildString {
-            appendLine("宿主 $hostVersion")
-            appendLine("进程 $process")
-            appendLine("入口 $application")
-            if (reload.isNotBlank()) appendLine(reload)
-            for (status in entries.values) {
-                append(status.label).append(" · ")
-                append(if (status.methods.isEmpty()) "无已安装入口" else "已安装 ${status.methods.size} 项")
-                if (status.receivedCallback) append("，收到回调")
-                appendLine()
-                for ((target, reason) in status.missing) {
-                    val name = target.substringBefore('(').substringAfterLast('|').substringAfterLast('.')
-                    appendLine("  $name · $reason")
-                }
-            }
-        }.trimEnd()
+    fun snapshot(): Snapshot = synchronized(entries) {
+        Snapshot(hostVersion, process, application, reload, entries.values.map { status ->
+            Feature(status.label, status.methods.values.map { it.snapshot() }, status.missing.toMap())
+        })
     }
 }

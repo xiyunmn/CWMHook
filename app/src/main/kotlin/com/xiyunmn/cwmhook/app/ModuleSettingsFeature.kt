@@ -20,6 +20,7 @@ import com.xiyunmn.cwmhook.feature.library.LibraryActionsFeature
 import com.xiyunmn.cwmhook.feature.listening.ListeningFeature
 import com.xiyunmn.cwmhook.feature.performance.PerformanceFeature
 import com.xiyunmn.cwmhook.feature.popup.PopupFeature
+import com.xiyunmn.cwmhook.feature.settings.ThemeColorFeature
 import com.xiyunmn.cwmhook.feature.readerbg.ReaderBackgroundFeature
 import com.xiyunmn.cwmhook.feature.readerfont.ReaderFontFeature
 import com.xiyunmn.cwmhook.feature.settings.ModuleSettingsEntryResolver
@@ -287,6 +288,7 @@ object ModuleSettingsFeature {
         }
         val before = old.libraryTools
         val after = saved.libraryTools
+        if (before.keepNightFollow != after.keepNightFollow) ThemeColorFeature.enabled = after.keepNightFollow
         if (before.advancedSearch != after.advancedSearch) applySetting("advanced search") {
             AdvancedSearchFeature.applyRuntimeConfig()
         }

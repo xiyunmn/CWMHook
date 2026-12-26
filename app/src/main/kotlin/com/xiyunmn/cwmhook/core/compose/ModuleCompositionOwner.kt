@@ -95,6 +95,7 @@ internal class ModuleCompositionOwner(
     override val navigationEventDispatcher = NavigationEventDispatcher()
     var exitingOverlays = 0
     var pagePreview: PageBackPreview? = null
+    private val backMotion = frame?.let(::ModuleBackMotion)
     private val backInput = DirectNavigationEventInput()
     private var platformBack: ModuleBackDispatcher? = null
     private var closed = false
@@ -118,7 +119,6 @@ internal class ModuleCompositionOwner(
         attached = true
         ModuleComposeEnvironment.attached(this)
         host.application.registerActivityLifecycleCallbacks(this)
-        val content = v.findViewById<View>(android.R.id.content) ?: v
         // 先注册页面，再挂载子树。COUI 弹层优先接收同一 dispatcher 上的手势与按键。
         navigationEventDispatcher.addHandler(object : NavigationEventHandler<NavigationEventInfo>(NavigationEventInfo.None, true) {
             private var page: PageBackPreview? = null
@@ -126,59 +126,59 @@ internal class ModuleCompositionOwner(
             private var dismissIme = false
 
             override fun onBackStarted(event: NavigationEvent) {
+                if (frame?.backFinishing == true) return
                 dismissIme = Build.VERSION.SDK_INT >= 30 && v.rootWindowInsets?.isVisible(WindowInsets.Type.ime()) == true
                 if (dismissIme || exitingOverlays > 0) return
                 page = pagePreview?.takeIf { it.canStart() }
                 moveWindow = pagePreview == null && previewBack()
-                if (moveWindow) content.animate().cancel()
-                onBackProgressed(event)
+                if (moveWindow || page != null) backMotion?.start(page, event)
             }
 
             override fun onBackProgressed(event: NavigationEvent) {
-                page?.update(event)
-                if (!moveWindow) return
-                val progress = event.progress.coerceIn(0f, 1f)
-                val sign = if (event.swipeEdge == NavigationEvent.EDGE_RIGHT) -1f else 1f
-                content.translationX = sign * content.width * .22f * progress
-                content.scaleX = 1f - .075f * progress
-                content.scaleY = content.scaleX
+                if (moveWindow || page != null) backMotion?.update(event)
             }
 
             override fun onBackCancelled() {
                 dismissIme = false
-                page?.settle()
+                if (moveWindow || page != null) backMotion?.cancel()
                 page = null
-                if (moveWindow) {
-                    content.animate().translationX(0f).scaleX(1f).scaleY(1f).setDuration(170L).start()
-                    moveWindow = false
-                }
+                moveWindow = false
             }
 
             override fun onBackCompleted() {
-                if (closed || !dialog.isShowing) return
+                if (closed || !dialog.isShowing || frame?.backFinishing == true) return
                 if (dismissIme && Build.VERSION.SDK_INT >= 30) {
                     dismissIme = false
                     v.windowInsetsController?.hide(WindowInsets.Type.ime())
                     return
                 }
                 val target = page
-                if (exitingOverlays > 0 || target != null && (target !== pagePreview || !target.canStart()) ||
-                    moveWindow && !previewBack()
-                ) {
+                val windowExit = moveWindow
+                fun valid(): Boolean = !closed && dialog.isShowing && exitingOverlays == 0 &&
+                    (target == null || target === pagePreview && target.canStart()) &&
+                    (!windowExit || pagePreview == null && previewBack())
+                if (!valid()) {
                     onBackCancelled()
                     return
                 }
                 page = null
                 moveWindow = false
-                onBack()
-                // 已返回的页面保留最后一帧位移，由退场动画接手。只有仍停在原页才复位。
-                if (!closed && target != null && target.canStart()) target.settle()
+                if (backMotion == null || !windowExit && target == null) {
+                    onBack()
+                    return
+                }
+                backMotion.finish {
+                    if (valid()) {
+                        if (windowExit && frame?.backFinishing == true) dialog.window?.setWindowAnimations(0)
+                        onBack()
+                    } else target?.reset()
+                }
             }
         })
         navigationEventDispatcher.addInput(backInput)
         if (Build.VERSION.SDK_INT >= 34) {
             platformBack = ModuleBackDispatcher(v, dialog.onBackInvokedDispatcher, backInput, frame) {
-                exitingOverlays == 0 && (pagePreview?.canStart() ?: previewBack())
+                frame?.backFinishing != true && exitingOverlays == 0 && (pagePreview?.canStart() ?: previewBack())
             }
         } else if (Build.VERSION.SDK_INT >= 33) {
             navigationEventDispatcher.addInput(OnBackInvokedDefaultInput(dialog.onBackInvokedDispatcher))
@@ -207,6 +207,7 @@ internal class ModuleCompositionOwner(
         if (closed) return
         closed = true
         backKeyDown = false
+        backMotion?.reset()
         pagePreview = null
         ModuleComposeEnvironment.detached(this)
         if (attached) host.application.unregisterActivityLifecycleCallbacks(this)
@@ -225,6 +226,14 @@ internal class ModuleCompositionOwner(
                 decor.setViewTreeLifecycleOwner(null)
             }
         }
+    }
+
+    fun dismissWithSlide() {
+        if (closed || frame == null || backMotion == null || frame.backFinishing ||
+            !frame.isAttachedToWindow || frame.width == 0
+        ) return dismiss()
+        dialog.window?.setWindowAnimations(0)
+        backMotion.exitWindow(::dismiss)
     }
 
     fun dismiss() {
@@ -250,6 +259,7 @@ internal class ModuleCompositionOwner(
     override fun onActivityPaused(activity: Activity) {
         if (activity === host && !closed) {
             backKeyDown = false
+            if (frame?.backFinishing != true) backMotion?.reset()
             registry.currentState = Lifecycle.State.CREATED
         }
     }

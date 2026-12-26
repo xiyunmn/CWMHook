@@ -21,7 +21,7 @@ object XposedCompat {
 
     private val registrationLock = Any()
     // Executable equality includes the declaring Class, so distinct host loaders cannot alias.
-    private val installed = mutableMapOf<Executable, MutableSet<String>>()
+    private val installed = mutableMapOf<Executable, MutableMap<String, HookDiagnostics.EntryStatus>>()
     private var replacement: Replacement? = null
 
     private class Replacement(handles: List<XposedInterface.HookHandle>) {
@@ -121,11 +121,13 @@ object XposedCompat {
         }
     }
 
-    fun findClassOrNull(name: String, classLoader: ClassLoader): Class<*>? {
+    fun findClassOrNull(name: String, classLoader: ClassLoader, optional: Boolean = false): Class<*>? {
         return try {
             Class.forName(name, false, classLoader).also { HookDiagnostics.resolved(name) }
         } catch (failure: Throwable) {
-            HookDiagnostics.unavailable(name, failure.javaClass.simpleName)
+            if (!optional || failure !is ClassNotFoundException) {
+                HookDiagnostics.unavailable(name, failure.javaClass.simpleName)
+            }
             null
         }
     }
@@ -137,15 +139,16 @@ object XposedCompat {
         hooker: XposedInterface.Hooker,
     ): Boolean = synchronized(registrationLock) {
         if (retiring) return false
-        val id = hookId(feature, executable)
-        if (installed[executable]?.contains(feature) == true) {
-            HookDiagnostics.installed(id)
+        val existing = installed[executable]?.get(feature)
+        if (existing != null) {
+            HookDiagnostics.installed(existing)
             return true
         }
-        val status = HookDiagnostics.current()
+        val id = hookId(feature, executable)
+        val status = HookDiagnostics.EntryStatus(id)
         val guarded = XposedInterface.Hooker { chain ->
             if (retiring) return@Hooker chain.proceed()
-            status?.onCallback()
+            status.onCallback()
             hooker.intercept(chain)
         }
         val batch = replacement
@@ -161,8 +164,8 @@ object XposedCompat {
                     .intercept(guarded)
                 if (batch != null) batch.added++
             }
-            installed.getOrPut(executable) { mutableSetOf() }.add(feature)
-            HookDiagnostics.installed(id)
+            installed.getOrPut(executable) { mutableMapOf() }[feature] = status
+            HookDiagnostics.installed(status)
             true
         } catch (failure: Throwable) {
             if (batch != null) batch.failures++

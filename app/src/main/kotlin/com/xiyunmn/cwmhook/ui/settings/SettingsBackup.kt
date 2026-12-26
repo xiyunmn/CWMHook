@@ -68,7 +68,10 @@ internal object SettingsBackup {
             if (current.statusBar != next.statusBar) add("状态栏")
             if (current.bottomTab != next.bottomTab || current.startupTab != next.startupTab) add("底栏与启动页")
             if (current.glassBars != next.glassBars) add("悬浮底栏")
-            if (current.libraryTools != next.libraryTools) add("书库与阅读工具")
+            if (current.libraryTools.keepNightFollow != next.libraryTools.keepNightFollow) add("主题色切换解耦")
+            if (current.libraryTools.copy(keepNightFollow = next.libraryTools.keepNightFollow) != next.libraryTools) {
+                add("书库与阅读工具")
+            }
             if (current.readerBackground != next.readerBackground) add("阅读背景")
             if (current.readerFont != next.readerFont) add("阅读字体")
             if (current.chapterBackup != next.chapterBackup) add("章节导出")
@@ -132,6 +135,7 @@ internal object SettingsBackup {
                 advancedSearch = fields.flag("advancedSearch", advancedSearch),
                 listening = fields.flag("listening", listening),
                 originalCover = fields.flag("originalCover", originalCover),
+                keepNightFollow = fields.flag("keepNightFollow", keepNightFollow),
             )
         }
         glassBars = fields.glass(glassBars)

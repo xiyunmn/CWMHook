@@ -85,6 +85,7 @@ internal class ListeningPlayer(
         private set
     private val updateTime = Runnable { refreshTimeline() }
     private var closed = false
+    private var entering = false
     private var closing = false
     private var showingHostStatus = false
 
@@ -99,8 +100,16 @@ internal class ListeningPlayer(
         dialog.setOnDismissListener { release() }
         dialog.setContentView(root)
         root.isClickable = true
+        root.verticalBack = { progress ->
+            if (!closed && !closing && dialog.isShowing) {
+                root.translationY = progress * root.height
+                syncStatusIcons()
+            }
+        }
         root.addView(moduleComposeView(activity) { ListeningPage(this) }, MATCH_PARENT, MATCH_PARENT)
-        dialog.bindModuleWindow(activity, previewBack = { !closing && !closed }) { collapse() }
+        dialog.bindModuleWindow(activity, previewBack = { !entering && !closing && !closed }) {
+            if (root.backFinishing) dismiss() else collapse()
+        }
         if (animate) slideIn(activity.resources.displayMetrics.heightPixels)
         root.configure(window, theme.top, theme.page)
         dialog.show()
@@ -110,6 +119,7 @@ internal class ListeningPlayer(
     }
 
     private fun slideIn(displayHeight: Int) {
+        entering = true
         root.translationY = displayHeight.toFloat()
         root.addOnLayoutChangeListener(object : View.OnLayoutChangeListener {
             override fun onLayoutChange(view: View, l: Int, t: Int, r: Int, b: Int, ol: Int, ot: Int, or: Int, ob: Int) {
@@ -118,7 +128,7 @@ internal class ListeningPlayer(
                 if (closed || closing) return
                 view.translationY = view.height.toFloat()
                 view.animate().translationY(0f).setDuration(SLIDE_MS).setUpdateListener { syncStatusIcons() }
-                    .setInterpolator(AccelerateDecelerateInterpolator()).start()
+                    .setInterpolator(AccelerateDecelerateInterpolator()).withEndAction { entering = false }.start()
             }
         })
     }
@@ -255,6 +265,7 @@ internal class ListeningPlayer(
     private fun release() {
         if (closed) return
         closed = true
+        root.verticalBack = null
         root.removeCallbacks(updateTime)
         root.animate().setUpdateListener(null)
         root.animate().cancel()

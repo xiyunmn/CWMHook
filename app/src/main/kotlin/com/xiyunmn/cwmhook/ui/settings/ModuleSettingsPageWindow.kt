@@ -13,6 +13,8 @@ import android.view.ViewGroup
 import android.view.Window
 import android.view.WindowManager
 import android.widget.FrameLayout
+import androidx.lifecycle.findViewTreeLifecycleOwner
+import com.xiyunmn.cwmhook.core.compose.ModuleCompositionOwner
 import com.xiyunmn.cwmhook.core.compose.bindModuleWindow
 import com.xiyunmn.cwmhook.core.compose.useModulePageAnimation
 import com.xiyunmn.cwmhook.core.hostui.HostSkinPalette
@@ -134,7 +136,7 @@ object ModuleSettingsPageWindow {
     }
 
     fun captureActiveForHostChange(reason: String) {
-        val holder = activeWindows.values.firstOrNull { it.dialog.isShowing } ?: return
+        val holder = activeWindows.values.firstOrNull { !it.closed && it.dialog.isShowing } ?: return
         pendingRestore = PendingRestore(
             activityClassName = holder.activity.javaClass.name,
             state = holder.captureState(),
@@ -145,7 +147,7 @@ object ModuleSettingsPageWindow {
 
     fun handleHostActivityDestroy(activity: Activity, reason: String) {
         val holder = activeWindows[activity] ?: return
-        if (holder.dialog.isShowing) {
+        if (!holder.closed && holder.dialog.isShowing) {
             pendingRestore = PendingRestore(
                 activityClassName = activity.javaClass.name,
                 state = holder.captureState(),
@@ -225,7 +227,10 @@ object ModuleSettingsPageWindow {
             pendingRestore = null
             holder.closed = true
             holder.closeReason = reason
-            if (holder.dialog.isShowing) holder.dialog.dismiss()
+            if (holder.dialog.isShowing) {
+                val owner = overlay.findViewTreeLifecycleOwner() as? ModuleCompositionOwner
+                if (owner != null) owner.dismissWithSlide() else holder.dialog.dismiss()
+            }
         } else {
             (overlay.parent as? ViewGroup)?.removeView(overlay)
         }
@@ -245,6 +250,7 @@ object ModuleSettingsPageWindow {
     }
 
     private fun refreshHolder(holder: Holder, reason: String) {
+        if (holder.closed) return
         val theme = PanelTheme.from(holder.activity)
         val configuration = holder.activity.resources.configuration
         if (holder.theme == theme && holder.configuration == configuration) return

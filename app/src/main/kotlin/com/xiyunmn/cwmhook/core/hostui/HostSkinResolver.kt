@@ -4,22 +4,56 @@ import android.content.Context
 import android.content.res.Configuration
 import android.os.Build
 import com.xiyunmn.cwmhook.host.CiweiMaoPackages
+import java.util.concurrent.atomic.AtomicInteger
 
 internal object HostSkinResolver {
+    // 手动选择只在当前系统日夜周期内有效。实际选择仍由宿主写入 isNight。
+    private val systemModeAtSelection = AtomicInteger(Configuration.UI_MODE_NIGHT_UNDEFINED)
+
+    private fun systemMode(context: Context) =
+        context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+
+    private fun selectedNight(context: Context) =
+        context.getSharedPreferences(CiweiMaoPackages.DEFAULT_PREF, Context.MODE_PRIVATE)
+            .getBoolean("isNight", false)
+
+    fun followsSystem(context: Context): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+        context.getSharedPreferences("settings", Context.MODE_PRIVATE).getBoolean("IsfollowNight", false)
+
+    fun beginManualTheme(context: Context): Boolean {
+        if (!followsSystem(context)) return false
+        systemModeAtSelection.set(systemMode(context))
+        return true
+    }
+
+    fun clearManualTheme() = systemModeAtSelection.set(Configuration.UI_MODE_NIGHT_UNDEFINED)
+
+    fun manualNight(context: Context): Boolean? {
+        val initial = systemModeAtSelection.get()
+        if (initial == Configuration.UI_MODE_NIGHT_UNDEFINED) return null
+        if (systemMode(context.applicationContext ?: context) != initial) {
+            systemModeAtSelection.compareAndSet(initial, Configuration.UI_MODE_NIGHT_UNDEFINED)
+            return null
+        }
+        return selectedNight(context)
+    }
+
+    fun finishManualTheme(context: Context): Boolean {
+        val selected = selectedNight(context)
+        if (selected == (systemMode(context) == Configuration.UI_MODE_NIGHT_YES)) clearManualTheme()
+        return selected
+    }
+
     fun currentSkinKey(context: Context): String {
-        val settings = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
-        val followSystem = settings.getBoolean("IsfollowNight", false)
-        val isNight = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && followSystem) {
-            context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK ==
-                Configuration.UI_MODE_NIGHT_YES
+        val isNight = if (followsSystem(context)) {
+            manualNight(context) ?: (systemMode(context) == Configuration.UI_MODE_NIGHT_YES)
         } else {
-            context.getSharedPreferences(CiweiMaoPackages.DEFAULT_PREF, Context.MODE_PRIVATE)
-                .getBoolean("isNight", false)
+            selectedNight(context)
         }
         return if (isNight) {
             "night"
         } else {
-            settings.getString("skinType", "yellow") ?: "yellow"
+            context.getSharedPreferences("settings", Context.MODE_PRIVATE).getString("skinType", "yellow") ?: "yellow"
         }
     }
 

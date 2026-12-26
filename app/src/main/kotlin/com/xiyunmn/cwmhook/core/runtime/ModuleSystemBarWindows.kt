@@ -49,9 +49,12 @@ internal class ModuleSystemBarFrame(
     private var darkStatusIcons = false
     private var darkNavigationIcons = false
     internal var backGesture: ((MotionEvent) -> Boolean)? = null
+    internal var backFinishing = false
+    internal var verticalBack: ((Float) -> Unit)? = null
     private var trackingBack = false
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (backFinishing) return true
         val gesture = backGesture ?: return super.dispatchTouchEvent(event)
         if (event.actionMasked == MotionEvent.ACTION_DOWN) trackingBack = false
         val handled = gesture(event)

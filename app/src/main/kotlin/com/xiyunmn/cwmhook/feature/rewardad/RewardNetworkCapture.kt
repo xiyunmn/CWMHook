@@ -293,13 +293,16 @@ internal object RewardNetworkCapture {
         }
     }
 
+    // 日志探针会尝试多个 SDK 版本的候选类。缺少某个候选不代表任务页安装失败。
+    private fun ClassLoader.optionalProbe(name: String) = XposedCompat.findClassOrNull(name, this, optional = true)
+
     private fun installOkHttpProbe(module: XposedModule, classLoader: ClassLoader) {
         if (okHttpInstalled) {
             return
         }
-        val realCall = XposedCompat.findClassOrNull("okhttp3.internal.connection.RealCall", classLoader)
-            ?: XposedCompat.findClassOrNull("okhttp3.RealCall", classLoader)
-            ?: XposedCompat.findClassOrNull("okhttp3.internal.http.RealInterceptorChain", classLoader)
+        val realCall = classLoader.optionalProbe("okhttp3.internal.connection.RealCall")
+            ?: classLoader.optionalProbe("okhttp3.RealCall")
+            ?: classLoader.optionalProbe("okhttp3.internal.http.RealInterceptorChain")
         if (realCall == null) {
             emit("OkHttp RealCall not found")
             return
@@ -335,8 +338,8 @@ internal object RewardNetworkCapture {
         if (volleyInstalled) {
             return
         }
-        val requestQueue = XposedCompat.findClassOrNull("com.czhj.volley.RequestQueue", classLoader)
-            ?: XposedCompat.findClassOrNull("com.android.volley.RequestQueue", classLoader)
+        val requestQueue = classLoader.optionalProbe("com.czhj.volley.RequestQueue")
+            ?: classLoader.optionalProbe("com.android.volley.RequestQueue")
         if (requestQueue == null) {
             emit("Volley RequestQueue not found")
             return
@@ -408,7 +411,7 @@ internal object RewardNetworkCapture {
         )
         var hooked = 0
         candidates.forEach { name ->
-            val clazz = XposedCompat.findClassOrNull(name, classLoader) ?: return@forEach
+            val clazz = classLoader.optionalProbe(name) ?: return@forEach
             val commit = clazz.declaredMethods.firstOrNull { it.name == "commit" && it.parameterCount == 0 }
                 ?.also { it.isAccessible = true } ?: return@forEach
             val ok = XposedCompat.hookAfter(module, commit, "$TAG.$name.commit") { chain ->

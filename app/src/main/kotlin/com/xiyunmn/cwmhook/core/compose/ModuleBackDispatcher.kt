@@ -1,6 +1,7 @@
 package com.xiyunmn.cwmhook.core.compose
 
 import android.annotation.TargetApi
+import android.os.Build
 import android.view.View
 import android.view.ViewTreeObserver
 import android.view.WindowInsets
@@ -107,6 +108,7 @@ internal class ModuleBackDispatcher(
 
     private fun BackEvent.navigationEvent() = NavigationEvent(
         swipeEdge = swipeEdge, progress = progress, touchX = touchX, touchY = touchY,
+        frameTimeMillis = if (Build.VERSION.SDK_INT >= 36) frameTimeMillis else 0L,
     )
 
     override fun close() {

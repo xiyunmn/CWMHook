@@ -14,6 +14,7 @@ import com.xiyunmn.cwmhook.feature.popup.PopupFeature
 import com.xiyunmn.cwmhook.feature.readerbg.ReaderBackgroundFeature
 import com.xiyunmn.cwmhook.feature.readerfont.ReaderFontFeature
 import com.xiyunmn.cwmhook.feature.rewardad.RewardAdSkipFeature
+import com.xiyunmn.cwmhook.feature.settings.ThemeColorFeature
 import com.xiyunmn.cwmhook.feature.shelfsearch.ShelfSearchFeature
 import com.xiyunmn.cwmhook.feature.startupopt.StartupOptimizeFeature
 import com.xiyunmn.cwmhook.feature.startuptab.StartupTabFeature
@@ -27,6 +28,9 @@ internal object CiweiMaoHookPlanner {
     val applicationReady by lazy {
         listOf(
             HookInstallEntry("statusbar", "状态栏", ImmersiveStatusBarFeature::install, ImmersiveStatusBarFeature::retryDeferredHooks),
+            HookInstallEntry("theme", "主题色切换解耦", ThemeColorFeature::install, { module, loader, _ ->
+                ThemeColorFeature.install(module, loader)
+            }),
             HookInstallEntry("bottomtab", "底栏", BottomTabFeature::install, BottomTabFeature::retryDeferredHooks),
             HookInstallEntry(PopupFeature.ID, PopupFeature.LABEL, PopupFeature::install, PopupFeature::retryDeferredHooks),
             HookInstallEntry("startup", "启动加速", StartupOptimizeFeature::install, StartupOptimizeFeature::retryDeferredHooks, early = true),

@@ -106,10 +106,10 @@ internal class ModuleEdgeBack(
                 return false
             }
             dragging = true
-            input.backStarted(NavigationEvent(edge, 0f, downX, downY))
+            input.backStarted(NavigationEvent(edge, 0f, downX, downY, event.downTime))
         }
-        val progress = ((distance - slop) / (frame.width * .42f)).coerceIn(0f, 1f)
-        input.backProgressed(NavigationEvent(edge, progress, event.rawX, event.rawY))
+        val progress = (distance / frame.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+        input.backProgressed(NavigationEvent(edge, progress, event.rawX, event.rawY, event.eventTime))
         return true
     }
 

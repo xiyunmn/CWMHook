@@ -12,7 +12,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -38,6 +37,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 import com.xiyunmn.cwmhook.core.compose.ModuleOverlayDialog
 import com.xiyunmn.cwmhook.core.compose.PageBackPreview
+import com.xiyunmn.cwmhook.core.compose.moduleSafeDrawing
 import com.xiyunmn.cwmhook.core.compose.setModuleOverlayContent
 import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
 import com.xiyunmn.cwmhook.core.compose.ModuleBottomSheet
@@ -81,6 +81,7 @@ internal class VoiceHost private constructor(
 
     val showing get() = stack.isNotEmpty() || pages.isNotEmpty() || panel != null
     val coversSettings: Boolean get() = pages.any { it.coversParent }
+    fun behindFirstPage() = pages.firstOrNull()?.backPreview?.behind() ?: Modifier
 
     fun handleBack(): Boolean {
         if (!showing) return false
@@ -212,18 +213,20 @@ internal class VoiceHost private constructor(
         AnimatedVisibility(
             visibleState = page.visible,
             enter = slideInHorizontally(tween(180)) { it / 6 } + fadeIn(tween(115)),
-            exit = slideOutHorizontally(tween(145)) { page.backPreview.exitOffset(it) } + fadeOut(tween(115)),
+            exit = page.backPreview.exit,
         ) {
             // A covered page keeps its scroll and editor state. Draw it again as soon as the top page exits.
             val mask = if (foreground) Modifier else Modifier.clearAndSetSemantics { }
+            val next = pages.getOrNull(pages.indexOf(page) + 1)
             Box(
                 mask.fillMaxSize()
+                    .then(next?.backPreview?.behind() ?: Modifier)
                     .then(page.backPreview.layer(foreground && page.visible.isIdle && !leaving()))
                     .drawWithContent {
                         val index = pages.indexOf(page)
                         if (index >= 0 && (index + 1 until pages.size).none { pages[it].coversParent }) drawContent()
                     }.background(COUITheme.colorScheme.backgroundWithCard)
-                    .windowInsetsPadding(WindowInsets.safeDrawing),
+                    .then(if (settingsWindow != null) Modifier.moduleSafeDrawing() else Modifier.windowInsetsPadding(WindowInsets.safeDrawing)),
             ) { Surface(page.sheet) }
         }
     }
