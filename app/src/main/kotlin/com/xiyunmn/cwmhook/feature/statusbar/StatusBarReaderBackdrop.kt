@@ -4,9 +4,11 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorFilter
+import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.drawable.Drawable
+import android.view.View
 
 /** The bar and page consume disjoint rows of the same window-sized render. */
 internal class StatusBarReaderBackdrop(
@@ -61,6 +63,27 @@ internal class StatusBarReaderBackdrop(
         canvas.drawColor(color)
         if (image != null && !image.isRecycled) canvas.drawBitmap(image, page, body, null)
         canvas.restoreToCount(save)
+    }
+
+    /** 固定订阅层覆盖正文，必须从同一张窗口图中取回该区域，直接透明会透出底下的文字。 */
+    inner class PanelBackground : Drawable() {
+        private val fill = Paint().apply { color = this@StatusBarReaderBackdrop.color }
+        private val position = IntArray(2)
+        private val crop = Rect()
+
+        override fun draw(canvas: Canvas) {
+            canvas.drawRect(bounds, fill)
+            val bitmap = image?.takeUnless { it.isRecycled } ?: return
+            val panel = callback as? View ?: return
+            panel.getLocationInWindow(position)
+            crop.set(bounds)
+            crop.offset(position[0], position[1])
+            canvas.drawBitmap(bitmap, crop, bounds, null)
+        }
+
+        override fun setAlpha(alpha: Int) = Unit
+        override fun setColorFilter(colorFilter: ColorFilter?) = Unit
+        @Deprecated("Deprecated in Android") override fun getOpacity(): Int = PixelFormat.OPAQUE
     }
 
     class ScrollBackground(private var source: StatusBarReaderBackdrop) : Drawable() {

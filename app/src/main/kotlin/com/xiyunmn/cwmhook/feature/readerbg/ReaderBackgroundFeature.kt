@@ -5,6 +5,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.Point
 import android.graphics.Rect
 import android.graphics.Typeface
@@ -23,6 +24,7 @@ import com.xiyunmn.cwmhook.config.readerbg.ReaderBackgroundConfig
 import com.xiyunmn.cwmhook.config.readerbg.ReaderBackgroundConfigStore
 import com.xiyunmn.cwmhook.config.readerbg.ReaderBgPreset
 import com.xiyunmn.cwmhook.config.readerbg.ReaderBgType
+import com.xiyunmn.cwmhook.core.FeatureHooks
 import com.xiyunmn.cwmhook.core.XposedCompat
 import com.xiyunmn.cwmhook.core.hostui.HostActionUi
 import com.xiyunmn.cwmhook.core.hostui.HostSkinPalette
@@ -37,6 +39,7 @@ import com.xiyunmn.cwmhook.feature.statusbar.StatusBarWindowController
 import com.xiyunmn.cwmhook.host.CiweiMaoClasses
 import com.xiyunmn.cwmhook.host.CiweiMaoIds
 import com.xiyunmn.cwmhook.host.CiweiMaoPackages
+import com.xiyunmn.cwmhook.host.ReaderPurchaseHost
 import io.github.libxposed.api.XposedModule
 import java.lang.reflect.Field
 import java.lang.reflect.Method
@@ -82,6 +85,7 @@ object ReaderBackgroundFeature {
     private var nextBitmap: Field? = null
     private var scrollSetBg: Method? = null
     private var scrollList: Field? = null
+    private var fixedPurchase: ReaderPurchaseHost.Fixed? = null
 
     fun install(module: XposedModule, classLoader: ClassLoader) {
         ModuleFilePicker.install(module)
@@ -89,7 +93,7 @@ object ReaderBackgroundFeature {
         val destroy = Activity::class.java.getDeclaredMethod("onDestroy")
         XposedCompat.hookAfter(module, destroy, "$TAG.destroy") { chain ->
             val activity = chain.thisObject as? Activity ?: return@hookAfter
-            readers.remove(activity)?.stopObserving()
+            readers.remove(activity)?.release()
             openSheets.remove(activity)?.dismiss()
         }
 
@@ -163,6 +167,7 @@ object ReaderBackgroundFeature {
 
         val readerClass = XposedCompat.findClassOrNull(CiweiMaoClasses.READER_ACTIVITY, classLoader)
         if (readerClass != null) {
+            installPurchaseColors(module, classLoader)
             currentPage = runCatching { readerClass.getDeclaredMethod("getCurPage").apply { isAccessible = true } }.getOrNull()
             val init = runCatching { readerClass.getDeclaredMethod("initReadView") }.getOrNull()
             if (init != null && XposedCompat.hookAfter(module, init, "$TAG.ReaderActivity4.initReadView") { chain ->
@@ -181,6 +186,32 @@ object ReaderBackgroundFeature {
                     val activity = findActivity(layout.context) ?: return@hookAfter
                     injectReaderSettingEntry(activity, layout)
                 }
+            }
+        }
+    }
+
+    private fun installPurchaseColors(module: XposedModule, loader: ClassLoader) {
+        val host = ReaderPurchaseHost(loader)
+        val hooks = FeatureHooks(module, TAG)
+        hooks.target("翻页订阅面板") {
+            val fixed = ReaderPurchaseHost.Fixed(host)
+            fixedPurchase = fixed
+            hooks.after(fixed.setColors, "purchase.colors") { chain ->
+                val reader = readers[chain.thisObject as? Activity ?: return@after] ?: return@after
+                if (reader.preset != null) reader.refreshPurchase()
+            }
+            hooks.after(fixed.show, "purchase.show") { chain ->
+                val reader = readers[chain.thisObject as? Activity ?: return@after] ?: return@after
+                if (reader.preset != null && reader.page.visibility == View.VISIBLE) reader.purchases.waitForPage(fixed)
+            }
+        }
+        hooks.target("滚动订阅面板") {
+            val item = ReaderPurchaseHost.Scrolling(host)
+            hooks.after(item.bind, "purchase.item") { chain ->
+                val reader = readers[chain.getArg(1) as? Activity ?: return@after] ?: return@after
+                val preset = reader.preset ?: return@after
+                val root = item.root(chain.thisObject ?: return@after) ?: return@after
+                reader.purchases.bindItem(root, preset)
             }
         }
     }
@@ -206,7 +237,7 @@ object ReaderBackgroundFeature {
             runCatching { (btn.parent as? ViewGroup)?.removeView(btn) }
         }
         settingButtons.clear()
-        readers.values.forEach { it.releaseForReload() }
+        readers.values.forEach { it.release() }
         readers.clear()
         onOpenFullManager = null
         ReaderBackgroundRenderer.release()
@@ -226,7 +257,7 @@ object ReaderBackgroundFeature {
         val children = (0 until root.childCount).map(root::getChildAt)
         val page = children.singleOrNull { it.javaClass.name == PAGE_VIEW_CLASS } ?: return
         val scroll = children.singleOrNull { it.javaClass.name == PAGE_SCROLL_CLASS } ?: return
-        readers.remove(activity)?.stopObserving()
+        readers.remove(activity)?.release()
         val binding = ReaderBinding(activity, page, scroll)
         readers[activity] = binding
         binding.refresh()
@@ -288,6 +319,7 @@ object ReaderBackgroundFeature {
         private var pageArea = Rect()
         private var visiblePage: View? = null
         private var scrollImage: StatusBarReaderBackdrop.ScrollBackground? = null
+        val purchases = ReaderPurchasePanels(activity)
         val pages = WeakHashMap<Bitmap, Any>()
         var preset: ReaderBgPreset? = null
             private set
@@ -359,6 +391,7 @@ object ReaderBackgroundFeature {
             pageArea = area
             backdrop = background
             if (presetChanged) refreshPalette(activity, next)
+            refreshPurchase()
 
             // 371 的 setBg 会先写入纯色。图片移动时原位更新 Drawable，避免清底和重绑正文。
             val showImage = scrolling && background?.hasImage == true
@@ -380,6 +413,11 @@ object ReaderBackgroundFeature {
             ImmersiveStatusBarFeature.readerBackgroundChanged(activity, background)
         }
 
+        fun refreshPurchase() {
+            purchases.update(fixedPurchase, preset, backdrop)
+            if (preset != null && visiblePage === page) fixedPurchase?.let(purchases::waitForPage)
+        }
+
         fun applyScrollImage(view: View) {
             if (view !== scroll || visiblePage !== scroll) return
             val background = backdrop?.takeIf { it.hasImage } ?: return
@@ -396,22 +434,45 @@ object ReaderBackgroundFeature {
             val fallback = if (buffers.any { it !in pages }) currentPage?.invoke(activity) else null
             for (bitmap in buffers) {
                 if (bitmap.isRecycled) continue
-                // 371 的 drawInit 会把共享 TextPaint 永久改成居中。空缓冲交给宿主下一次 setPage。
-                val content = pages[bitmap] ?: fallback ?: continue
-                draw.invoke(page, bitmap, content)
+                val content = pages[bitmap] ?: fallback
+                if (content != null) draw.invoke(page, bitmap, content)
+                else if (pages.isEmpty()) drawLoadingPage(bitmap)
             }
             page.invalidate()
         }
 
-        fun stopObserving() {
+        // 两个初始缓冲在 initReadView 返回前就已填成纯色。不能再次调用 drawInit，
+        // 它会重设宿主配色并把正文共用的 TextPaint 改成居中。
+        private fun drawLoadingPage(bitmap: Bitmap) {
+            val canvas = Canvas(bitmap)
+            val background = backdrop
+            val ink = if (background != null) {
+                background.drawPage(canvas)
+                preset?.textColor ?: return
+            } else {
+                val palette = pageUtilGetIns?.invoke(null) ?: return
+                canvas.drawColor(bgColorField?.getInt(palette) ?: return)
+                textColorField?.getInt(palette) ?: return
+            }
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = ink
+                textSize = 50f // 与 371 的 PageView.drawInit 相同，单位为 px。
+                textAlign = Paint.Align.CENTER
+            }
+            val baseline = (bitmap.height - paint.ascent() - paint.descent()) / 2f
+            canvas.drawText("加载中，请稍候...", bitmap.width / 2f, baseline, paint)
+        }
+
+        private fun stopObserving() {
             val previous = observer ?: return
             val tree = if (previous.isAlive) previous else decor.viewTreeObserver
             tree.removeOnGlobalLayoutListener(this)
             observer = null
         }
 
-        fun releaseForReload() {
+        fun release() {
             stopObserving()
+            purchases.restore()
             if (scrollImage != null && scroll.background === scrollImage) {
                 scroll.setBackgroundColor(backdrop?.color ?: Color.TRANSPARENT)
             }
@@ -434,6 +495,7 @@ object ReaderBackgroundFeature {
             return proceed()
         }
         reader.pages[target] = content
+        reader.purchases.pageReady()
         val background = reader.backdrop?.takeIf { it.hasImage } ?: return proceed()
         val ins = pageUtilGetIns?.invoke(null) ?: return proceed()
         val field = bgColorField ?: return proceed()
