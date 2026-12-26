@@ -16,7 +16,6 @@ import java.lang.reflect.Method
 internal object ShelfPopupHost {
     private const val NOVEL = CiweiMaoPackages.NOVEL
     private const val SHELF = CiweiMaoClasses.BOOK_SHELF_FRAGMENT
-    private const val RESULT_CALLBACK = "$SHELF\$35"
     private const val GUIDE_KEY = "shownewshelf"
     private const val TITLE = "$NOVEL.activity.frame.recomwndData.TitleData"
 
@@ -33,9 +32,9 @@ internal object ShelfPopupHost {
     fun newbie(host: PopupHost) = Entry(host, "newLay")
 
     class Entry(host: PopupHost, fieldName: String) {
-        val success = host.method(RESULT_CALLBACK, "successCallback", host.type("$NOVEL.task.newtask.Result"))
-            .apply { check(returnType == Void.TYPE) }
-        private val shelf = host.field(RESULT_CALLBACK, "this\$0").apply { check(type.name == SHELF) }
+        private val target = host.success(SHELF, "getNew")
+        val success = target.method
+        private val shelf = target.owner
         private val view = host.field(SHELF, fieldName).apply { check(View::class.java.isAssignableFrom(type)) }
 
         fun view(callback: Any?): View? = view.get(shelf.get(callback)) as? View

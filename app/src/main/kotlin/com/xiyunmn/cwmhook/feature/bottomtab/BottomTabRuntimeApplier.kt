@@ -7,6 +7,8 @@ import android.widget.RadioButton
 import android.widget.RadioGroup
 import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
 import com.xiyunmn.cwmhook.config.bottomtab.BottomTabConfig
+import com.xiyunmn.cwmhook.config.bottomtab.BottomTabConfigStore
+import com.xiyunmn.cwmhook.host.MainFrameHost
 import java.util.WeakHashMap
 
 object BottomTabRuntimeApplier {
@@ -14,16 +16,18 @@ object BottomTabRuntimeApplier {
 
     private val appliedStates = WeakHashMap<Activity, String>()
 
-    fun clear(activity: Activity) {
-        appliedStates.remove(activity)
-    }
-
-    fun apply(activity: Activity, config: BottomTabConfig, reason: String): Boolean {
+    fun apply(activity: Activity, config: BottomTabConfig, reason: String, restoring: Boolean = false): Boolean {
         val tabGroup = BottomTabHostResolver.findMainTabGroup(activity) ?: return false
         val buttons = BottomTabHostResolver.resolveButtons(activity) ?: return false
-        val desired = DesiredBottomTabState.from(config)
+        val desired = if (config.enabled) DesiredBottomTabState.from(config) else {
+            val tabs = MainFrameHost.tabs(activity) ?: return false
+            val order = tabs.order.map { BottomTabConfigStore.TABS[it].key }
+            DesiredBottomTabState(order, order.toSet(), emptySet())
+        }
         val lastState = appliedStates[activity]
-        if (!config.enabled && lastState == null) {
+        if (!config.enabled && lastState == null && !restoring) return false
+        if (restoring && isAlreadyApplied(tabGroup, desired, buttons)) {
+            if (config.enabled) appliedStates[activity] = desired.signature(true, config.version)
             return false
         }
 

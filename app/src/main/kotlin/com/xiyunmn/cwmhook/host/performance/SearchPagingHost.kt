@@ -18,8 +18,9 @@ internal class SearchPagingHost(host: PerformanceHost) {
     private val result = host.type("$NOVEL.task.newtask.Result")
     val submit = host.method(TASK, "doHttpRequest", Array<Any>::class.java)
     val deliver = host.method(TASK, "getData", result)
-    val offline = host.method("$BASE_TASK_NEW\$1", "resultNullCallback")
-    private val offlineOwner = host.field(offline.declaringClass.name, "this\$0")
+    private val offlineCallback = host.empty(BASE_TASK_NEW, "<init>")
+    val offline = offlineCallback.method
+    private val offlineOwner = offlineCallback.owner
     private val success = host.field(BASE_TASK_NEW, "asyncTaskSuccessCallback")
     private val failure = host.field(BASE_TASK_NEW, "asyncTaskFailCallback")
     private val context = host.field(BASE_TASK_NEW, "context")
@@ -51,21 +52,20 @@ internal class SearchPagingHost(host: PerformanceHost) {
     }
 
     class Page(host: PerformanceHost, type: String) {
-        private val onSuccess = host.field("$type\$5", "this\$0")
-        private val onFailure = host.field("$type\$6", "this\$0")
+        private val onSuccess = host.success(type, "getList")
+        private val onFailure = host.failure(type, "getList")
         private val list = host.field(type, "listView")
         private val index = host.field(type, "page")
         private val refresh = host.method(type, "doPullDownRefresh")
         private val activity = if (type == BOOKS) host.field(type, "act") else null
 
         init {
-            check(onSuccess.type.name == type && onFailure.type.name == type)
             check(list.type.name == LIST && index.type == Integer.TYPE && refresh.returnType == Void.TYPE)
         }
 
         fun owner(success: Any?, failure: Any?): Any? {
-            if (!onSuccess.declaringClass.isInstance(success) || !onFailure.declaringClass.isInstance(failure)) return null
-            return onSuccess.get(success)?.takeIf { onFailure.get(failure) === it }
+            val page = onSuccess.receiver(success) ?: return null
+            return page.takeIf { onFailure.receiver(failure) === it }
         }
 
         fun activity(owner: Any) = (if (activity == null) owner else activity.get(owner)) as? Activity
@@ -102,10 +102,10 @@ internal class SearchPagingHost(host: PerformanceHost) {
     fun belowThreshold(list: ListView) = (margin.invoke(footer.get(list)) as Int) <= 50
 
     class Cards(host: PerformanceHost) {
-        private val type = "$BOOKS\$3"
-        val create = host.type(type).getDeclaredConstructor(host.type(BOOKS))
-        val deliver = host.method(type, "successCallback", host.type("$NOVEL.task.newtask.Result"))
-        private val fragment = host.field(type, "this\$0")
+        private val binding = host.success(BOOKS, "getBlist")
+        val create = binding.type.getDeclaredConstructor(host.type(BOOKS))
+        val deliver = binding.method
+        private val fragment = binding.owner
         fun owner(callback: Any) = fragment.get(callback)
     }
 }

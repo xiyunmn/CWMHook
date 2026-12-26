@@ -10,30 +10,30 @@ import com.xiyunmn.cwmhook.host.CiweiMaoPackages.NOVEL
 internal class DetailLoadingHost(host: PerformanceHost) {
     private companion object {
         const val PAGE = BOOK_DETAIL_ACTIVITY
-        const val ZIP = "$PAGE\$1"
-        const val MAIN = "$PAGE\$10"
-        const val REVIEW = "$PAGE\$27"
-        const val RECOMMEND = "$PAGE\$3"
         const val PROGRESS = "$NOVEL.widgets.dialog.DGProgressDialog"
     }
 
     private val observer = host.type("io.reactivex.Observer")
-    private val result = host.type("$NOVEL.task.newtask.Result")
+    private val zip = host.callback(PAGE, "getData", "onComplete")
+    private val main = host.callback(PAGE, "getBookData", "subscribeActual", observer)
+    private val success = host.success(main.type.name, "subscribeActual")
+    private val failure = host.failure(main.type.name, "subscribeActual")
+    private val empty = host.empty(main.type.name, "subscribeActual")
     val getData = host.method(PAGE, "getData")
-    val onSubscribe = host.method(ZIP, "onSubscribe", host.type("io.reactivex.disposables.Disposable"))
-    val onComplete = host.method(ZIP, "onComplete")
-    val subscribeBook = host.method(MAIN, "subscribeActual", observer)
-    val bookSuccess = host.method("$MAIN\$1", "successCallback", result)
-    val bookFailure = host.method("$MAIN\$2", "failCallback", result)
-    val bookEmpty = host.method("$MAIN\$3", "resultNullCallback")
+    val onSubscribe = host.method(zip.type.name, "onSubscribe", host.type("io.reactivex.disposables.Disposable"))
+    val onComplete = zip.method
+    val subscribeBook = main.method
+    val bookSuccess = success.method
+    val bookFailure = failure.method
+    val bookEmpty = empty.method
     val getCacheBook = host.method(PAGE, "getCacheBook")
     val onDestroy = host.method(PAGE, "onDestroy")
 
-    private val zipOwner = host.field(ZIP, "this\$0")
-    private val bookOwner = host.field(MAIN, "this\$0")
-    private val successSource = host.field("$MAIN\$1", "this\$1")
-    private val failureSource = host.field("$MAIN\$2", "this\$1")
-    private val emptySource = host.field("$MAIN\$3", "this\$1")
+    private val zipOwner = zip.owner
+    private val bookOwner = main.owner
+    private val successSource = success.owner
+    private val failureSource = failure.owner
+    private val emptySource = empty.owner
     private val bookId = host.field(PAGE, "bookID")
     private val youngView = host.field(PAGE, "youngView")
     private val progress = host.field(PAGE, "progressDialog").apply { check(type == host.type(PROGRESS)) }
@@ -84,18 +84,21 @@ internal class DetailLoadingHost(host: PerformanceHost) {
     }
 
     class Review(host: PerformanceHost) {
-        val subscribe = host.method(REVIEW, "subscribeActual", host.type("io.reactivex.Observer"))
-        val failure = host.method("$REVIEW\$2", "failCallback", host.type("$NOVEL.task.newtask.Result"))
-        private val owner = host.field(REVIEW, "this\$0")
-        private val source = host.field("$REVIEW\$2", "this\$1")
+        private val review = host.callback(PAGE, "getLongCommentList", "subscribeActual", host.type("io.reactivex.Observer"))
+        private val failed = host.failure(review.type.name, "subscribeActual")
+        val subscribe = review.method
+        val failure = failed.method
+        private val owner = review.owner
+        private val source = failed.owner
 
         fun page(request: Any): Activity = owner.get(request) as Activity
         fun request(callback: Any?): Any = checkNotNull(source.get(callback))
     }
 
     class Recommendation(host: PerformanceHost) {
-        val success = host.method(RECOMMEND, "successCallback", host.type("$NOVEL.task.newtask.Result"))
-        private val owner = host.field(RECOMMEND, "this\$0")
+        private val target = host.success(PAGE, "getRecommentList")
+        val success = target.method
+        private val owner = target.owner
 
         fun page(callback: Any?): Activity = owner.get(callback) as Activity
     }

@@ -16,11 +16,13 @@ internal data class HookInstallEntry(
 internal class HookInstaller(private val module: XposedModule) {
     private val started = mutableSetOf<String>()
 
-    fun retryMissing(entries: List<HookInstallEntry>, loader: ClassLoader) {
+    @Synchronized
+    fun retryMissing(entries: List<HookInstallEntry>, loader: ClassLoader, phase: String = "firstActivity") {
         val pending = entries.filter { it.id !in started || HookDiagnostics.needsRetry(it.id) }
-        install(pending, loader, "firstActivity")
+        install(pending, loader, phase)
     }
 
+    @Synchronized
     fun install(entries: List<HookInstallEntry>, loader: ClassLoader, phase: String) {
         for (entry in entries) {
             HookDiagnostics.begin(entry.id, entry.label)
@@ -32,7 +34,7 @@ internal class HookInstaller(private val module: XposedModule) {
                     started.add(entry.id)
                 }
             } catch (failure: Throwable) {
-                HookDiagnostics.unavailable("安装过程", failure.javaClass.simpleName)
+                HookDiagnostics.unavailable("安装过程", HookDiagnostics.failure(failure))
                 ModuleFileLogger.e("CWMHook.HookInstaller", "Install failed: ${entry.id} phase=$phase", failure)
             } finally {
                 HookDiagnostics.end()

@@ -46,7 +46,7 @@ internal object ShelfSearchFeature {
                 menuReady = true
                 HookDiagnostics.resolved(label)
             }.onFailure {
-                HookDiagnostics.unavailable(label, it.javaClass.simpleName)
+                HookDiagnostics.unavailable(label, HookDiagnostics.failure(it))
                 ModuleFileLogger.w(TAG, "Shelf menu unavailable", it)
             }
         }

@@ -71,10 +71,11 @@ internal object ShieldQuick {
         after(detail.resume, "quick.resume") { chain -> bind(chain.thisObject as Activity) }
         after(detail.destroy, "quick.release") { chain -> release(chain.thisObject as Activity) }
         target("长按猜你喜欢") {
-            val callback = host.method(T.SEARCH_LONG, "onLongClick", View::class.java)
-            val adapter = host.field(T.SEARCH_LONG, "this\$0")
+            val listener = host.searchLongClick()
+            val callback = listener.method
+            val adapter = listener.owner
             val page = host.field(adapter.type.name, "act")
-            val info = host.field(T.SEARCH_LONG, "val\$info")
+            val info = host.field(listener.type.name, "val\$info")
             intercept(callback, "quick.suggest") { chain ->
                 if (!BookShieldFeature.rules.config.quick) return@intercept chain.proceed()
                 val item = info.get(chain.thisObject) ?: return@intercept chain.proceed()

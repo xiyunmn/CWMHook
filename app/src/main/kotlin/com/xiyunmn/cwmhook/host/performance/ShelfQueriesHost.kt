@@ -16,8 +16,6 @@ internal object ShelfQueriesHost {
     private const val SHELF = CiweiMaoClasses.BOOK_SHELF_FRAGMENT
     private const val INFO = "$NOVEL.task.data.common.ShelfInfo"
     private const val TASKS = "$NOVEL.task.task.bookshelf"
-    private const val ALL = "$SHELF\$40"
-    private const val BOOKS = "$ALL\$1"
 
     class Empty(host: PerformanceHost) {
         val hasBook = host.method(DAO, "hasBook", String::class.java)
@@ -52,14 +50,16 @@ internal object ShelfQueriesHost {
         val pause = host.method(SHELF, "onPause")
         val destroy = host.method(SHELF, "onDestroyView")
         val groups = host.method("$TASKS.GetShelfListTask", "doHttpRequest", Array<Any>::class.java)
-        val received = host.method(ALL, "successCallback", host.type("$NOVEL.task.newtask.Result"))
+        private val all = host.success(SHELF, "loadAllShelfData")
+        private val row = host.success(all.type.name, "successCallback")
+        val received = all.method
         val books = host.method("$TASKS.GetShelfBookListTask", "doHttpRequest", Array<Any>::class.java)
 
         private val success = host.field(CiweiMaoClasses.BASE_TASK_NEW, "asyncTaskSuccessCallback")
         private val context = host.field(CiweiMaoClasses.BASE_TASK_NEW, "context")
-        private val fragment = host.field(ALL, "this\$0")
-        private val parent = host.field(BOOKS, "this\$1")
-        private val group = host.field(BOOKS, "val\$info")
+        private val fragment = all.owner
+        private val parent = row.owner
+        private val group = host.field(row.type.name, "val\$info")
         private val activity = host.field(SHELF, "act")
         private val view = host.field(SHELF, "v")
         private val first = host.field(SHELF, "isFirst")
@@ -105,7 +105,7 @@ internal object ShelfQueriesHost {
 
         fun selectedId(): String? = current.get(null)?.let { shelfId.get(it) as? String }
 
-        // 只有 $40 的循环创建 $40$1 并捕获对应的 ShelfInfo。当前组、下拉、翻页走 $43。
+        // 全量同步的内层回调会捕获对应的 ShelfInfo，当前组和手动刷新走独立入口。
         fun backgroundGroup(task: Any, args: Array<*>, callback: Any, readerId: String): String? {
             if (args.size != 5 || args[1] != "0" || args[2] != "prev" || args[3] != 0 || args[4] != 100) return null
             val id = (args[0] as? String)?.takeIf { it.isNotBlank() } ?: return null

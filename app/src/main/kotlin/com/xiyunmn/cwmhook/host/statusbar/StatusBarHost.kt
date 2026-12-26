@@ -22,15 +22,6 @@ internal object StatusBarHost {
             nameOf(content.getChildAt(0)) == "cover" && nameOf(content.getChildAt(1)) == "bottomlay3" &&
             nameOf(content.getChildAt(2)) == "bottomlay2" && nameOf(content.getChildAt(3)) == "bottomlay1"
 
-    // MainFrameActivity.initFragment() order, indexed by DGFrameActivity's numeric tab tags.
-    val mainFragments = listOf(
-        CiweiMaoClasses.RECOMMEND_FRAGMENT,
-        CiweiMaoClasses.RANK_FRAGMENT,
-        CiweiMaoClasses.BOOK_SHELF_FRAGMENT,
-        CiweiMaoClasses.FIND_FRAGMENT,
-        CiweiMaoClasses.MINE_FRAGMENT,
-    )
-
     class DetailScroll(val method: Method, val owner: Field)
 
     /** BookDetailActivity.init() assigns scrollView and installs its own listener before onResume. */

@@ -4,7 +4,10 @@ import android.content.Context
 import com.xiyunmn.cwmhook.host.CiweiMaoClasses
 import com.xiyunmn.cwmhook.host.CiweiMaoPackages
 import com.xiyunmn.cwmhook.host.CiweiMaoViewClasses
+import com.xiyunmn.cwmhook.host.HostCallbacks
+import com.xiyunmn.cwmhook.host.HostDexIndex
 import java.lang.reflect.Method
+import java.lang.reflect.Modifier
 
 internal object ChapterPopupHost {
     private const val READER = CiweiMaoClasses.READER_ACTIVITY
@@ -46,25 +49,28 @@ internal object ChapterPopupHost {
     }
 
     class NovelScroll(host: PopupHost) {
-        val onScroll = host.method("$SCROLL\$3", "onScroll")
-        val alreadyLeaving = host.method(SCROLL, "access\$1300", host.type(SCROLL)).apply {
-            check(returnType == java.lang.Boolean.TYPE)
+        val onScroll = host.callback(SCROLL, "init", "onScroll").method
+        private val getter = HostCallbacks.unique(HostDexIndex.special("scroll.leaving"), "末章离开标记")
+        val alreadyLeaving = host.method(SCROLL, getter, host.type(SCROLL)).apply {
+            check(Modifier.isStatic(modifiers) && returnType == java.lang.Boolean.TYPE)
+            check(host.field(SCROLL, "isGO").type == java.lang.Boolean.TYPE)
         }
         val loading = host.field(SCROLL, "isLoading").apply { check(type == java.lang.Boolean.TYPE) }
     }
 
     fun horizontalComic(host: PopupHost) = ComicIdle(
-        host, host.method("$COMIC\$26", "onPageScrollStateChanged", Integer.TYPE), "pagerIsScrolled",
+        host, host.callback(COMIC, "initView", "onPageScrollStateChanged", Integer.TYPE), "pagerIsScrolled",
     )
 
     fun verticalComic(host: PopupHost) = ComicIdle(
         host,
-        host.method("$COMIC\$27", "onScrollStateChanged", host.type(CiweiMaoViewClasses.RECYCLER_VIEW), Integer.TYPE),
+        host.callback(COMIC, "initView", "onScrollStateChanged", host.type(CiweiMaoViewClasses.RECYCLER_VIEW), Integer.TYPE),
         "isend",
     )
 
-    class ComicIdle(host: PopupHost, val callback: Method, flagName: String) {
-        private val activity = host.field(callback.declaringClass.name, "this\$0").apply { check(type == host.type(COMIC)) }
+    class ComicIdle(host: PopupHost, target: HostCallbacks.Binding, flagName: String) {
+        val callback = target.method
+        private val activity = target.owner
         private val flag = host.field(COMIC, flagName).apply { check(type == java.lang.Boolean.TYPE) }
 
         fun setFlag(listener: Any?, value: Boolean) = flag.setBoolean(activity.get(listener), value)

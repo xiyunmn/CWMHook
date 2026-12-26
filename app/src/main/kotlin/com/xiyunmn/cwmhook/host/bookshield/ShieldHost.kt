@@ -8,6 +8,7 @@ import com.xiyunmn.cwmhook.feature.bookshield.ShieldRules
 import com.xiyunmn.cwmhook.feature.bookshield.shieldTags
 import com.xiyunmn.cwmhook.host.CiweiMaoClasses
 import com.xiyunmn.cwmhook.host.CiweiMaoPackages.NOVEL
+import com.xiyunmn.cwmhook.host.HostCallbacks
 import com.xiyunmn.cwmhook.host.HostSymbols
 import com.xiyunmn.cwmhook.host.HostBookTasks
 import com.xiyunmn.cwmhook.host.advancedsearch.SearchDetailSample
@@ -50,9 +51,21 @@ internal class ShieldHost(val loader: ClassLoader) : HostSymbols(loader) {
 
     fun model(path: String, vararg keys: String) = DisplayModel(type("$NOVEL.$path"), *keys)
 
-    fun callback(path: String) = method("$NOVEL.activity.$path", "successCallback", result.type).apply {
-        check(returnType == Void.TYPE)
+    fun delivery(path: ShieldTargets.Delivery): HostCallbacks.Binding = when (path) {
+        ShieldTargets.RELATED -> {
+            val source = callback(path.page, path.factory, "subscribeActual", type("io.reactivex.Observer"))
+            success(source.type.name, "subscribeActual")
+        }
+        ShieldTargets.READER_SWAP, ShieldTargets.EDITOR_SWAP -> {
+            val click = callback(path.page, path.factory, "onClick", View::class.java)
+            success(click.type.name, "onClick")
+        }
+        else -> success(path.page, path.factory)
     }
+
+    fun searchLongClick() = HostCallbacks.resolve(
+        type(ShieldTargets.SEARCH_LONG), "getView", "onLongClick", View::class.java, returns = java.lang.Boolean.TYPE,
+    )
 
     fun id(item: Any?) = if (book.isInstance(item)) (id.invoke(item) as? String)?.trim()
         ?.takeIf(BookShieldConfig::validId) else null
@@ -87,10 +100,13 @@ internal class ShieldHost(val loader: ClassLoader) : HostSymbols(loader) {
 
     class LongPress(host: ShieldHost, path: String) {
         private val owner = "$NOVEL.activity.$path"
-        val method = host.method(owner, "onItemLongClick", AdapterView::class.java, View::class.java,
-            Int::class.javaPrimitiveType!!, Long::class.javaPrimitiveType!!)
-        val activity = host.field(owner, "this\$0")
-        val books = host.field(owner, "val\$book_list")
+        private val target = HostCallbacks.resolve(
+            host.type(owner), "getModuleView", "onItemLongClick", AdapterView::class.java, View::class.java,
+            Integer.TYPE, java.lang.Long.TYPE, returns = java.lang.Boolean.TYPE,
+        )
+        val method = target.method
+        val activity = target.owner
+        val books = host.field(target.type.name, "val\$book_list")
     }
 
     class Store(host: ShieldHost) {

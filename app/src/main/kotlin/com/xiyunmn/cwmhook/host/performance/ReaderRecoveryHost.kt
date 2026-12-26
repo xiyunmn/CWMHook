@@ -1,6 +1,7 @@
 package com.xiyunmn.cwmhook.host.performance
 
 import android.app.Activity
+import com.xiyunmn.cwmhook.host.HostCallbacks
 import android.content.Context
 import android.view.View
 import com.xiyunmn.cwmhook.host.CiweiMaoClasses
@@ -84,10 +85,11 @@ internal class ReaderRecoveryHost(private val host: PerformanceHost) {
     data class Position(val chapter: Chapter, val page: Int, val previous: Boolean)
 
     inner class Recovery {
-        val retryClick = host.method("$READER\$6", "onClick", View::class.java)
+        private val retry = HostCallbacks.role(host.type(READER), "findView", "reader.retry", "onClick", View::class.java)
+        val retryClick = retry.method
+        private val retryButton = host.field(READER, "retryBtn")
         val next = host.method(READER, "nextPage")
         val previous = host.method(READER, "prePage")
-        private val retryOwner = host.field("$READER\$6", "this\$0")
         private val error = host.field(READER, "nonetLay")
         private val purchaseLayer = host.field(READER, "buyLay")
         private val loading = host.field(READER, "isLoading")
@@ -108,7 +110,8 @@ internal class ReaderRecoveryHost(private val host: PerformanceHost) {
         private val select = host.method(READER, "setCurChapter", Integer.TYPE, Integer.TYPE)
         private val getChapter = host.method(READER, "getChapter", String::class.java)
 
-        fun retryReader(listener: Any?) = retryOwner.get(listener) as? Activity
+        fun retryReader(listener: Any?, button: Any?) =
+            (retry.receiver(listener) as? Activity)?.takeIf { button != null && retryButton.get(it) === button }
         fun offline(reader: Activity) = (error.get(reader) as? View)?.visibility == View.VISIBLE
         fun purchasing(reader: Activity) = (purchaseLayer.get(reader) as? View)?.visibility == View.VISIBLE
         fun loading(reader: Activity) = loading.getBoolean(reader)
@@ -172,11 +175,13 @@ internal class ReaderRecoveryHost(private val host: PerformanceHost) {
 
     class Layout(host: PerformanceHost) {
         val cacheChapter = host.method(READER, "cacheChapter", Integer.TYPE)
-        val start = host.method("$READER\$59", "run")
-        val finish = host.method("$READER\$59\$1", "onPostExecute", List::class.java)
-        private val job = host.field("$READER\$59\$1", "this\$1")
-        private val jobReader = host.field("$READER\$59", "this\$0")
-        private val jobChapter = host.field("$READER\$59", "val\$chapterId")
+        private val parse = host.callback(READER, "parserSpecificChapter", "run")
+        private val complete = host.callback(parse.type.name, "run", "onPostExecute", List::class.java)
+        val start = parse.method
+        val finish = complete.method
+        private val job = complete.owner
+        private val jobReader = parse.owner
+        private val jobChapter = host.field(parse.type.name, "val\$chapterId")
         fun reader(job: Any) = jobReader.get(job) as? Activity
         fun chapter(job: Any) = jobChapter.get(job) as? String
         fun owner(task: Any?) = job.get(task)
@@ -186,13 +191,15 @@ internal class ReaderRecoveryHost(private val host: PerformanceHost) {
         private val result = host.type("$NOVEL.task.newtask.Result")
         private val success = host.method(result.name, "isSuccess")
         private val context = host.field(TASK, "context")
-        private val nullOwner = host.field("$TASK\$1", "this\$0")
-        private val cdnOwner = host.field("$TASK\$15", "this\$0")
+        private val empty = host.empty(TASK, "<init>")
+        private val nullOwner = empty.owner
         private val call = host.type("okhttp3.Call")
-        val offline = host.method("$TASK\$1", "resultNullCallback")
+        private val cdn = host.callback(TASK, "getGzip", "onFailure", call, IOException::class.java)
+        private val cdnOwner = cdn.owner
+        val offline = empty.method
         val cancel = host.method(TASK, "cancelTag")
-        val cdnFailure = host.method("$TASK\$15", "onFailure", call, IOException::class.java)
-        val cdnResponse = host.method("$TASK\$15", "onResponse", call, host.type("okhttp3.Response"))
+        val cdnFailure = cdn.method
+        val cdnResponse = host.method(cdn.type.name, "onResponse", call, host.type("okhttp3.Response"))
 
         // 两条读取链 downChapter 和 ab 共用这三种任务。只关联本次阅读调用栈实际提交的实例。
         class Stage(val id: String, val send: Method, val deliver: Method)

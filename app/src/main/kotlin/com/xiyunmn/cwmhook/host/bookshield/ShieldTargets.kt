@@ -3,19 +3,24 @@ package com.xiyunmn.cwmhook.host.bookshield
 import com.xiyunmn.cwmhook.host.CiweiMaoPackages.NOVEL
 
 internal object ShieldTargets {
-    const val DETAIL = "bookshelf.detail.BookDetailActivity\$3"
-    const val COMPLETE = "bookshelf.reader.ReadCompleteActivity\$4"
-    const val RELATED = "bookshelf.detail.BookDetailActivity\$27\$1"
-    const val SUGGEST = "search.SearchActivity\$16"
+    class Delivery(path: String, val factory: String) {
+        val page = "$NOVEL.activity.$path"
+        override fun toString() = "${page.substringAfterLast('.')}.$factory"
+    }
+
+    val DETAIL = Delivery("bookshelf.detail.BookDetailActivity", "getRecommentList")
+    val COMPLETE = Delivery("bookshelf.reader.ReadCompleteActivity", "getRecommentList")
+    val RELATED = Delivery("bookshelf.detail.BookDetailActivity", "getLongCommentList")
+    val SUGGEST = Delivery("search.SearchActivity", "getRankBookList")
     const val SHELF = "$NOVEL.activity.bookshelf.newbookshelf.BookShelfFrgment1"
-    const val LOOKPOINT = "bookshelf.newbookshelf.lookpoint.LookpointActivity\$5"
-    const val LOOKPOINT_MAIN = "bookshelf.newbookshelf.lookpoint.LookpointActivity\$3"
-    const val LOOKPOINT_PREVIEW = "bookshelf.newbookshelf.BookShelfFrgment1\$77"
+    val LOOKPOINT = Delivery("bookshelf.newbookshelf.lookpoint.LookpointActivity", "getLookPointDaguan")
+    val LOOKPOINT_MAIN = Delivery("bookshelf.newbookshelf.lookpoint.LookpointActivity", "getLookPoint")
+    val LOOKPOINT_PREVIEW = Delivery("bookshelf.newbookshelf.BookShelfFrgment1", "getLookPoint")
     const val LOOKPOINT_LIST = "task.data.bookshelf.LookpointList"
     const val LOOKPOINT_ITEM = "task.data.bookshelf.LookPointData"
     const val CHANNEL = "$NOVEL.activity.frame.recommendviews.fragment.FenleiFrag"
-    const val COMIC = "frame.recommendviews.fragment.ComicFrag1\$7"
-    const val RELATED_MORE = "bookshelf.ShadiaoActivity\$3"
+    val COMIC = Delivery("frame.recommendviews.fragment.ComicFrag1", "getData")
+    val RELATED_MORE = Delivery("bookshelf.ShadiaoActivity", "getList")
     const val COMIC_DATA = "task.data.common.ComicRecomentData"
     const val COMIC_MODULE = "task.data.common.ComicModule"
     const val VIP_DATA = "activity.frame.recomwndData.VipData"
@@ -23,32 +28,40 @@ internal object ShieldTargets {
     const val VIP = "$NOVEL.activity.frame.vip.VipActivity"
     const val STORE_DATA = "task.data.bookcity.GetRecommednBookData"
     const val MODULE = "$NOVEL.task.data.common.RecommendModuleInfo"
-    const val SEARCH_LIST = "search.SearchBListFrag\$4"
+    val SEARCH_LIST = Delivery("search.SearchBListFrag", "getList")
     const val SEARCH_LIST_DATA = "task.data.bookcity.SearchBlistData"
-    const val SEARCH_LONG = "$NOVEL.activity.search.ada.SearchRankAda\$2"
+    const val SEARCH_LONG = "$NOVEL.activity.search.ada.SearchRankAda"
     const val STORE = "$NOVEL.activity.frame.recommendviews.fragment.BookFrag1"
     const val SUBCATEGORY = "$NOVEL.activity.Found.fenlei.book.SortRecommentFragment2"
-    const val CATEGORY = "Found.fenlei.book.SortDetailFragment2\$2"
-    const val OLD_CATEGORY = "rank.SortDetailFragment\$2"
-    const val MORE = "Filter.MoreBookActivity\$4"
-    const val SPECIAL = "bookshelf.BookListActivity\$3"
-    const val WORKS = "search.SearchBookFrag\$5"
-    const val SEARCH = "search.SearchResultActivity\$5"
-    const val TAG = "search.tag.TagDetailActivity\$7"
-    const val OLD_TAG = "rank.TagBookActivity1\$4"
-    const val TAG_RANK = "search.tag.TagDetailActivity\$35"
-    const val RANK = "$NOVEL.activity.frame.rank.FragmentRankBook"
-    const val COMIC_RANK = "$NOVEL.activity.frame.rank.FragmentRankComic"
+    val CATEGORY = Delivery("Found.fenlei.book.SortDetailFragment2", "getList")
+    val OLD_CATEGORY = Delivery("rank.SortDetailFragment", "loadList")
+    val MORE = Delivery("Filter.MoreBookActivity", "requestBookInfo")
+    val SPECIAL = Delivery("bookshelf.BookListActivity", "getBookListById")
+    val WORKS = Delivery("search.SearchBookFrag", "getList")
+    val SEARCH = Delivery("search.SearchResultActivity", "getList")
+    val TAG = Delivery("search.tag.TagDetailActivity", "getList")
+    val OLD_TAG = Delivery("rank.TagBookActivity1", "getList")
+    val TAG_RANK = Delivery("search.tag.TagDetailActivity", "getTagRankBook")
+    val RANK = Delivery("frame.rank.FragmentRankBook", "getNetList")
+    val COMIC_RANK = Delivery("frame.rank.FragmentRankComic", "getNetList")
     const val RANK_ADAPTER = "$NOVEL.activity.frame.RankAdapter"
     const val TAG_ADAPTER = "$NOVEL.activity.search.tag.TagRankbookAda"
     const val LIST_VIEW = "$NOVEL.view.Xlistview.XListView"
-    const val READER_SWAP = "bookshelf.reader.layouts.ShuHuangLay\$1\$1"
-    const val GRID_SWAP = "frame.recommendviews.adaLay.BookGridLay3\$3"
-    const val EDITOR_SWAP = "frame.recommendviews.adaLay.ListLay3\$2\$1"
-    const val DETAIL_LONG = "bookshelf.detail.BookDetailActivity\$18"
-    const val COMPLETE_LONG = "bookshelf.reader.ReadCompleteActivity\$10"
-    val previews = listOf("booklist.blistlist.BListFrag1\$3", "booklist.blistlist.BListFrag2\$3",
-        "booklist.blistlist.BListFrag3\$3", "bookshelf.detail.DetailBListActivity\$4")
+    val READER_SWAP = Delivery("bookshelf.reader.layouts.ShuHuangLay", "init")
+    val GRID_SWAP = Delivery("frame.recommendviews.adaLay.BookGridLay3", "change")
+    val EDITOR_SWAP = Delivery("frame.recommendviews.adaLay.ListLay3", "setData")
+    const val DETAIL_LONG = "bookshelf.detail.BookDetailActivity"
+    const val COMPLETE_LONG = "bookshelf.reader.ReadCompleteActivity"
+    val previews = listOf(
+        "booklist.blistlist.BListFrag1", "booklist.blistlist.BListFrag2",
+        "booklist.blistlist.BListFrag3", "bookshelf.detail.DetailBListActivity",
+    ).map { Delivery(it, "getList") }
+
+    val all = previews + listOf(
+        DETAIL, COMPLETE, RELATED, SUGGEST, LOOKPOINT, LOOKPOINT_MAIN, LOOKPOINT_PREVIEW,
+        COMIC, RELATED_MORE, SEARCH_LIST, CATEGORY, OLD_CATEGORY, MORE, SPECIAL, WORKS, SEARCH,
+        TAG, OLD_TAG, TAG_RANK, RANK, COMIC_RANK, READER_SWAP, GRID_SWAP, EDITOR_SWAP,
+    )
 
     // 两份返回都叫 book_list，前者还有筛选标签。按实际回调限定模型。
     const val FILTER = "task.data.bookcity.GetFilterBookListData"

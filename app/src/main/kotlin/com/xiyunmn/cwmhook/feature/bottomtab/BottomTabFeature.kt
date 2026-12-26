@@ -23,10 +23,14 @@ object BottomTabFeature {
         if (!BottomTabHostResolver.isMainFrame(activity)) {
             return
         }
-        BottomTabRuntimeApplier.clear(activity)
         ModuleViewTaskRegistry.post(activity.window.decorView) {
             BottomTabRuntimeApplier.apply(activity, config, reason)
         }
+    }
+
+    internal fun restore(activity: Activity) {
+        val config = BottomTabConfigStore.readLocal(activity)
+        BottomTabRuntimeApplier.apply(activity, config, "hotReload", restoring = true)
     }
 
     private fun applyIfMainFrame(activity: Activity, reason: String) {

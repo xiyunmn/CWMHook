@@ -30,10 +30,10 @@ internal object ShieldRanking {
     fun install(hooks: ShieldHooks, area: ShieldArea) = with(hooks) {
         val comic = area == ShieldArea.COMIC_RANK
         val page = if (comic) T.COMIC_RANK else T.RANK
-        val adapter = host.field(page, "ada")
-        val target = if (comic) "$page\$10" else "$page\$12"
-        val callback = host.method(target, "successCallback", host.result.type)
-        val api = ShieldPage(host, page, callback)
+        val adapter = host.field(page.page, "ada")
+        val pair = host.delivery(page)
+        val callback = pair.method
+        val api = ShieldPage(host, page, pair)
         val pageFooter = footer
         ShieldPaging.watch(this, api)
         val books = host.field(T.RANK_ADAPTER, "list")
@@ -50,8 +50,8 @@ internal object ShieldRanking {
             }
             chain.proceed()
         })
-        val getList = host.method(page, "getList")
-        for (method in listOf(callback, host.method(page, "getCacheList"), getList)) {
+        val getList = host.method(page.page, "getList")
+        for (method in listOf(callback, host.method(page.page, "getCacheList"), getList)) {
             intercept(method, "rank.${area.name}.${method.name}") { chain ->
                 val request = chain.thisObject.takeIf { method == callback }
                 val fragment = (if (request != null) api.owner.get(request) else chain.thisObject)
@@ -107,8 +107,9 @@ internal object ShieldRanking {
     }
 
     fun installTags(hooks: ShieldHooks) = with(hooks) {
-        val callback = host.callback(T.TAG_RANK)
-        val parent = host.field(callback.declaringClass.name, "this\$0")
+        val delivery = host.delivery(T.TAG_RANK)
+        val callback = delivery.method
+        val parent = delivery.owner
         val adapter = host.field(parent.type.name, "rankbookAda")
         val model = host.model(T.SEARCH_RANK, "book_list")
         rankText(T.TAG_ADAPTER, "posTv", tag = true)

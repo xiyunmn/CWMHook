@@ -39,14 +39,15 @@ internal object RewardPopupHost {
     ).apply { check(returnType == Void.TYPE) }
 
     fun reminderPromo(host: PopupHost) =
-        Promo(host, "$NOVEL.activity.bookshelf.reader.ReadCompleteActivity\$27", "activityImg")
+        Promo(host, "$NOVEL.activity.bookshelf.reader.ReadCompleteActivity", "getActivity", "activityImg")
 
     fun rechargePromo(host: PopupHost) =
-        Promo(host, "$NOVEL.activity.my.pay.PayView\$7", "picImg")
+        Promo(host, "$NOVEL.activity.my.pay.PayView", "getAllCouponList", "picImg")
 
-    class Promo(host: PopupHost, callback: String, imageName: String) {
-        val success = host.method(callback, "successCallback", host.type("$NOVEL.task.newtask.Result"))
-        private val owner = host.field(callback, "this\$0")
+    class Promo(host: PopupHost, page: String, factory: String, imageName: String) {
+        private val callback = host.success(page, factory)
+        val success = callback.method
+        private val owner = callback.owner
         private val image = host.field(owner.type.name, imageName).apply { check(type == ImageView::class.java) }
 
         fun image(receiver: Any?): ImageView? = image.get(owner.get(receiver)) as? ImageView

@@ -16,6 +16,7 @@ import com.xiyunmn.cwmhook.feature.advancedsearch.AdvancedSearchFeature
 import com.xiyunmn.cwmhook.feature.autosignin.AutoSignInFeature
 import com.xiyunmn.cwmhook.feature.bookdetail.BookDetailEnhanceFeature
 import com.xiyunmn.cwmhook.feature.bookshield.BookShieldFeature
+import com.xiyunmn.cwmhook.feature.bottomtab.BottomTabFeature
 import com.xiyunmn.cwmhook.feature.chapterbackup.ChapterBackupFeature
 import com.xiyunmn.cwmhook.feature.glassbar.GlassBarsFeature
 import com.xiyunmn.cwmhook.feature.library.LibraryActionsFeature
@@ -24,6 +25,7 @@ import com.xiyunmn.cwmhook.feature.performance.PerformanceFeature
 import com.xiyunmn.cwmhook.feature.readerbg.ReaderBackgroundFeature
 import com.xiyunmn.cwmhook.feature.rewardad.RewardAdSkipFeature
 import com.xiyunmn.cwmhook.feature.shelfsearch.ShelfSearchFeature
+import com.xiyunmn.cwmhook.feature.settings.ThemeColorFeature
 import com.xiyunmn.cwmhook.feature.startupprobe.StartupNetworkTaskProbe
 import com.xiyunmn.cwmhook.feature.statusbar.ImmersiveStatusBarFeature
 import com.xiyunmn.cwmhook.host.CiweiMaoClasses
@@ -133,15 +135,18 @@ object HotReloadCoordinator {
                 runCatching {
                     when (activity.javaClass.name) {
                         CiweiMaoClasses.MAIN_FRAME_ACTIVITY -> {
+                            BottomTabFeature.restore(activity)
                             val shelf = HostProcessInspector.attachedFragment(activity, CiweiMaoClasses.BOOK_SHELF_FRAGMENT)
                             if (shelf != null) {
                                 ModuleSettingsFeature.attachBookShelfLongPressEntry(shelf)
                                 ShelfSearchFeature.attach(shelf)
+                                ThemeColorFeature.attach(shelf)
                             }
                         }
                         CiweiMaoClasses.READER_ACTIVITY, CiweiMaoClasses.READER_LANDSCAPE -> {
                             ModuleSettingsFeature.attachReaderEntry(activity, "hotReload")
                             ListeningFeature.attachReader(activity)
+                            ThemeColorFeature.attach(activity)
                             HostProcessInspector.attachedFragment(activity, CiweiMaoClasses.CATALOG_FRAGMENT)
                                 ?.let(ChapterBackupFeature::restoreCatalogEntry)
                         }

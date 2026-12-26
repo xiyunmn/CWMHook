@@ -8,6 +8,7 @@ import com.xiyunmn.cwmhook.config.bookshield.ShieldArea
 import com.xiyunmn.cwmhook.config.popup.PopupRule
 import com.xiyunmn.cwmhook.core.XposedCompat
 import com.xiyunmn.cwmhook.feature.popup.PopupFeature
+import com.xiyunmn.cwmhook.host.HostCallbacks
 import com.xiyunmn.cwmhook.host.bookshield.ShieldHost
 import com.xiyunmn.cwmhook.host.bookshield.ShieldPage
 import com.xiyunmn.cwmhook.host.bookshield.ShieldTargets as T
@@ -49,7 +50,7 @@ internal object ShieldDelivery {
     fun install(hooks: ShieldHooks, area: ShieldArea) = with(hooks) {
         when (area) {
             ShieldArea.DETAIL -> {
-                for (path in listOf(T.DETAIL, T.COMPLETE)) target(path) {
+                for (path in listOf(T.DETAIL, T.COMPLETE)) target(path.toString()) {
                     val model = host.model(T.DETAIL_DATA, "related_list", "book_shortage_reommend_list")
                     response(area, path) { data ->
                         val related = flat(model, data, "related_list")
@@ -178,7 +179,7 @@ internal object ShieldDelivery {
             }
             ShieldArea.BOOKLIST -> {
                 val entry = host.model(T.BOOK_LIST, "book_info_list")
-                for (path in T.previews + T.SEARCH_LIST) target(path) {
+                for (path in T.previews + T.SEARCH_LIST) target(path.toString()) {
                     val key = if (path == T.SEARCH_LIST) "list_info" else "booklists"
                     val outer = host.model(if (path == T.SEARCH_LIST) T.SEARCH_LIST_DATA else T.BOOK_LISTS, key)
                     response(area, path) { data ->
@@ -219,8 +220,9 @@ internal object ShieldDelivery {
             }
             root.copy(source).also { root[it, "item_list"] = shown }
         }
-        val callback = host.callback(T.LOOKPOINT_PREVIEW)
-        val parent = host.field(callback.declaringClass.name, "this\$0")
+        val preview = host.delivery(T.LOOKPOINT_PREVIEW)
+        val callback = preview.method
+        val parent = preview.owner
         val layout = host.field(T.SHELF, "daoduLay")
         intercept(callback, "lookpoint.preview") { chain ->
             val row = layout.get(parent.get(chain.thisObject)) as? View ?: return@intercept chain.proceed()
@@ -237,7 +239,7 @@ internal object ShieldDelivery {
     }
 
     private fun ShieldHooks.direct(area: ShieldArea, method: Method, transform: ShieldBatch.(Any) -> Any) {
-        intercept(method, method.declaringClass.simpleName + "." + method.name) { chain ->
+        intercept(method, method.declaringClass.name + "." + method.name) { chain ->
             val batch = batch(area) ?: return@intercept chain.proceed()
             val original = chain.getArg(0) ?: return@intercept chain.proceed()
             val display = runCatching { batch.transform(original) }.getOrElse {
@@ -250,8 +252,8 @@ internal object ShieldDelivery {
         }
     }
 
-    private fun ShieldHooks.response(area: ShieldArea, path: String, transform: ShieldBatch.(Any) -> Any) {
-        direct(area, host.callback(path)) { response ->
+    private fun ShieldHooks.response(area: ShieldArea, path: T.Delivery, transform: ShieldBatch.(Any) -> Any) {
+        direct(area, host.delivery(path).method) { response ->
             val model = host.result
             val source = model[response, "value"] ?: return@direct response
             val display = transform(source)
@@ -259,12 +261,13 @@ internal object ShieldDelivery {
         }
     }
 
-    private fun ShieldHooks.swap(path: String) = target(path) {
-        val callback = host.callback(path)
+    private fun ShieldHooks.swap(path: T.Delivery) = target(path.toString()) {
+        val delivery = host.delivery(path)
+        val callback = delivery.method
         val model = host.model(T.CHANGE, "book_list")
         val nested = path != T.GRID_SWAP
-        val parent = host.field(callback.declaringClass.name, if (nested) "this\$1" else "this\$0")
-        val layout = if (nested) host.field(parent.type.name, "this\$0") else null
+        val parent = delivery.owner
+        val layout = if (nested) HostCallbacks.outer(parent.type, host.type(path.page)) else null
         val list = host.field((layout ?: parent).type.name, "list")
         val source = when (path) {
             T.GRID_SWAP -> host.field(parent.type.name, "moduleinfo")
@@ -321,7 +324,7 @@ internal object ShieldDelivery {
             val pool = if (source == null) (data as? ShieldRecommendations.ReaderBooks)?.pool else sources[data]
             if (pool != null) fill(owner, pool)
         })
-        intercept(callback, path) { chain ->
+        intercept(callback, path.toString()) { chain ->
             val module = source?.get(parent.get(chain.thisObject))
             val previous = module?.let(sources::get)
             val area = if (source == null) ShieldArea.DETAIL else previous?.area ?: return@intercept chain.proceed()
@@ -386,15 +389,16 @@ internal object ShieldDelivery {
         }
     }
 
-    private fun ShieldHooks.paged(area: ShieldArea, path: String, modelPath: String) = target(path) {
+    private fun ShieldHooks.paged(area: ShieldArea, path: T.Delivery, modelPath: String) = target(path.toString()) {
         val key = if (path == T.RELATED_MORE) "comic_list" else "book_list"
         val model = host.model(modelPath, key)
-        val callback = host.callback(path)
-        val api = ShieldPage(host, path, callback)
+        val delivery = host.delivery(path)
+        val callback = delivery.method
+        val api = ShieldPage(host, path, delivery)
         val activity = if (path == T.WORKS) host.field(api.owner.type.name, "act") else null
         val pageFooter = footer
         ShieldPaging.watch(this, api)
-        intercept(callback, path) { chain ->
+        intercept(callback, path.toString()) { chain ->
             val page = api.owner.get(chain.thisObject) ?: return@intercept chain.proceed()
             if (ShieldPaging.obsolete(api, page, chain.thisObject)) return@intercept null
             val fromTag = when (path) {
@@ -408,6 +412,7 @@ internal object ShieldDelivery {
             val batch = batch(if (fromTag) ShieldArea.TAG else area) ?: return@intercept chain.proceed()
             val original = chain.getArg(0) ?: return@intercept chain.proceed()
             val data = host.result[original, "value"] ?: return@intercept chain.proceed()
+            if (data.javaClass != model.type) return@intercept chain.proceed()
             val raw = batch.rows(model[data, key]) ?: return@intercept chain.proceed()
             val visible = batch.filterPage(raw, chain.thisObject)
             val result = when {

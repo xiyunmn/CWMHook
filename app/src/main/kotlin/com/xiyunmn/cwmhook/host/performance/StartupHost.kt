@@ -5,6 +5,9 @@ import android.os.Handler
 import android.os.Message
 import android.widget.RadioButton
 import com.xiyunmn.cwmhook.host.CiweiMaoClasses
+import com.xiyunmn.cwmhook.host.MainFrameHost
+import com.xiyunmn.cwmhook.host.HostCallbacks
+import com.xiyunmn.cwmhook.host.HostDexIndex
 import com.xiyunmn.cwmhook.host.CiweiMaoClasses.MAIN_FRAME_ACTIVITY
 import com.xiyunmn.cwmhook.host.CiweiMaoPackages.NOVEL
 import org.json.JSONObject
@@ -13,17 +16,25 @@ import java.lang.reflect.Modifier
 internal object StartupHost {
     // 371 的消息 11 在检查登录、协议、青少年模式和展示频次之后才会初始化第三方开屏。
     class Welcome(host: PerformanceHost) {
-        val dispatch = host.method(CiweiMaoClasses.WELCOME_ACTIVITY_HANDLER, "handleMessage", Message::class.java)
+        private val welcome = host.type(CiweiMaoClasses.WELCOME_ACTIVITY)
+        val create = welcome.getDeclaredConstructor()
+        private val handler = host.field(welcome.name, "handler")
         val initAd = host.method(CiweiMaoClasses.PUSH_HELPER, "initTob")
-        private val page = host.field(dispatch.declaringClass.name, "this\$0")
 
         init {
-            check(Handler::class.java.isAssignableFrom(dispatch.declaringClass))
-            check(page.type.name == CiweiMaoClasses.WELCOME_ACTIVITY)
+            check(Handler::class.java.isAssignableFrom(handler.type))
             check(Modifier.isStatic(initAd.modifiers) && initAd.returnType == Void.TYPE)
         }
 
-        fun activity(handler: Handler): Activity? = page.get(handler) as? Activity
+        fun dispatch(page: Any): HostCallbacks.Binding {
+            val instance = checkNotNull(handler.get(page) as? Handler)
+            val method = instance.javaClass.getDeclaredMethod("handleMessage", Message::class.java)
+            val owner = HostCallbacks.outer(instance.javaClass, welcome)
+            check(owner.get(instance) === page && method.returnType == Void.TYPE)
+            return HostCallbacks.Binding(method, owner)
+        }
+
+        fun matches(page: Activity, value: Handler) = handler.get(page) === value
     }
 
     enum class Auxiliary(val method: String) {
@@ -45,37 +56,39 @@ internal object StartupHost {
 
         fun profileInBackground(activity: Activity): Boolean {
             val buttons = tabs.get(activity) as? Array<*> ?: return false
-            return (buttons.getOrNull(4) as? RadioButton)?.isChecked == false
+            val slot = MainFrameHost.tabs(activity)?.slot(4) ?: return false
+            return (buttons.getOrNull(slot) as? RadioButton)?.isChecked == false
         }
     }
 
     fun auxiliary(host: PerformanceHost, source: Auxiliary) =
         host.method(MAIN_FRAME_ACTIVITY, source.method).apply { check(returnType == Void.TYPE) }
 
-    fun responseLogger(host: PerformanceHost) = host.method("c7.a", "a", Any::class.java).apply {
-        check(Modifier.isStatic(modifiers) && returnType == Void.TYPE)
+    fun responseLogger(host: PerformanceHost): java.lang.reflect.Method {
+        val descriptor = HostCallbacks.unique(HostDexIndex.special("responseLog"), "响应日志")
+        return host.method(descriptor.substringBefore('|'), descriptor.substringAfter('|'), Any::class.java).apply {
+            check(Modifier.isStatic(modifiers) && Modifier.isPublic(modifiers) && returnType == Void.TYPE)
+        }
     }
 
-    // getC、getCS、uploadC、getAuthor、uploadAuthorC 分别只记录一次 接口号====>响应。
-    val workers = listOf(8, 9, 11, 12, 14)
+    val workers = listOf("getC", "getCS", "uploadC", "getAuthor", "uploadAuthorC")
 
-    class Worker(host: PerformanceHost, number: Int) {
-        private val owner = CiweiMaoClasses.BASE_TASK_NEW + "$" + number
-        val run = host.method(owner, "run")
-        private val endpoint = host.field(owner, "val\$subUrl")
+    class Worker(host: PerformanceHost, factory: String) {
+        private val target = HostCallbacks.role(host.type(CiweiMaoClasses.BASE_TASK_NEW), factory, "worker.$factory", "run")
+        val run = target.method
+        private val endpoint = host.field(target.type.name, "val\$subUrl")
 
         init {
-            check(Runnable::class.java.isAssignableFrom(run.declaringClass))
-            check(host.field(owner, "this\$0").type.name == CiweiMaoClasses.BASE_TASK_NEW)
-            check(endpoint.type == if (number == 9) String::class.java else Integer.TYPE)
+            check(Runnable::class.java.isAssignableFrom(target.type))
+            check(endpoint.type == if (factory == "getCS") String::class.java else Integer.TYPE)
         }
 
         fun prefix(worker: Any): String? = endpoint.get(worker)?.let { "$it====>" }
     }
 
     class Dispatch(host: PerformanceHost) {
-        private val worker = host.type("${CiweiMaoClasses.BASE_TASK_NEW}\$8")
-        private val reply = host.type("${worker.name}\$3")
+        private val worker = Worker(host, "getC").run.declaringClass
+        private val reply = HostCallbacks.role(worker, "run", "dispatch", "run").type
         val createWorker = worker.getDeclaredConstructor(
             host.type(CiweiMaoClasses.BASE_TASK_NEW), Integer.TYPE, JSONObject::class.java,
             host.type("$NOVEL.task.newtask.Result"), Map::class.java,

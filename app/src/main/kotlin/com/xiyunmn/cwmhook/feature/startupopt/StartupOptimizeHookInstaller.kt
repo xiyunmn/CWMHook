@@ -1,5 +1,6 @@
 package com.xiyunmn.cwmhook.feature.startupopt
 
+import com.xiyunmn.cwmhook.core.runtime.HookDiagnostics
 import android.app.Activity
 import android.os.Handler
 import android.os.Message
@@ -91,21 +92,32 @@ object StartupOptimizeHookInstaller {
             if (continueWelcomeToMain(activity, "skip welcome ad initialization")) null else chain.proceed()
         }
         if (!initHooked) return
-        welcomeDelayedMessageHooked = XposedCompat.interceptProtective(
-            module, welcome.dispatch, "$TAG.WelcomeActivity.handleMessage",
-        ) { chain ->
-            val message = chain.getArg(0) as? Message
-            val handler = chain.thisObject as? Handler
-            if (handler == null || message?.what != WELCOME_CHECK) return@interceptProtective chain.proceed()
-            val page = welcome.activity(handler) ?: return@interceptProtective chain.proceed()
-            if (!page.startupOptimizeConfig().shouldSkipThirdPartySplash()) return@interceptProtective chain.proceed()
-            checkingWelcome.set(page)
-            try {
-                chain.proceed()
-            } finally {
-                checkingWelcome.remove()
-                // 宿主在 initTob 后排入 12 并更新开屏次数。已跳转时只撤销该 Handler 的展示消息。
-                if (page in continuedWelcomeActivities) handler.removeMessages(THIRD_PARTY_SPLASH_MESSAGE)
+        val scope = HookDiagnostics.scope()
+        welcomeDelayedMessageHooked = XposedCompat.hookAfter(module, welcome.create, "$TAG.WelcomeActivity.bind") { chain ->
+            val activity = chain.thisObject as? Activity ?: return@hookAfter
+            scope?.run {
+                val label = "欢迎页消息"
+                runCatching {
+                    val binding = welcome.dispatch(activity)
+                    check(XposedCompat.interceptProtective(module, binding.method, "$TAG.WelcomeActivity.handleMessage") { call ->
+                        val message = call.getArg(0) as? Message
+                        val handler = call.thisObject as? Handler
+                        if (handler == null || message?.what != WELCOME_CHECK) return@interceptProtective call.proceed()
+                        val page = binding.receiver(handler) as? Activity ?: return@interceptProtective call.proceed()
+                        if (!welcome.matches(page, handler) || !page.startupOptimizeConfig().shouldSkipThirdPartySplash()) {
+                            return@interceptProtective call.proceed()
+                        }
+                        checkingWelcome.set(page)
+                        try {
+                            call.proceed()
+                        } finally {
+                            checkingWelcome.remove()
+                            if (page in continuedWelcomeActivities) handler.removeMessages(THIRD_PARTY_SPLASH_MESSAGE)
+                        }
+                    })
+                    HookDiagnostics.resolved(label)
+                    HookDiagnostics.source(label, "运行时绑定 · ${binding.type.name.substringAfterLast('.')}")
+                }.onFailure { HookDiagnostics.unavailable(label, HookDiagnostics.failure(it)) }
             }
         }
     }

@@ -183,7 +183,7 @@ internal object ReaderRecovery {
         check(hooks.intercept(ui.retryClick, "reader.retryChapter") { chain ->
             if (!isMain() || !hooks.enabled(PerformanceRule.READER_RECOVERY)) return@intercept chain.proceed()
             val handled = safely {
-                val reader = ui.retryReader(chain.thisObject) ?: return@safely false
+                val reader = ui.retryReader(chain.thisObject, chain.getArg(0)) ?: return@safely false
                 if (!ui.offline(reader)) return@safely reader in current
                 retry(reader)
             }

@@ -11,6 +11,8 @@ import android.view.MotionEvent
 import android.view.View
 import android.widget.Toast
 import com.xiyunmn.cwmhook.core.XposedCompat
+import com.xiyunmn.cwmhook.core.FeatureHooks
+import com.xiyunmn.cwmhook.host.HostCallbacks
 import com.xiyunmn.cwmhook.core.runtime.HookDiagnostics
 import com.xiyunmn.cwmhook.host.listening.ReaderCatalogHost
 import com.xiyunmn.cwmhook.host.listening.ReaderEvents
@@ -32,6 +34,7 @@ internal object ListeningReader {
     private var foreground = WeakReference<Activity>(null)
     private val owners = WeakHashMap<Activity, String>()
     private val pendingPortrait = WeakHashMap<Runnable, Long>()
+    private var bindTitle: ((Activity) -> Unit)? = null
     private var invoking: Any? = null
     private var gesture: Pair<String?, Int>? = null
     private var launchReady = false
@@ -66,17 +69,32 @@ internal object ListeningReader {
             return
         }
         HookDiagnostics.resolved("朗读·阅读器入口")
-        XposedCompat.interceptProtective(module, events.initializePage, "$TAG.portrait") { chain ->
-            val task = chain.thisObject as? Runnable ?: return@interceptProtective chain.proceed()
-            val activity = if (enabled()) events.portraitReturn(task) else null
-            if (activity != null && waitForPortrait(activity, task)) null else chain.proceed()
+        val hooks = FeatureHooks(module, TAG)
+        val scope = HookDiagnostics.scope()
+        if (bindTitle == null) {
+            HookDiagnostics.source("听书按钮", "等待阅读页")
+            bindTitle = { activity ->
+                scope?.run {
+                    hooks.target("听书按钮") {
+                        val binding = events.entry(activity)
+                        check(hooks.intercept(binding.method, "entry") { chain ->
+                            val listener = chain.thisObject
+                            val view = chain.getArg(0) as? View
+                            if (listener == null || view == null || listener === invoking || !enabled() ||
+                                !offerEntry(events, binding, listener, view)
+                            ) chain.proceed() else null
+                        })
+                        HookDiagnostics.source("听书按钮", "运行时绑定 · ${binding.type.name.substringAfterLast('.')}")
+                    }
+                }
+            }
         }
-        XposedCompat.interceptProtective(module, events.entry, "$TAG.entry") { chain ->
-            val listener = chain.thisObject
-            val view = chain.getArg(0) as? View
-            if (listener == null || view == null || listener === invoking || !enabled() ||
-                !offerEntry(events, listener, view)
-            ) chain.proceed() else null
+        hooks.target("朗读·横竖屏切换") {
+            hooks.intercept(events.portrait.method, "portrait") { chain ->
+                val task = chain.thisObject as? Runnable ?: return@intercept chain.proceed()
+                val activity = if (enabled()) events.portraitReturn(task) else null
+                if (activity != null && waitForPortrait(activity, task)) null else chain.proceed()
+            }
         }
         XposedCompat.hookAfter(module, events.resume, "$TAG.resume") { chain ->
             (chain.thisObject as? Activity)?.let(::attach)
@@ -90,14 +108,17 @@ internal object ListeningReader {
             if (foreground.get() === activity) detach()
         }
         // 371 的自动订阅和用户点购买共用入口。只拦住模块发起的首次定位期间的自动订单。
-        val guarded = XposedCompat.interceptProtective(module, events.order, "$TAG.openGuard") { chain ->
-            val activity = chain.thisObject as? Activity
-            if (activity == null || !host.automaticOrder(activity, chain.getArg(3))) {
-                return@interceptProtective chain.proceed()
+        var guarded = false
+        hooks.target("朗读·订阅保护") {
+            guarded = hooks.intercept(events.order, "openGuard") { chain ->
+                val activity = chain.thisObject as? Activity
+                if (activity == null || !host.automaticOrder(activity, chain.getArg(3))) {
+                    return@intercept chain.proceed()
+                }
+                runCatching { Toast.makeText(activity, "本章需要订阅，已停止定位", Toast.LENGTH_SHORT).show() }
+                runCatching { activity.finish() }
+                null
             }
-            runCatching { Toast.makeText(activity, "本章需要订阅，已停止定位", Toast.LENGTH_SHORT).show() }
-            runCatching { activity.finish() }
-            null
         }
         val laidOut = XposedCompat.hookAfter(module, host.showPage, "$TAG.layout") { chain ->
             val activity = chain.thisObject as? Activity ?: return@hookAfter
@@ -131,8 +152,8 @@ internal object ListeningReader {
         return true
     }
 
-    private fun offerEntry(events: ReaderEvents, listener: Any, view: View): Boolean {
-        val activity = events.entryOwner(listener) ?: return false
+    private fun offerEntry(events: ReaderEvents, binding: HostCallbacks.Binding, listener: Any, view: View): Boolean {
+        val activity = events.owner(binding, listener) ?: return false
         if (activity.isFinishing || activity.isDestroyed) return false
         val show = entry ?: return false
         attach(activity)
@@ -141,12 +162,12 @@ internal object ListeningReader {
         return runCatching {
             show(activity) {
                 if (!used && !XposedCompat.isRetiring() && foreground.get() === activity &&
-                    !activity.isFinishing && !activity.isDestroyed && events.entryOwner(listener) === activity
+                    !activity.isFinishing && !activity.isDestroyed && events.owner(binding, listener) === activity
                 ) {
                     used = true
                     invoking = listener
                     try {
-                        runCatching { events.entry.invoke(listener, view) }.onFailure {
+                        runCatching { binding.method.invoke(listener, view) }.onFailure {
                             Toast.makeText(activity, "无法打开原生听书，请稍后重试", Toast.LENGTH_SHORT).show()
                         }
                     } finally {
@@ -163,27 +184,31 @@ internal object ListeningReader {
         fun watching() = enabled() && (sessionFollowing() || following?.hasTarget == true)
         fun position(activity: Activity) = host.chapterId(activity) to host.pageIndex(activity)
         // 宿主拖动预览会先改页码，取消时再恢复。只比较按下和松开时的位置。
-        XposedCompat.interceptProtective(module, events.touch, "$TAG.touch") { chain ->
-            if (!watching()) return@interceptProtective chain.proceed()
-            val action = (chain.getArg(0) as MotionEvent).actionMasked
-            if (action != MotionEvent.ACTION_DOWN && action != MotionEvent.ACTION_UP &&
-                action != MotionEvent.ACTION_CANCEL
-            ) return@interceptProtective chain.proceed()
-            val activity = chain.thisObject?.let(events::pageOwner)
-            if (activity == null || foreground.get() !== activity) return@interceptProtective chain.proceed()
-            if (action == MotionEvent.ACTION_DOWN) gesture = position(activity)
-            val result = chain.proceed()
-            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
-                val before = gesture
-                gesture = null
-                if (before != null && before != position(activity)) onBrowse(activity)
+        val hooks = FeatureHooks(module, TAG)
+        hooks.target("朗读·触摸翻页") {
+            val touch = events.touch
+            XposedCompat.interceptProtective(module, touch.method, "$TAG.touch") { chain ->
+                if (!watching()) return@interceptProtective chain.proceed()
+                val action = (chain.getArg(0) as MotionEvent).actionMasked
+                if (action != MotionEvent.ACTION_DOWN && action != MotionEvent.ACTION_UP &&
+                    action != MotionEvent.ACTION_CANCEL
+                ) return@interceptProtective chain.proceed()
+                val activity = chain.thisObject?.let(touch::reader)
+                if (activity == null || foreground.get() !== activity) return@interceptProtective chain.proceed()
+                if (action == MotionEvent.ACTION_DOWN) gesture = position(activity)
+                val result = chain.proceed()
+                if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                    val before = gesture
+                    gesture = null
+                    if (before != null && before != position(activity)) onBrowse(activity)
+                }
+                result
             }
-            result
         }
-        for (target in listOf(events.button, events.chapter, events.key, events.seekStop)) {
+        fun observe(target: java.lang.reflect.Method, key: Boolean = false, seek: HostCallbacks.Binding? = null) {
             XposedCompat.interceptProtective(module, target, "$TAG.navigate") { chain ->
                 // 371 开启音量键翻页时会连同媒体键的 DOWN 一起消费。交给系统分派到当前媒体会话。
-                if (target == events.key && hasSession() && enabled() && chain.thisObject === foreground.get()) {
+                if (key && hasSession() && enabled() && chain.thisObject === foreground.get()) {
                     when (chain.getArg(0)) {
                         KeyEvent.KEYCODE_HEADSETHOOK, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
                         KeyEvent.KEYCODE_MEDIA_PLAY, KeyEvent.KEYCODE_MEDIA_PAUSE, KeyEvent.KEYCODE_MEDIA_STOP,
@@ -191,8 +216,8 @@ internal object ListeningReader {
                     }
                 }
                 if (!watching()) return@interceptProtective chain.proceed()
-                val activity = if (target == events.seekStop) {
-                    chain.thisObject?.let(events::seekOwner)
+                val activity = if (seek != null) {
+                    seek.receiver(chain.thisObject) as? Activity
                 } else {
                     chain.thisObject as? Activity
                 }
@@ -203,11 +228,18 @@ internal object ListeningReader {
                 result
             }
         }
-        XposedCompat.hookAfter(module, events.scrollState, "$TAG.scroll") { chain ->
-            // RecyclerView.SCROLL_STATE_DRAGGING 只在手动拖动时进入。
-            if (!watching() || chain.getArg(1) != 1) return@hookAfter
-            val activity = chain.thisObject?.let(events::scrollOwner) ?: return@hookAfter
-            if (foreground.get() === activity) onBrowse(activity)
+        hooks.target("朗读·阅读点击") { observe(events.button) }
+        hooks.target("朗读·切章") { observe(events.chapter) }
+        hooks.target("朗读·按键") { observe(events.key, key = true) }
+        hooks.target("朗读·拖动进度") { observe(events.seek.method, seek = events.seek) }
+        hooks.target("朗读·滚动翻页") {
+            val scroll = events.scroll
+            XposedCompat.hookAfter(module, scroll.observer.method, "$TAG.scroll") { chain ->
+                // RecyclerView.SCROLL_STATE_DRAGGING 只在手动拖动时进入。
+                if (!watching() || chain.getArg(1) != 1) return@hookAfter
+                val activity = chain.thisObject?.let(scroll::reader) ?: return@hookAfter
+                if (foreground.get() === activity) onBrowse(activity)
+            }
         }
     }
 
@@ -222,6 +254,7 @@ internal object ListeningReader {
         if (foreground.get() !== activity) {
             detach()
             foreground = WeakReference(activity)
+            bindTitle?.invoke(activity)
         }
         owners.getOrPut(activity) { accountId() }
     }
@@ -345,6 +378,7 @@ internal object ListeningReader {
 
     fun release() {
         launchReady = false
+        bindTitle = null
         enabled = { false }
         sessionFollowing = { false }
         entry = null

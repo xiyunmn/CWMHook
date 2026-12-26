@@ -5,28 +5,17 @@ import android.widget.BaseAdapter
 import android.widget.ListView
 import android.widget.TextView
 import com.xiyunmn.cwmhook.host.bookshield.ShieldTargets as T
-import java.lang.reflect.Method
+import com.xiyunmn.cwmhook.host.HostCallbacks
+import com.xiyunmn.cwmhook.host.CiweiMaoClasses
 
 /** 371 的列表都由 XListView 分派加载，页码、筛选条件和请求类型归各自的页面管理。 */
-internal class ShieldPage(host: ShieldHost, val path: String, callback: Method) {
-    private val callbackType = callback.declaringClass
-    val owner = host.field(callbackType.name, "this\$0")
+internal class ShieldPage(host: ShieldHost, val path: T.Delivery, callback: HostCallbacks.Binding) {
+    val owner = callback.owner
     private val type = owner.type.name
-    val create = callbackType.getDeclaredConstructor(owner.type)
+    val create = callback.type.getDeclaredConstructor(owner.type)
     val ranking = path == T.RANK || path == T.COMIC_RANK
-    // 榜单失败时由宿主回退页号并尝试本地缓存，不能再退一次。
-    val failure = if (ranking) null else {
-        val number = when (path) {
-            T.WORKS, T.SEARCH, T.LOOKPOINT -> 6
-            T.SUGGEST -> 17
-            T.TAG -> 8
-            T.CATEGORY, T.OLD_CATEGORY -> 3
-            T.SPECIAL, T.RELATED_MORE -> 4
-            T.MORE, T.OLD_TAG -> 5
-            else -> error(path)
-        }
-        host.method("$type\$$number", "failCallback", host.result.type)
-    }
+    // 榜单的失败分支由宿主回退页号和读取缓存。
+    val failure = if (ranking) null else host.failure(type, path.factory)
     private val index = host.field(type, "page")
     private val list = host.field(type, when (path) {
         T.SUGGEST -> "rankLv"
@@ -43,6 +32,12 @@ internal class ShieldPage(host: ShieldHost, val path: String, callback: Method) 
     private val preserveHeader = path == T.WORKS || path == T.OLD_TAG
     private val rows = if (preserveHeader) host.field(type, "list") else null
     private val adapter = if (preserveHeader) host.field(type, "ada") else null
+
+    init {
+        check(index.type == Integer.TYPE && ListView::class.java.isAssignableFrom(list.type))
+        check(owner.type.name == path.page)
+        check(failure == null || failure.owner.type == owner.type)
+    }
 
     fun view(page: Any) = list.get(page) as? ListView
     fun index(page: Any) = index.getInt(page)
@@ -68,6 +63,14 @@ internal class ShieldPage(host: ShieldHost, val path: String, callback: Method) 
         current.addAll(visible)
         target.notifyDataSetChanged()
         return true
+    }
+
+    // 默认空回调同步触发，必须通过同一任务上的成功回调确认是哪一次补页。
+    class Offline(host: ShieldHost) {
+        private val binding = host.empty(CiweiMaoClasses.BASE_TASK_NEW, "<init>")
+        private val success = host.field(CiweiMaoClasses.BASE_TASK_NEW, "asyncTaskSuccessCallback")
+        val method = binding.method
+        fun callback(empty: Any?) = binding.receiver(empty)?.let(success::get)
     }
 
     class Footer(host: ShieldHost) {

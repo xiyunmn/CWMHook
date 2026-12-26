@@ -5,6 +5,7 @@ import android.widget.RadioButton
 import android.widget.RadioGroup
 import com.xiyunmn.cwmhook.config.bottomtab.BottomTabConfigStore
 import com.xiyunmn.cwmhook.host.CiweiMaoClasses
+import com.xiyunmn.cwmhook.host.MainFrameHost
 import com.xiyunmn.cwmhook.host.CiweiMaoIds
 import com.xiyunmn.cwmhook.host.CiweiMaoPackages
 
@@ -19,10 +20,15 @@ object BottomTabHostResolver {
     }
 
     fun resolveButtons(activity: Activity): Map<String, RadioButton>? {
+        val group = findMainTabGroup(activity) ?: return null
+        val tabs = MainFrameHost.tabs(activity) ?: return null
         val result = LinkedHashMap<String, RadioButton>()
         BottomTabConfigStore.TABS.forEach { spec ->
-            val id = resourceId(activity, spec.buttonName) ?: return null
-            val button = activity.findViewById<RadioButton>(id) ?: return null
+            val slot = tabs.slot(spec.index)
+            val name = BottomTabConfigStore.TABS.getOrNull(slot)?.buttonName ?: return null
+            val id = resourceId(activity, name) ?: return null
+            val button = group.findViewById<android.view.View>(id) as? RadioButton ?: return null
+            if (button.parent !== group) return null
             result[spec.key] = button
         }
         return result

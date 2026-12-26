@@ -66,6 +66,7 @@ private fun Snapshot.environment(strings: Resources) = buildString {
     appendLine(strings.getString(R.string.diagnostics_host, hostVersion))
     appendLine("CWMHook ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) · Android ${Build.VERSION.RELEASE}")
     append(strings.getString(R.string.diagnostics_environment, process, application))
+    append("\n").append(dexStatus)
     if (reload.isNotBlank()) append("\n").append(reload)
 }
 
@@ -82,6 +83,7 @@ private fun Snapshot.report(strings: Resources) = buildString {
             append(" · ").append(strings.getString(R.string.diagnostics_received))
         }
         for ((target, reason) in feature.missing) append("\n  $target · $reason")
+        for ((target, source) in feature.resolutions) append("\n  $target · $source")
         for (entry in feature.entries) {
             append("\n  ").append(if (entry.receivedCallback) called else pending).append(" · ").append(entry.id)
         }
@@ -171,6 +173,7 @@ private fun Dashboard(snapshot: Snapshot, groups: Map<Group, List<Feature>>) {
                     EnvironmentLine(R.string.diagnostics_system, "Android ${Build.VERSION.RELEASE}")
                     EnvironmentLine(R.string.diagnostics_process, snapshot.process)
                     EnvironmentLine(R.string.diagnostics_application, snapshot.application)
+                    EnvironmentLine(R.string.diagnostics_resolution, snapshot.dexStatus)
                     if (snapshot.reload.isNotBlank()) {
                         Text(snapshot.reload, color = colors.labelSecondary, style = styles.bodyS)
                     }
@@ -280,6 +283,9 @@ private fun EntryDetails(feature: Feature) {
                     else -> reason
                 }
                 Text("${entryName(target)} · $message", color = colors.error, style = style)
+            }
+            for ((target, source) in feature.resolutions) {
+                Text("${target.substringAfterLast(".novel.")} · $source", color = colors.labelSecondary, style = style)
             }
             for (entry in feature.entries) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {

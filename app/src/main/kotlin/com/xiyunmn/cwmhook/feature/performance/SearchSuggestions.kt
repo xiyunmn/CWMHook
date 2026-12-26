@@ -21,7 +21,7 @@ import java.util.WeakHashMap
 internal object SearchSuggestions {
     private const val DELAY_MS = 250L
     private val main by lazy { Handler(Looper.getMainLooper()) }
-    // BaseTaskNew$8$3 在主线程分发回包，和输入事件、页面生命周期及 clear 共用同一条队列。
+    // getC 的回包任务在主线程分发回包，和输入事件、页面生命周期及 clear 共用同一条队列。
     private val requests = WeakHashMap<Activity, Request>()
     private val paused = Collections.newSetFromMap(WeakHashMap<Activity, Boolean>())
 

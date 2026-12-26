@@ -23,9 +23,10 @@ internal object ReadingPopups {
             hooks.hide(host.timedAdd(), "reading.timedAdd", PopupRule.READING_ADD)
         }
         hooks.target("小说延时充值") {
-            hooks.intercept(host.readerMessages(), "reading.autoRecharge") { chain ->
+            val messages = ReadingPopupHost.ReaderMessages(hooks.host)
+            hooks.intercept(messages.dispatch, "reading.autoRecharge") { chain ->
                 val message = chain.getArg(0) as? Message
-                if (message?.what == ReadingPopupHost.AUTO_RECHARGE_MESSAGE &&
+                if (message?.what == ReadingPopupHost.AUTO_RECHARGE_MESSAGE && messages.matches(chain.thisObject) &&
                     hooks.enabled(PopupRule.AUTO_RECHARGE)
                 ) {
                     null

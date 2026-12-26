@@ -79,16 +79,19 @@ internal object ReaderDataHost {
         private val success = host.field(TASK, "asyncTaskSuccessCallback")
         private val failure = host.field(TASK, "asyncTaskFailCallback")
         private val empty = host.field(TASK, "asyncTaskResultNullCallback")
-        private val readerSuccess = host.field("$READER\$91", "this\$0")
-        private val readerFailure = host.field("$READER\$92", "this\$0")
-        private val defaultEmpty = host.field("$TASK\$1", "this\$0")
+        private val readerSuccess = host.success(READER, "getmarkList").owner
+        private val readerFailure = host.failure(READER, "getmarkList").owner
+        private val defaultEmpty = host.empty(TASK, "<init>").owner
         private val onEmpty = host.method(empty.type.name, "resultNullCallback")
-        private val fragmentSuccess = host.field("$BOOKMARK\$3", "this\$0")
-        private val fragmentFailure = host.field("$BOOKMARK\$4", "this\$0")
-        private val fragmentEmpty = host.field("$BOOKMARK\$5", "this\$0")
+        private val received = host.success(BOOKMARK, "getNetList")
+        private val failed = host.failure(BOOKMARK, "getNetList")
+        private val fragmentSuccess = received.owner
+        private val fragmentFailure = failed.owner
+        private val fragmentEmpty = host.empty(BOOKMARK, "getNetList").owner
+
         private val succeeded = host.method(result.name, "isSuccess")
-        private val onSuccess = host.method("$BOOKMARK\$3", "successCallback", result)
-        private val onFailure = host.method("$BOOKMARK\$4", "failCallback", result)
+        private val onSuccess = received.method
+        private val onFailure = failed.method
         private val bookId = host.field(READER, "book_id")
         private val bookInfo = host.field(READER, "bookInfo")
         private val id = host.method(bookInfo.type.name, "getBook_id")

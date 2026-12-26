@@ -91,6 +91,7 @@ CWMHook 是一款为**刺猬猫阅读**设计的 LSPosed 模块，支持高级�
 ## 致谢
 
 - **界面**　[Jetpack Compose](https://developer.android.com/compose) · [COUI](https://github.com/suqi8/coui)
+- **宿主适配**　[DexKit](https://github.com/LuckyPray/DexKit)（[许可](app/src/main/resources/licenses/apache-2.0.txt)）
 - **图标**　[Lucide](https://lucide.dev/)（[许可](app/src/main/resources/licenses/lucide-ISC.txt)）· [Compose Icons](https://github.com/composablehorizons/composeicons)（[许可](app/src/main/resources/licenses/compose-icons-MIT.txt)）· [Lobe Icons](https://github.com/lobehub/lobe-icons)（[许可](app/src/main/resources/licenses/lobe-icons-MIT.txt)）
 - **液态玻璃与动效**　[ForbidAd4TieBa](https://github.com/aikavvak12una/ForbidAd4TieBa) · [miuix](https://github.com/compose-miuix-ui/miuix) · [AndroidLiquidGlass](https://github.com/Kyant0/AndroidLiquidGlass) · [KernelSU](https://github.com/tiann/KernelSU) · [WeChat-LiquidGlass](https://github.com/liuran001/WeChat-LiquidGlass)（[第三方代码声明](app/src/main/resources/licenses/glass-notices.txt)）
 

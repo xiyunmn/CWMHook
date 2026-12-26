@@ -159,7 +159,7 @@ internal object ShelfRefresh {
             val message = if (success || !request.automatic) null else {
                 runCatching { result.transportError(data) }.getOrNull()
             }
-            // $44 仍需 stopRefresh 并按分组 updateViews。只匹配同一 Activity 和 Result 中的字符串实例。
+            // 分组失败回调仍需 stopRefresh 并按分组 updateViews。只匹配同一 Activity 和 Result 中的字符串实例。
             val previous = reminder
             reminder = runCatching {
                 if (message == null || !enabled(PerformanceRule.STALE_ERRORS) || !request.stale()) return@runCatching null

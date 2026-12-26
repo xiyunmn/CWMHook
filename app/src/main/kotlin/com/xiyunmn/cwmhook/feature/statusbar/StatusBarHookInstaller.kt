@@ -12,6 +12,7 @@ import com.xiyunmn.cwmhook.core.XposedCompat
 import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
 import com.xiyunmn.cwmhook.core.runtime.HookDiagnostics
 import com.xiyunmn.cwmhook.host.CiweiMaoClasses
+import com.xiyunmn.cwmhook.host.MainFrameHost
 import com.xiyunmn.cwmhook.host.CiweiMaoViewClasses
 import com.xiyunmn.cwmhook.host.statusbar.StatusBarHost
 import io.github.libxposed.api.XposedInterface
@@ -62,7 +63,8 @@ internal class StatusBarHookInstaller(private val runtime: StatusBarRuntime) {
             if (activity.javaClass.name != CiweiMaoClasses.MAIN_FRAME_ACTIVITY ||
                 StatusBarSceneResolver.resourceName(tab) != StatusBarHost.TAB_HOST_ID) return@after
             val tag = chain.getArg(0) as? String ?: return@after
-            if (tab.currentTab in StatusBarHost.mainFragments.indices && tag == tab.currentTab.toString()) {
+            val tabs = MainFrameHost.tabs(activity) ?: return@after
+            if (tab.currentTab in tabs.classes.indices && tag == tab.currentTab.toString()) {
                 runtime.changed(activity)
             }
         }
@@ -77,8 +79,9 @@ internal class StatusBarHookInstaller(private val runtime: StatusBarRuntime) {
         HookDiagnostics.resolved("状态栏·主页面归属")
         fun changed(chain: XposedInterface.Chain) {
             val fragment = chain.thisObject
-            if (fragment.javaClass.name !in StatusBarHost.mainFragments) return
-            (getActivity.invoke(fragment) as? Activity)?.let(runtime::changed)
+            val activity = getActivity.invoke(fragment) as? Activity ?: return
+            val tabs = MainFrameHost.tabs(activity) ?: return
+            if (fragment.javaClass in tabs.classes) runtime.changed(activity)
         }
         // The host applies its skin AFTER super.onResume(). Observing the base onResume's
         // return sampled the previous skin and cached it under the newly selected scene.

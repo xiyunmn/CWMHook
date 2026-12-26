@@ -14,8 +14,8 @@ import android.widget.ImageView
 import android.util.TypedValue
 import com.xiyunmn.cwmhook.core.hostui.HostSkinResolver
 import com.xiyunmn.cwmhook.host.CiweiMaoClasses
+import com.xiyunmn.cwmhook.host.MainFrameHost
 import com.xiyunmn.cwmhook.host.CiweiMaoIds
-import com.xiyunmn.cwmhook.host.statusbar.StatusBarHost
 
 internal object StatusBarSceneResolver {
     data class Scene(
@@ -48,10 +48,13 @@ internal object StatusBarSceneResolver {
         if (name == CiweiMaoClasses.MAIN_FRAME_ACTIVITY) {
             val group = find(root, CiweiMaoIds.MAIN_TAB_GROUP) as? RadioGroup
             val checked = group?.checkedRadioButtonId?.let { id -> group.findViewById<View>(id) }
-            val index = checked?.let(::resourceName)?.removePrefix("tabbtn")?.toIntOrNull()
-                ?.takeIf { it in StatusBarHost.mainFragments.indices }
-                ?: return Scene("main-tab:pending", null, root, ready = false)
-            return mainTabScene(root, index, mainTabRoot(activity, index))
+            val tabs = MainFrameHost.tabs(activity)
+            val slot = checked?.let(::resourceName)?.takeIf { it.startsWith("tabbtn") }
+                ?.removePrefix("tabbtn")?.toIntOrNull()
+            if (tabs == null || slot == null || slot !in tabs.classes.indices) {
+                return Scene("main-tab:pending", null, root, ready = false)
+            }
+            return mainTabScene(root, tabs.order[slot], mainTabRoot(activity, slot, tabs.classes[slot]))
         }
         if (name == CiweiMaoClasses.RECHARGE_ACTIVITY) return Scene("$name|recharge", root, root)
         if (name == CiweiMaoClasses.BOOK_DETAIL_ACTIVITY) {
@@ -67,11 +70,11 @@ internal object StatusBarSceneResolver {
         return Scene("$name|activity", titles.firstNotNullOfOrNull { find(root, it, visibleOnly = true) }, root)
     }
 
-    private fun mainTabRoot(activity: Activity, index: Int): View? = runCatching {
+    private fun mainTabRoot(activity: Activity, index: Int, expected: Class<*>): View? = runCatching {
         val manager = activity.javaClass.getMethod("getSupportFragmentManager").invoke(activity) ?: return@runCatching null
         val fragment = manager.javaClass.getMethod("findFragmentByTag", String::class.java).invoke(manager, index.toString())
             ?: return@runCatching null
-        if (fragment.javaClass.name != StatusBarHost.mainFragments[index] ||
+        if (fragment.javaClass !== expected ||
             fragment.javaClass.getMethod("isDetached").invoke(fragment) == true) return@runCatching null
         fragment.javaClass.getMethod("getView").invoke(fragment) as? View
     }.getOrNull()

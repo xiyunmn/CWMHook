@@ -102,7 +102,7 @@ internal object SearchPaging {
         private fun cancelPending() {
             task?.get()?.let {
                 requests.remove(it)
-                // BaseTaskNew$8$3 在主线程交付前检查 cancelTag，防止旧筛选结果写回新列表。
+                // getC 的回包任务在主线程交付前检查 cancelTag，防止旧筛选结果写回新列表。
                 api.cancel(it)
             }
             task = null
@@ -116,24 +116,33 @@ internal object SearchPaging {
         }
 
         fun deliver(chain: XposedInterface.Chain): Any? {
-            val list = current() ?: return null
+            val list = current() ?: return chain.proceed()
+            val delivered = task
             val response = chain.getArg(0)
             var success = false
             try {
                 val result = chain.proceed()
                 success = api.success(response)
-                if (success && api.canLoad(list) && api.empty(response)) api.enable(list, false)
+                if (task === delivered && success && api.canLoad(list) && api.empty(response)) api.enable(list, false)
                 return result
             } finally {
-                if (success) task = null else failed()
+                // 宿主可能在交付中同步发起新筛选，旧请求只负责自己的收尾。
+                if (task === delivered) {
+                    if (success) task = null else failed()
+                }
             }
         }
 
         fun failed() {
             task = null
             scrolling = false
-            val list = current() ?: return
             val target = owner.get() ?: return
+            // 补页失败回调可能已在 getData 内回退页号并收起页脚。同步游标，避免二次回退。
+            if (index > 0 && page.page(target) == index - 1 && page.list(target) === view.get()) {
+                index--
+                return
+            }
+            val list = current() ?: return
             // doScrollUpRefresh 在发送前已把页号加一。只回退这次追加，首查失败则重走刷新入口。
             retryFirst = index == 0
             if (retryFirst) {
@@ -149,7 +158,7 @@ internal object SearchPaging {
         private fun overdue() = task != null && SystemClock.elapsedRealtime() - started >= RETRY_AFTER_MS
 
         fun start(chain: XposedInterface.Chain): Any? {
-            val list = current() ?: return null
+            val list = current() ?: return chain.proceed()
             val atFooter = list.lastVisiblePosition == list.count - 1
             val filling = ShieldPaging.filling(list)
             if (!api.canLoad(list) || (!scrolling && !atFooter && !filling)) return null

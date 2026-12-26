@@ -2,7 +2,9 @@ package com.xiyunmn.cwmhook.host.bookshelf
 
 import android.content.DialogInterface
 import android.view.View
+import android.widget.AdapterView
 import android.widget.PopupWindow
+import com.xiyunmn.cwmhook.host.HostCallbacks
 import java.lang.reflect.Field
 
 /** 371 的书架菜单由 Fragment 持有。只有部分按钮捕获书籍，另一些在点击时才按位置取书。 */
@@ -18,35 +20,35 @@ internal class ShelfMenuHost(private val fragment: Class<*>, private val books: 
     private val bookInfo = books.rowType.getMethod("getBook_info")
     private val setGroup = bookInfo.returnType.getMethod("setShelf_id", string)
 
-    val moveClick = indexedClick(22)
-    val topClick = nested("23").getDeclaredMethod("onClick", View::class.java)
-    val detailClick = indexedClick(24)
-    val deleteClick = indexedClick(26)
+    val moveClick = indexedClick("shelf.move")
+    val topClick = HostCallbacks.role(fragment, "showBookPop", "shelf.top", "onClick", View::class.java).method
+    val detailClick = indexedClick("shelf.detail")
+    val deleteClick = indexedClick("shelf.delete")
     val topActions = listOf("setTop", "cancelTop").map { fragment.getDeclaredMethod(it, List::class.java, string) }
     val updateViews = fragment.getDeclaredMethod("updateViews")
     val deleteRow = books.daoType.getDeclaredMethod("deleteByID", string, books.rowType)
 
-    private val confirmation = nested("29")
-    val confirmDelete = confirmation.getDeclaredMethod("onClick", DialogInterface::class.java, int)
-    private val deleteBook = field(confirmation, "val\$bookInfo", books.rowType)
-    private val deleteOwner = field(confirmation, "this$0", fragment)
-    private val move = nested("27")
-    private val moveCallback = nested("27$1")
-    private val moveListener = field(moveCallback, "this$1", move)
-    private val moveOwner = field(move, "this$0", fragment)
-    private val moveBook = field(move, "val\$bookInfo", books.rowType)
-    val moveSuccess = moveCallback.getDeclaredMethod(
-        "successCallback", Class.forName("com.kuangxiangciweimao.novel.task.newtask.Result", false, fragment.classLoader),
+    private val confirmation = HostCallbacks.resolve(
+        fragment, "onDelete", "onClick", DialogInterface::class.java, int,
+    ) { type -> type.declaredFields.any { it.name == "val\$bookInfo" && it.type == books.rowType } }
+    val confirmDelete = confirmation.method
+    private val deleteBook = field(confirmation.type, "val\$bookInfo", books.rowType)
+    private val deleteOwner = confirmation.owner
+    private val move = HostCallbacks.resolve(
+        fragment, "moveTo", "onItemClick", AdapterView::class.java, View::class.java, int, java.lang.Long.TYPE,
     )
+    private val moved = HostCallbacks.task(move.type, "onItemClick", "successCallback")
+    private val moveListener = moved.owner
+    private val moveOwner = move.owner
+    private val moveBook = field(move.type, "val\$bookInfo", books.rowType)
+    val moveSuccess = moved.method
 
-    private fun nested(suffix: String) = Class.forName(fragment.name + "$" + suffix, false, fragment.classLoader)
-
-    private fun indexedClick(index: Int) = nested(index.toString()).let { type ->
-        check(View.OnClickListener::class.java.isAssignableFrom(type))
-        type.getDeclaredConstructor(fragment, int)
-        field(type, "val\$position", int)
-        type.getDeclaredMethod("onClick", View::class.java)
-    }
+    private fun indexedClick(role: String) =
+        HostCallbacks.role(fragment, "showBookPop", role, "onClick", View::class.java).also {
+            check(View.OnClickListener::class.java.isAssignableFrom(it.type))
+            it.type.getDeclaredConstructor(fragment, int)
+            field(it.type, "val\$position", int)
+        }.method
 
     private fun field(type: Class<*>, name: String, expected: Class<*>): Field = type.getDeclaredField(name).apply {
         check(this.type == expected) { "Unexpected field: $name" }

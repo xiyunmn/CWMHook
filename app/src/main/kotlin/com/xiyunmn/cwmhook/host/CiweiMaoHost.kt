@@ -14,7 +14,6 @@ object CiweiMaoClasses {
     const val APP = "com.kuangxiangciweimao.novel.App"
     const val SPLASH_ACTIVITY = "com.kuangxiangciweimao.novel.activity.SplashActivity"
     const val WELCOME_ACTIVITY = "com.kuangxiangciweimao.novel.activity.WelcomeActivity"
-    const val WELCOME_ACTIVITY_HANDLER = "com.kuangxiangciweimao.novel.activity.WelcomeActivity\$1"
     const val ADVERTISEMENT_ACTIVITY = "com.kuangxiangciweimao.novel.activity.AdvertisementActivity"
     const val MAIN_FRAME_ACTIVITY = "com.kuangxiangciweimao.novel.activity.frame.MainFrameActivity"
     const val DG_FRAME_ACTIVITY = "com.kuangxiangciweimao.novel.activity.frame.call.DGFrameActivity"

@@ -12,12 +12,15 @@ internal object HookDiagnostics {
     private var hostVersion = ""
     private var application = ""
     private var reload = ""
+    @Volatile var dexStatus = "等待宿主加载"
+
 
     data class Snapshot(
         val hostVersion: String,
         val process: String,
         val application: String,
         val reload: String,
+        val dexStatus: String,
         val features: List<Feature>,
     )
 
@@ -25,6 +28,7 @@ internal object HookDiagnostics {
         val label: String,
         val entries: List<Entry>,
         val missing: Map<String, String>,
+        val resolutions: Map<String, String>,
     ) {
         val installed get() = entries.size
         val receivedCallback = entries.any { it.receivedCallback }
@@ -49,6 +53,7 @@ internal object HookDiagnostics {
     private class FeatureStatus(val label: String) {
         val methods = linkedMapOf<String, EntryStatus>()
         val missing = linkedMapOf<String, String>()
+        val resolutions = linkedMapOf<String, String>()
         private var logged = false
 
         @Synchronized
@@ -102,13 +107,42 @@ internal object HookDiagnostics {
         synchronized(entries) { status.missing.remove(target) }
     }
 
+    // 运行时绑定和后台解析不能借用回调触发时的功能上下文。
+    fun scope(): Scope? = installing.get()?.let { status ->
+        Scope { work ->
+            val previous = installing.get()
+            installing.set(status)
+            try {
+                work()
+            } finally {
+                if (previous == null) installing.remove() else installing.set(previous)
+            }
+        }
+    }
+
+    fun interface Scope {
+        fun run(work: () -> Unit)
+    }
+
+    fun source(target: String, detail: String) {
+        val status = installing.get() ?: return
+        synchronized(entries) { status.resolutions[target] = detail }
+    }
+
+    fun failure(error: Throwable): String = when (error) {
+        is ResolutionFailure -> error.message ?: "校验失败"
+        else -> error.javaClass.simpleName
+    }
+
+    class ResolutionFailure(message: String) : IllegalStateException(message)
+
     fun recordReload(message: String) {
         synchronized(entries) { reload = message }
     }
 
     fun snapshot(): Snapshot = synchronized(entries) {
-        Snapshot(hostVersion, process, application, reload, entries.values.map { status ->
-            Feature(status.label, status.methods.values.map { it.snapshot() }, status.missing.toMap())
+        Snapshot(hostVersion, process, application, reload, dexStatus, entries.values.map { status ->
+            Feature(status.label, status.methods.values.map { it.snapshot() }, status.missing.toMap(), status.resolutions.toMap())
         })
     }
 }

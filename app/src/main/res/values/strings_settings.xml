@@ -58,6 +58,7 @@
     <string name="diagnostics_host">刺猬猫阅读 %1$s</string>
     <string name="diagnostics_environment">进程 %1$s\n入口 %2$s</string>
     <string name="diagnostics_total">共 %1$d 项</string>
+    <string name="diagnostics_resolution">解析</string>
     <string name="diagnostics_module">模块</string>
     <string name="diagnostics_system">系统</string>
     <string name="diagnostics_process">进程</string>

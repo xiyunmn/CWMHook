@@ -36,13 +36,13 @@ internal object NetworkResponseProbe {
                 } else chain.proceed()
             }
         }
-        for (number in StartupHost.workers) {
-            if (number != 8 && !quiet) continue
-            hooks.target("网络任务 $number") {
-                val worker = StartupHost.Worker(host, number)
-                check(hooks.intercept(worker.run, "worker.$number") { chain ->
+        for (factory in StartupHost.workers) {
+            if (factory != "getC" && !quiet) continue
+            hooks.target("网络任务 $factory") {
+                val worker = StartupHost.Worker(host, factory)
+                check(hooks.intercept(worker.run, "worker.$factory") { chain ->
                     val task = chain.thisObject ?: return@intercept chain.proceed()
-                    if (number == 8 && StartupNetworkTaskProbe.probeEnabled) {
+                    if (factory == "getC" && StartupNetworkTaskProbe.probeEnabled) {
                         pending[task]?.started = SystemClock.uptimeMillis()
                     }
                     if (!quiet) return@intercept chain.proceed()

@@ -14,6 +14,7 @@ import com.xiyunmn.cwmhook.feature.startupprobe.StartupNetworkTaskProbe
 import com.xiyunmn.cwmhook.feature.startupprobe.StartupTimelineProbe
 import com.xiyunmn.cwmhook.feature.startupprobe.StartupTaskPolicy
 import com.xiyunmn.cwmhook.host.CiweiMaoClasses
+import com.xiyunmn.cwmhook.host.HostDexIndex
 import com.xiyunmn.cwmhook.host.CiweiMaoPackages
 import com.xiyunmn.cwmhook.plan.CiweiMaoHookPlanner
 import com.xiyunmn.cwmhook.plan.HookInstaller
@@ -101,7 +102,14 @@ class CiweiMaoHookModule : XposedModule() {
             log(Log.INFO, TAG, message)
             ModuleFileLogger.i(TAG, message)
         }
+        if (application != null && loader != null) resolveHost(application, loader, activityReady = true)
         HotReloadCoordinator.restoreAfterReload()
+    }
+
+    private fun resolveHost(app: Application, loader: ClassLoader, activityReady: Boolean = false) {
+        HostDexIndex.start(app, loader, moduleApplicationInfo, activityReady) {
+            installer.retryMissing(CiweiMaoHookPlanner.applicationReady, loader, "dexReady")
+        }
     }
 
     private fun Application.hostLoader(): ClassLoader =
@@ -168,6 +176,7 @@ class CiweiMaoHookModule : XposedModule() {
                     // Only the latter owns the business loader used by long-lived host bridges.
                     HookDiagnostics.observeHost(application, processName)
                     val entries = if (applicationName == CiweiMaoClasses.APP) {
+                        resolveHost(application, application.hostLoader())
                         CiweiMaoHookPlanner.applicationReady
                     } else {
                         CiweiMaoHookPlanner.packageReady
@@ -200,7 +209,10 @@ class CiweiMaoHookModule : XposedModule() {
             val activity = chain.thisObject as? Activity ?: return@hookAfter
             if (firstHostActivity && activity.packageName == CiweiMaoPackages.NOVEL) {
                 firstHostActivity = false
-                activity.application?.let { HookDiagnostics.observeHost(it, processName) }
+                activity.application?.let {
+                    HookDiagnostics.observeHost(it, processName)
+                    resolveHost(it, it.hostLoader(), activityReady = true)
+                }
                 installer.retryMissing(CiweiMaoHookPlanner.applicationReady, activity.classLoader)
             }
             val label = startupActivityLabel(activity.javaClass.name) ?: return@hookAfter

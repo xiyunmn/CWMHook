@@ -6,6 +6,7 @@ import com.xiyunmn.cwmhook.config.bottomtab.BottomTabConfigStore
 import com.xiyunmn.cwmhook.config.startuptab.StartupTabConfigStore
 import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
 import com.xiyunmn.cwmhook.host.CiweiMaoClasses
+import com.xiyunmn.cwmhook.host.MainFrameHost
 import com.xiyunmn.cwmhook.host.CiweiMaoIntentExtras
 import java.lang.reflect.Field
 
@@ -28,8 +29,9 @@ internal object StartupTabSelector {
         val bottomTabConfig = BottomTabConfigStore.readLocal(activity)
         val targetKey = StartupTabConfigStore.effectiveTabKey(startupConfig, bottomTabConfig) ?: return
         val targetTab = BottomTabConfigStore.tabByKey(targetKey) ?: return
-        position.setInt(activity, targetTab.index)
-        ModuleFileLogger.i(TAG, "Startup tab applied: key=$targetKey, index=${targetTab.index}")
+        val slot = MainFrameHost.tabs(activity)?.slot(targetTab.index)?.takeIf { it >= 0 } ?: return
+        position.setInt(activity, slot)
+        ModuleFileLogger.i(TAG, "Startup tab applied: key=$targetKey, index=$slot")
     }
 
     private fun hasExplicitDestination(intent: Intent?): Boolean {

@@ -2,6 +2,8 @@ package com.xiyunmn.cwmhook.host.popup
 
 import android.app.Activity
 import android.content.Context
+import android.content.DialogInterface
+import com.xiyunmn.cwmhook.host.HostCallbacks
 import android.os.Message
 import com.xiyunmn.cwmhook.host.CiweiMaoClasses
 import com.xiyunmn.cwmhook.host.CiweiMaoPackages
@@ -10,7 +12,12 @@ import java.lang.reflect.Method
 internal class ReadingPopupHost(private val host: PopupHost) {
     fun timedAdd() = host.voidMethod(READER, "showAddbook")
 
-    fun readerMessages() = host.voidMethod("$READER\$87", "handleMessage", Message::class.java)
+    class ReaderMessages(host: PopupHost) {
+        private val binding = host.callback(READER, "<init>", "handleMessage", Message::class.java)
+        private val handler = host.field(READER, "handler")
+        val dispatch = binding.method
+        fun matches(instance: Any?) = binding.receiver(instance)?.let { handler.get(it) === instance } == true
+    }
 
     fun feedbackCheck() = host.method(READER, "isShowNewPop").apply {
         check(returnType == java.lang.Boolean.TYPE)
@@ -33,15 +40,15 @@ internal class ReadingPopupHost(private val host: PopupHost) {
 
     fun comicGuide() = host.voidMethod(COMIC, "showGuideLay")
 
-    // 371 的小说收藏确认内联在 exit() 中。只有这一处构造 ReaderActivity4$51。
+    // 只识别 exit 内记录阅读历史并退出的负按钮，保留主动加入书架的点击路径。
     class NovelExitAdd(host: PopupHost) {
         val create = host.method(BUILDER, "baseCreate").apply { check(returnType == host.type(DIALOG)) }
         val show = host.voidMethod(DIALOG, "show")
         val history = History(host, READER)
         private val negativeListener = host.field(BUILDER, "negativeButtonClickListener")
-        private val listenerOwner = host.field("$READER\$51", "this\$0").apply {
-            check(type == host.type(READER))
-        }
+        private val listenerOwner = HostCallbacks.role(
+            host.type(READER), "exit", "reader.exit", "onClick", DialogInterface::class.java, Integer.TYPE,
+        ).owner
 
         fun readerFor(builder: Any?): Activity? {
             val listener = negativeListener.get(builder ?: return null)

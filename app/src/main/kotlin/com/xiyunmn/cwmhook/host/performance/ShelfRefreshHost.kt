@@ -5,6 +5,8 @@ import android.content.Context
 import android.view.View
 import com.xiyunmn.cwmhook.host.CiweiMaoClasses
 import com.xiyunmn.cwmhook.host.CiweiMaoPackages
+import com.xiyunmn.cwmhook.host.HostCallbacks
+import com.xiyunmn.cwmhook.host.HostDexIndex
 import java.lang.ref.WeakReference
 import java.lang.reflect.Method
 
@@ -17,12 +19,12 @@ internal object ShelfRefreshHost {
     private const val FRAGMENT = "androidx.fragment.app.Fragment"
     private const val NETWORK_ERROR = "网络异常,请稍后重试"
 
-    // 371 书架的失败回调类能区分同名任务的其他消费者，包括 SignLay 和首次全量同步。
-    enum class Query(val task: String, val failure: String, val refresh: String? = null) {
-        SIGN("my.SignRecordTask", "$SHELF\$72", "getSign"),
-        NEW_USER("bookshelf.GetNewUserTask", "$SHELF\$36", "getNew"),
-        GROUPS("bookshelf.GetShelfListTask", "$SHELF\$31"),
-        BOOKS("bookshelf.GetShelfBookListTask", "$SHELF\$44"),
+    // 相同任务也由 SignLay 和全量同步发起，必须核实页面及成功、失败两个回调的来源。
+    enum class Query(val task: String, val factory: String, val refresh: String? = null) {
+        SIGN("my.SignRecordTask", "getSign", "getSign"),
+        NEW_USER("bookshelf.GetNewUserTask", "getNew", "getNew"),
+        GROUPS("bookshelf.GetShelfListTask", "refreshShelfList"),
+        BOOKS("bookshelf.GetShelfBookListTask", "updateShelfBookList"),
     }
 
     class Session(val reader: String, token: String) {
@@ -75,16 +77,18 @@ internal object ShelfRefreshHost {
         val deliver = host.method(owner, "getData", host.type(RESULT))
         private val failure = host.field(BASE, "asyncTaskFailCallback")
         private val cancelled = host.field(BASE, "isCancel")
-        private val fragment = host.field(query.failure, "this\$0").apply { check(type.name == SHELF) }
-        private val refresh = query.refresh?.let { host.method(SHELF, it) }
+        private val success = host.field(BASE, "asyncTaskSuccessCallback")
+        private val onSuccess = host.success(SHELF, query.factory)
+        private val onFailure = host.failure(SHELF, query.factory)
+        private val refresh = query.refresh?.let { host.method(SHELF, HostDexIndex.factory(SHELF, it)) }
         private val filter = if (query == Query.NEW_USER) host.field(SHELF, "isFilter") else null
         private val newUser = if (query == Query.NEW_USER) host.field(SHELF, "isNewUser") else null
         private val current = if (query == Query.BOOKS) host.field(SHELF, "currentShelf") else null
         private val groupId = current?.let { host.field(it.type.name, "shelf_id") }
 
         fun shelf(task: Any): Any? {
-            val callback = failure.get(task)
-            return if (fragment.declaringClass.isInstance(callback)) fragment.get(callback) else null
+            val page = onSuccess.receiver(success.get(task)) ?: return null
+            return page.takeIf { onFailure.receiver(failure.get(task)) === it }
         }
 
         fun cancelled(task: Any) = cancelled.getBoolean(task)
@@ -116,7 +120,7 @@ internal object ShelfRefreshHost {
 
         fun succeeded(result: Any) = success.getBoolean(result)
 
-        // BaseTaskNew$8 仅在空响应或 herror 分支拼接英文逗号前缀。业务码和其他文案原样交付。
+        // getC 的工作线程仅在空响应或 herror 分支拼接英文逗号前缀。业务码和其他文案原样交付。
         fun transportError(result: Any): String? {
             if (code.getInt(result) != 0 || succeeded(result)) return null
             val text = message.get(result) as? String ?: return null
@@ -139,22 +143,22 @@ internal object ShelfRefreshHost {
         }
     }
 
-    class Source(host: PerformanceHost, owner: String, name: String, argument: Class<*>) {
-        val method = host.method(owner, name, argument)
-        private val shelf = host.field(owner, "this\$0").apply { check(type.name == SHELF) }
-        fun fragment(callback: Any?) = shelf.get(callback)
+    class Source(private val binding: HostCallbacks.Binding) {
+        val method = binding.method
+        fun fragment(callback: Any?) = binding.receiver(callback)
     }
 
-    fun broadcast(host: PerformanceHost) = Source(host, "$SHELF\$3", "refreshShelf", String::class.java)
+    fun broadcast(host: PerformanceHost) =
+        Source(host.callback(SHELF, "onCreateView", "refreshShelf", String::class.java))
     fun bookUpdate(host: PerformanceHost) =
-        Source(host, "$SHELF\$2", "bookUpdate", host.type("$NOVEL.task.data.common.BookInfo"))
-    fun groupsLoaded(host: PerformanceHost) = Source(host, "$SHELF\$30", "successCallback", host.type(RESULT))
+        Source(host.callback(SHELF, "onCreateView", "bookUpdate", host.type("$NOVEL.task.data.common.BookInfo")))
+    fun groupsLoaded(host: PerformanceHost) = Source(host.success(SHELF, "refreshShelfList"))
 
     class OfflineNotice(host: PerformanceHost) {
-        val run = host.method("$BASE\$1\$1", "run")
-        private val callback = host.field("$BASE\$1\$1", "this\$1")
-        private val task = host.field("$BASE\$1", "this\$0")
-        fun task(runnable: Any?) = task.get(callback.get(runnable))
+        private val notice = host.empty(BASE, "<init>")
+        private val callback = host.callback(notice.type.name, "resultNullCallback", "run")
+        val run = callback.method
+        fun task(runnable: Any?) = notice.receiver(callback.receiver(runnable))
     }
 
     fun reminder(host: PerformanceHost): Method =

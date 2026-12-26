@@ -1,6 +1,7 @@
 package com.xiyunmn.cwmhook.feature.bookshield
 
 import android.graphics.Rect
+import android.os.Looper
 import android.widget.ListView
 import com.xiyunmn.cwmhook.config.bookshield.ShieldArea
 import com.xiyunmn.cwmhook.core.XposedCompat
@@ -12,7 +13,7 @@ internal object ShieldPaging {
     private const val MAX_EXTRA_PAGES = 8
     private const val MAX_EMPTY_PAGES = 3
     private class Round(val missing: Int, val extra: Int, val empty: Int, val ids: MutableSet<String>)
-    private class Request(val index: Int, val round: Round?)
+    private class Request(val page: ShieldPage, val index: Int, val round: Round?)
     private val latest = WeakHashMap<ListView, Request>()
     private val callbacks = WeakHashMap<Any, Request>()
     private var dispatching: ListView? = null
@@ -27,7 +28,32 @@ internal object ShieldPaging {
         latest.clear()
     }
 
+    fun watchOffline(hooks: ShieldHooks, offline: ShieldPage.Offline) {
+        check(hooks.after(offline.method, "page.offline") { chain ->
+            if (Looper.myLooper() !== Looper.getMainLooper()) return@after
+            val list = dispatching ?: return@after
+            val callback = offline.callback(chain.thisObject) ?: return@after
+            val request = callbacks[callback] ?: return@after
+            if (request.round == null || request !== latest[list]) return@after
+            val owner = request.page.owner.get(callback) ?: return@after
+            if (request.page.view(owner) !== list) return@after
+            callbacks.remove(callback)
+            failed(request, owner, list, hooks.footer)
+        })
+    }
+
+    private fun failed(request: Request, owner: Any, list: ListView, footer: ShieldPage.Footer) {
+        if (latest[list] !== request) return
+        latest.remove(list)
+        // 搜索翻页优化可能已先收到同一空结果。仅当前页号仍属于本次请求时回退。
+        if (request.page.index(owner) == request.index) {
+            request.page.rollback(owner, request.index)
+            footer.finish(list)
+        }
+    }
+
     fun watch(hooks: ShieldHooks, page: ShieldPage) {
+        hooks.ensureOffline()
         val prefix = "CWMHook.BookShield.page.${page.path}"
         check(XposedCompat.hookAfter(hooks.module, page.create, prefix) { chain ->
             val owner = chain.getArg(0) ?: return@hookAfter
@@ -37,12 +63,12 @@ internal object ShieldPaging {
                 latest.remove(list)
                 return@hookAfter
             }
-            val request = Request(page.index(owner), nextRound.takeIf { filling(list) })
+            val request = Request(page, page.index(owner), nextRound.takeIf { filling(list) })
             latest[list] = request
             callbacks[callback] = request
         })
         val failure = page.failure ?: return
-        val create = failure.declaringClass.getDeclaredConstructor(page.owner.type)
+        val create = failure.type.getDeclaredConstructor(page.owner.type)
         check(XposedCompat.hookAfter(hooks.module, create, "$prefix.fail") { chain ->
             val list = dispatching ?: return@hookAfter
             val owner = chain.getArg(0) ?: return@hookAfter
@@ -50,18 +76,14 @@ internal object ShieldPaging {
             val callback = chain.thisObject ?: return@hookAfter
             callbacks[callback] = latest[list] ?: return@hookAfter
         })
-        val owner = hooks.host.field(failure.declaringClass.name, "this\$0")
-        check(hooks.intercept(failure, "page.fail.${page.path}") { chain ->
+        val owner = failure.owner
+        check(hooks.intercept(failure.method, "page.fail.${page.path}") { chain ->
             val request = callbacks.remove(chain.thisObject) ?: return@intercept chain.proceed()
             val target = owner.get(chain.thisObject) ?: return@intercept chain.proceed()
             val list = page.view(target) ?: return@intercept chain.proceed()
             if (latest[list] !== request || page.index(target) != request.index) return@intercept null
             val result = chain.proceed()
-            if (latest[list] === request && page.index(target) == request.index) {
-                latest.remove(list)
-                page.rollback(target, request.index)
-                hooks.footer.finish(list)
-            }
+            failed(request, target, list, hooks.footer)
             result
         })
     }
@@ -79,7 +101,7 @@ internal object ShieldPaging {
         val list = page.view(owner) ?: return
         val request = if (callback == null) {
             // 当日榜单缓存直接追加，不经过网络成功回调。
-            Request(page.index(owner), null).also { latest[list] = it }
+            Request(page, page.index(owner), null).also { latest[list] = it }
         } else callbacks.remove(callback) ?: return
         if (latest[list] !== request || page.index(owner) != request.index || original == 0) return
         if (!page.supportsMore(owner)) return

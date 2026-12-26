@@ -15,8 +15,6 @@ internal class HomePopupHost(private val host: PopupHost) {
         const val PROFILE_ITEM = "$NOVEL.widgets.bookcity.my.PersonInfoItem"
         const val RESULT = "$NOVEL.task.newtask.Result"
         const val UPDATE = "$NOVEL.task.data.my.Update"
-        const val UPDATE_CALLBACK = "${CiweiMaoClasses.MAIN_FRAME_ACTIVITY}\$11"
-        const val REGISTRATION_CALLBACK = "${CiweiMaoClasses.WELCOME_ACTIVITY}\$16"
     }
 
     fun noticeDue(): Method =
@@ -31,7 +29,7 @@ internal class HomePopupHost(private val host: PopupHost) {
     }
 
     class AutomaticUpdate(host: PopupHost) {
-        val callback = host.method(UPDATE_CALLBACK, "successCallback", host.type(RESULT))
+        val callback = host.success(CiweiMaoClasses.MAIN_FRAME_ACTIVITY, "checkVersion").method
         private val value = host.method(RESULT, "getValue")
         private val force = host.method(UPDATE, "getIs_force_update")
 
@@ -76,10 +74,9 @@ internal class HomePopupHost(private val host: PopupHost) {
         host.field("$NOVEL.R\$id", name).getInt(null).also { check(it != 0) }
 
     class Registration(host: PopupHost) {
-        val callback = host.method(REGISTRATION_CALLBACK, "successCallback", host.type(RESULT))
-        val welcome = host.field(REGISTRATION_CALLBACK, "this\$0").apply {
-            check(type.name == CiweiMaoClasses.WELCOME_ACTIVITY)
-        }
+        private val target = host.success(CiweiMaoClasses.WELCOME_ACTIVITY, "regIn")
+        val callback = target.method
+        val welcome = target.owner
         val base = host.field(ContextWrapper::class.java.name, "mBase").apply {
             check(type == Context::class.java)
         }

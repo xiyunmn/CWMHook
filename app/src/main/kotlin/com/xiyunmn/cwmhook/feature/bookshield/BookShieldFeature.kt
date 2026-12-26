@@ -128,6 +128,13 @@ internal class ShieldHooks(module: XposedModule, loader: ClassLoader) : FeatureH
     private var accountKnown = false
     private val installed = mutableSetOf<ShieldArea>()
     private var quickInstalled = false
+    private var offlineInstalled = false
+
+    fun ensureOffline() {
+        if (offlineInstalled) return
+        ShieldPaging.watchOffline(this, ShieldPage.Offline(host))
+        offlineInstalled = true
+    }
 
     fun install(config: BookShieldConfig) {
         val api = host

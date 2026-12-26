@@ -12,7 +12,7 @@ internal open class FeatureHooks(val module: XposedModule, private val prefix: S
             block()
             HookDiagnostics.resolved(label)
         } catch (failure: Throwable) {
-            HookDiagnostics.unavailable(label, failure.javaClass.simpleName)
+            HookDiagnostics.unavailable(label, HookDiagnostics.failure(failure))
         }
     }
 
