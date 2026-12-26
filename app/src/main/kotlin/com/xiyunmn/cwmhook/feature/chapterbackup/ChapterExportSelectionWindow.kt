@@ -191,7 +191,7 @@ internal class ChapterExportSelectionWindow(
             }
             if (imeVisible && !visible && editingFileName) finishEditing?.invoke()
             imeVisible = visible
-            // 保留外层对系统栏和键盘的统一处理，Compose 只读取键盘可见性。
+            // 可见性用于结束文件名编辑，实际避让由 Compose 跟随键盘动画处理。
             root.onApplyWindowInsets(insets)
         }
         root.addView(

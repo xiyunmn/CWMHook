@@ -29,7 +29,6 @@ internal data class ChapterBackupCandidate(
 )
 
 internal data class ChapterBackupResult(
-    val bookCount: Int,
     val chapterCount: Int,
     val skippedCount: Int,
     val outputLabel: String,

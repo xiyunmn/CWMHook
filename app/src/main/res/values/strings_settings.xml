@@ -9,7 +9,7 @@
     <string name="settings_startup_page">启动时打开「%1$s」</string>
     <string name="settings_startup_follow">启动时跟随宿主</string>
 
-    <string name="settings_group_search">搜索与书架</string>
+    <string name="settings_group_search">搜索与内容</string>
     <string name="settings_advanced_search_summary">按标签、字数、更新时间等筛选</string>
     <string name="settings_tag_search">标签内搜索</string>
     <string name="settings_shelf_search">书架搜索</string>
@@ -42,6 +42,8 @@
 
     <string name="settings_group_diagnostics">诊断与日志</string>
     <string name="settings_import_config">导入配置</string>
+    <string name="settings_module_feature">模块</string>
+    <string name="settings_module_feature_description">由 CWMHook 提供</string>
     <string name="settings_export_config">导出配置</string>
     <string name="settings_export_config_summary">仅导出已保存的设置</string>
     <string name="settings_export_logs">导出日志</string>

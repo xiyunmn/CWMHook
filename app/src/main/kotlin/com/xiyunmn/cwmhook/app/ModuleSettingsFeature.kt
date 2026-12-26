@@ -244,9 +244,6 @@ object ModuleSettingsFeature {
             onChooseChapterBackupDirectory = {
                 ChapterBackupFeature.launchDirectoryPicker(activity)
             },
-            onExportCachedChapters = {
-                ChapterBackupFeature.exportCachedBooks(activity)
-            },
             onUnlockHiddenFeatures = {
                 HiddenFeatureUnlockStore.setUnlocked(activity)
             },

@@ -207,7 +207,7 @@ internal class ReaderBackgroundLibrary(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 LibraryAction(
-                    icon = Lucide.drawable.lucide_ic_image_down,
+                    icon = R.drawable.ic_action_import,
                     label = stringResource(R.string.reader_bg_import),
                     modifier = Modifier.weight(1f),
                     onClick = ::importImage,

@@ -102,7 +102,6 @@ internal object ModuleSettingsSaver {
             SettingsAction.Apply, SettingsAction.Restart, is SettingsAction.ImportConfig -> edits
             is SettingsAction.SaveBackground -> old.copy(readerBackground = action.config)
             SettingsAction.ImportFonts -> old.copy(readerFont = edits.readerFont)
-            SettingsAction.ExportChapters -> old.copy(chapterBackup = edits.chapterBackup)
             SettingsAction.ClearDirectory -> old.copy(
                 chapterBackup = old.chapterBackup.copy(exportTreeUri = null),
             )

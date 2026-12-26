@@ -34,17 +34,6 @@ object ChapterBackupFeature {
         return ChapterBackupConfigStore.clearExportTreeUri(activity)
     }
 
-    fun exportCachedBooks(activity: Activity) {
-        if (!ChapterBackupConfigStore.readLocal(activity).enabled) {
-            Toast.makeText(activity, "章节导出未启用", Toast.LENGTH_SHORT).show()
-            return
-        }
-        hookInstaller.exportCachedBooks(
-            activity,
-            toastCallback(activity, "开始导出已缓存章节"),
-        )
-    }
-
     internal fun showCatalogExportSelector(
         activity: Activity,
         exporter: ChapterBackupExporter,
@@ -56,28 +45,5 @@ object ChapterBackupFeature {
             return
         }
         ChapterExportSelectionWindow(activity, exporter, bookInfo, downloadType).show()
-    }
-
-    private fun toastCallback(activity: Activity, startedMessage: String): ChapterBackupExporter.Callback {
-        return object : ChapterBackupExporter.Callback {
-            override fun onStarted() {
-                if (activity.isFinishing || activity.isDestroyed) return
-                Toast.makeText(activity, startedMessage, Toast.LENGTH_SHORT).show()
-            }
-
-            override fun onSuccess(result: ChapterBackupResult) {
-                if (activity.isFinishing || activity.isDestroyed) return
-                Toast.makeText(
-                    activity,
-                    "已导出 ${result.bookCount} 本、${result.chapterCount} 章",
-                    Toast.LENGTH_LONG,
-                ).show()
-            }
-
-            override fun onFailure(message: String) {
-                if (activity.isFinishing || activity.isDestroyed) return
-                Toast.makeText(activity, message.ifBlank { "章节导出失败" }, Toast.LENGTH_LONG).show()
-            }
-        }
     }
 }

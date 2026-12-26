@@ -50,10 +50,6 @@ internal class ChapterBackupHookInstaller(
         install(module, classLoader)
     }
 
-    fun exportCachedBooks(activity: Activity, callback: ChapterBackupExporter.Callback) {
-        exporter?.exportCachedBooks(activity, callback) ?: callback.onFailure("章节备份尚未初始化")
-    }
-
     fun prepareForHotReload(): Boolean {
         val idle = exporter?.shutdownIfIdle() ?: true
         if (!idle) {

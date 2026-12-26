@@ -74,7 +74,6 @@ internal sealed interface SettingsAction {
     object Restart : SettingsAction
     data class ImportConfig(val restart: Boolean) : SettingsAction
     object ImportFonts : SettingsAction
-    object ExportChapters : SettingsAction
     object ClearDirectory : SettingsAction
     data class SaveBackground(val config: ReaderBackgroundConfig) : SettingsAction
     data class ReorderFonts(val paths: List<String>) : SettingsAction

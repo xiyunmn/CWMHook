@@ -15,10 +15,7 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -226,7 +223,7 @@ internal class VoiceHost private constructor(
                         val index = pages.indexOf(page)
                         if (index >= 0 && (index + 1 until pages.size).none { pages[it].coversParent }) drawContent()
                     }.background(COUITheme.colorScheme.backgroundWithCard)
-                    .then(if (settingsWindow != null) Modifier.moduleSafeDrawing() else Modifier.windowInsetsPadding(WindowInsets.safeDrawing)),
+                    .moduleSafeDrawing(includeIme = foreground && panel == null),
             ) { Surface(page.sheet) }
         }
     }

@@ -6,6 +6,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.xiyunmn.cwmhook.core.compose.ModuleGroup
+import com.xiyunmn.cwmhook.core.compose.ModuleActionRow
+import com.xiyunmn.cwmhook.core.compose.RowAction
 import io.github.suqi8.coui.kmp.basic.*
 import io.github.suqi8.coui.kmp.preference.*
 import com.composables.icons.lucide.R as Lucide
@@ -125,7 +127,7 @@ private fun GlassSettings(scene: Scene, config: GlassBarsConfig, menu: SettingsM
                 )
             }
             item {
-                SettingsActionRow("恢复默认设置", Lucide.drawable.lucide_ic_ruler) {
+                ModuleActionRow("恢复默认设置", Lucide.drawable.lucide_ic_ruler, RowAction.RESET) {
                     val scope = if (scene == Scene.MAIN) "尺寸、位置和主界面交互" else "尺寸和位置"
                     menu.confirm("恢复默认设置", "将${scene.label}底栏的${scope}恢复为默认值。", "恢复") {
                         val defaults = GlassBarsConfig()

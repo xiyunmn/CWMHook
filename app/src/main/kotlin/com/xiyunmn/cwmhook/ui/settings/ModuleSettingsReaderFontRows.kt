@@ -18,6 +18,8 @@ import com.composables.icons.lucide.R as Lucide
 import com.xiyunmn.cwmhook.core.compose.cancelMovedTaps
 import com.xiyunmn.cwmhook.R
 import com.xiyunmn.cwmhook.core.compose.ModuleGroup
+import com.xiyunmn.cwmhook.core.compose.ModuleActionRow
+import com.xiyunmn.cwmhook.core.compose.RowAction
 import io.github.suqi8.coui.kmp.basic.CardListGroup
 import com.xiyunmn.cwmhook.core.compose.ModuleIcon
 import com.xiyunmn.cwmhook.ui.bottomtab.SortableSettingsGroup
@@ -90,11 +92,11 @@ private fun FontImport(empty: Boolean, onImport: () -> Unit) {
     ModuleGroup {
         CardListGroup {
             item {
-                BasicComponent(
-                    modifier = Modifier.cancelMovedTaps(), insideMargin = settingsRowInsets,
+                ModuleActionRow(
                     title = "导入字体文件", summary = "支持 TTF、OTF、TTC，可多选",
-                    startAction = settingsIcon(Lucide.drawable.lucide_ic_file_input),
-                    onClick = onImport,
+                    icon = Lucide.drawable.lucide_ic_type,
+                    action = RowAction.IMPORT,
+                    onAction = onImport,
                 )
             }
             if (empty) {

@@ -218,12 +218,12 @@ internal class ReaderBackgroundQuickSheet(
                 },
                 modifier = Modifier.weight(1f),
             )
-            if (!stacked) SheetAction(importLabel, Lucide.drawable.lucide_ic_image_plus, actionWidth, addImage)
+            if (!stacked) SheetAction(importLabel, R.drawable.ic_action_import, actionWidth, addImage)
         }
         if (stacked) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = spacing) {
                 SheetAction(manage, Lucide.drawable.lucide_ic_layout_grid, Modifier.weight(1f), openManager)
-                SheetAction(importLabel, Lucide.drawable.lucide_ic_image_plus, Modifier.weight(1f), addImage)
+                SheetAction(importLabel, R.drawable.ic_action_import, Modifier.weight(1f), addImage)
             }
         }
     }

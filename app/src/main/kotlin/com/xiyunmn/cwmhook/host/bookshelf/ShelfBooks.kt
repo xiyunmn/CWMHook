@@ -121,14 +121,6 @@ internal class ShelfBooks(loader: ClassLoader) {
         mapper.requireSearchFields()
     }
 
-    /** 仅导出沿用原 queryAll 的范围、顺序和首次命中规则。 */
-    fun allForExport(): List<ShelfBook> {
-        val dao = factory.invoke(null) ?: return emptyList()
-        val rows = daoType.getMethod("queryAll").invoke(dao) as? List<*> ?: return emptyList()
-        return rows.mapNotNull { book(it, includeTags = false, fallbackTagsByBookId = emptyMap()) }
-            .distinctBy { it.bookId }
-    }
-
     /** 读取本地 book_info 缓存中的标签（部分书籍在 shelf_book_info JSON 中不含标签，仅详情缓存有）。 */
     fun loadCachedTagsByBookId(): Map<String, Set<String>> = runCatching {
         val dao = bookInfoDaoFactory?.invoke(null) ?: return emptyMap()
@@ -155,24 +147,16 @@ internal class ShelfBooks(loader: ClassLoader) {
     // 371 的 queryByAll_all / queryByReadtime_all 会先 deleteSame，不能用于只读查询。
     fun inGroup(shelfId: String, fallbackTagsByBookId: Map<String, Set<String>> = emptyMap()): List<ShelfBook> {
         val rows = byShelf.invoke(dao(), shelfId) as? List<*> ?: error("queryByAll returned no list")
-        val books = rows.mapNotNull { book(it, includeTags = true, fallbackTagsByBookId = fallbackTagsByBookId) }
+        val books = rows.mapNotNull { book(it, fallbackTagsByBookId) }
         check(rows.isEmpty() || books.isNotEmpty()) { "No readable BookInfo in group" }
         return books
     }
 
-    private fun book(
-        row: Any?,
-        includeTags: Boolean,
-        fallbackTagsByBookId: Map<String, Set<String>>,
-    ): ShelfBook? {
+    private fun book(row: Any?, fallbackTagsByBookId: Map<String, Set<String>>): ShelfBook? {
         val value = row?.let { info.invoke(it) } ?: return null
-        val chapter = if (includeTags) {
-            runCatching { lastReadTitle?.invoke(row) as? String }.getOrNull()
-        } else {
-            null
-        }
-        val preliminary = mapper.read(value, includeTags = includeTags, lastReadChapter = chapter) ?: return null
-        if (!includeTags || preliminary.tags.isNotEmpty() || fallbackTagsByBookId.isEmpty()) return preliminary
+        val chapter = runCatching { lastReadTitle?.invoke(row) as? String }.getOrNull()
+        val preliminary = mapper.read(value, includeTags = true, lastReadChapter = chapter) ?: return null
+        if (preliminary.tags.isNotEmpty() || fallbackTagsByBookId.isEmpty()) return preliminary
         val extra = fallbackTagsByBookId[preliminary.bookId].orEmpty()
         return if (extra.isEmpty()) preliminary else preliminary.copy(tags = extra)
     }

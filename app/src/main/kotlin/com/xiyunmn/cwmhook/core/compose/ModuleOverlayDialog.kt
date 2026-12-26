@@ -19,7 +19,7 @@ import io.github.suqi8.coui.kmp.overlay.OverlayDialog
 @Composable
 internal fun ModuleOverlayDialog(
     show: Boolean,
-    title: String,
+    title: String?,
     onDismissRequest: () -> Unit,
     modifier: Modifier = Modifier,
     summary: String? = null,

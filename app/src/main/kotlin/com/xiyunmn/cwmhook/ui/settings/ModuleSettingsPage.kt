@@ -49,6 +49,8 @@ import com.xiyunmn.cwmhook.config.readerbg.ReaderBgNightPolicy
 import com.xiyunmn.cwmhook.config.readerfont.ReaderFontConfigStore
 import com.xiyunmn.cwmhook.config.startuptab.StartupTabConfigStore
 import com.xiyunmn.cwmhook.core.compose.ModuleGroup
+import com.xiyunmn.cwmhook.core.compose.ModuleActionRow
+import com.xiyunmn.cwmhook.core.compose.RowAction
 import com.xiyunmn.cwmhook.core.compose.ModuleHeader
 import com.xiyunmn.cwmhook.core.compose.ModuleIcon
 import com.xiyunmn.cwmhook.core.compose.PageBackPreview
@@ -89,7 +91,6 @@ internal class ModuleSettingsPage(
     private val onManualAutoSignIn: () -> Unit,
     private val onImportReaderFonts: () -> Unit,
     private val onChooseChapterBackupDirectory: () -> Unit,
-    private val onExportCachedChapters: () -> Unit,
     private val onUnlockHiddenFeatures: () -> Boolean,
     private val onSave: (SettingsAction, ModuleSettingsDraft, ModuleSettingsDraft, (SettingsSaveResult) -> Unit) -> Unit,
     private val onApply: (ModuleSettingsDraft, ModuleSettingsDraft) -> Unit,
@@ -284,7 +285,7 @@ internal class ModuleSettingsPage(
         val saving = remember(generation) { session.saving }
         val title = if (saving) "正在保存…" else stringResource(page.titleRes)
         Scaffold(
-            modifier = Modifier.fillMaxSize().moduleSafeDrawing(),
+            modifier = Modifier.fillMaxSize().moduleSafeDrawing(includeIme = false),
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             topBar = {
                 ModuleHeader(
@@ -651,20 +652,18 @@ internal class ModuleSettingsPage(
                             draft.debug = draft.debug.copy(detailedFileLogEnabled = it)
                         }
                         item {
-                            BasicComponent(
-                                modifier = Modifier.cancelMovedTaps(),
+                            ModuleActionRow(
                                 title = stringResource(R.string.settings_export_logs),
                                 summary = stringResource(R.string.settings_export_logs_summary),
-                                startAction = settingsIcon(Lucide.drawable.lucide_ic_file_down),
-                                insideMargin = settingsRowInsets,
-                                onClick = { scope.launch { SettingsFiles.exportLogs(activity) } },
-                            )
+                                icon = Lucide.drawable.lucide_ic_file_archive,
+                                action = RowAction.EXPORT,
+                            ) { scope.launch { SettingsFiles.exportLogs(activity) } }
                         }
                         item {
                             val title = stringResource(R.string.settings_clear_logs)
                             val message = stringResource(R.string.settings_clear_logs_message)
                             val confirm = stringResource(R.string.settings_clear)
-                            SettingsActionRow(title, Lucide.drawable.lucide_ic_file_text, clear = true) {
+                            ModuleActionRow(title, Lucide.drawable.lucide_ic_file_text, RowAction.DELETE) {
                                 menu.confirm(title, message, confirm) {
                                     val cleared = ModuleFileLogger.clear(activity)
                                     val result = if (cleared) R.string.settings_logs_cleared else R.string.settings_clear_logs_failed
@@ -769,7 +768,6 @@ internal class ModuleSettingsPage(
     @Composable
     private fun ChapterBackup(generation: Int) {
         val label = remember(generation) { chapterBackupPathLabel() }
-        val enableFirst = stringResource(R.string.settings_enable_first, stringResource(Page.ChapterBackup.titleRes))
         ModuleGroup {
             CardListGroup {
                 item {
@@ -786,25 +784,14 @@ internal class ModuleSettingsPage(
                 item {
                     val message = stringResource(R.string.settings_clear_export_message)
                     val clear = stringResource(R.string.settings_clear)
-                    SettingsActionRow(
+                    ModuleActionRow(
                         title = "清除导出路径",
                         icon = Lucide.drawable.lucide_ic_folder_closed,
                         summary = "恢复到宿主私有导出路径",
-                        clear = true,
+                        action = RowAction.DELETE,
                     ) {
                         menu.confirm("清除导出路径", message, clear) { save(SettingsAction.ClearDirectory) }
                     }
-                }
-                item {
-                    BasicComponent(
-                        modifier = Modifier.cancelMovedTaps(), insideMargin = settingsRowInsets,
-                        title = "导出已缓存章节", summary = "扫描当前账号可读的书架缓存",
-                        startAction = settingsIcon(Lucide.drawable.lucide_ic_download),
-                        onClick = {
-                            if (draft.chapterBackup.enabled) save(SettingsAction.ExportChapters)
-                            else toast(enableFirst)
-                        },
-                    )
                 }
             }
         }
@@ -969,7 +956,6 @@ internal class ModuleSettingsPage(
             }
             is SettingsAction.SaveBackground -> if (editing) finishBackgroundEdit()
             SettingsAction.ImportFonts -> onImportReaderFonts()
-            SettingsAction.ExportChapters -> onExportCachedChapters()
             SettingsAction.ClearDirectory -> {
                 draft.chapterBackup = draft.chapterBackup.copy(exportTreeUri = null)
                 toast("导出路径已清除")

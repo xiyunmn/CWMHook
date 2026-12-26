@@ -163,10 +163,8 @@ internal class ModuleSystemBarFrame(
         // 全屏遮罩绘制到系统栏下方，由 Compose 在面板内部处理安全区。
         if (!applyInsetsPadding) return insets
         val next = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            // getInsets takes the maximum on each edge, including where the IME covers navigation.
-            val safe = insets.getInsets(
-                WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime(),
-            )
+            // 此处提前收到的是键盘动画的终点。系统栏由窗口处理，输入法交给前景内容逐帧避让。
+            val safe = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
             Rect(safe.left, safe.top, safe.right, safe.bottom)
         } else {
             // With adjustResize, the legacy system window insets already include the visible IME.

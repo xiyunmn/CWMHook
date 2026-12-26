@@ -8,17 +8,13 @@ import com.xiyunmn.cwmhook.config.chapterbackup.ChapterBackupConfig
 import com.xiyunmn.cwmhook.config.chapterbackup.ChapterBackupConfigStore
 import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
 import com.xiyunmn.cwmhook.host.CiweiMaoClasses
-import com.xiyunmn.cwmhook.host.bookshelf.ShelfBooks
 import java.io.File
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
 import java.lang.reflect.Proxy
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
-import java.text.SimpleDateFormat
 import java.util.ArrayList
-import java.util.Date
-import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.crypto.Cipher
@@ -81,14 +77,6 @@ internal class ChapterBackupExporter(
             if (activeOperations != 0) return false
             stopped = true
             return true
-        }
-    }
-
-    fun exportCachedBooks(context: Context, callback: Callback) {
-        val appContext = context.applicationContext ?: context
-        startExport(callback) { tracked ->
-            val readerId = currentReaderId()
-            writeOnWorker(tracked) { exportCachedBooksOnWorker(appContext, readerId) }
         }
     }
 
@@ -430,46 +418,6 @@ internal class ChapterBackupExporter(
         }
     }
 
-    private fun exportCachedBooksOnWorker(context: Context, readerId: String): ChapterBackupResult {
-        checkReader(readerId)
-        val config = ChapterBackupConfigStore.readLocal(context)
-        requireEnabled(config)
-        val destination = ChapterBackupDestination(context, config.exportTreeUri, logTag)
-        val books = shelfBooks()
-        val batchName = "刺猬猫章节导出_${timestamp()}"
-        var exportedBooks = 0
-        var exportedChapters = 0
-        var skipped = 0
-
-        books.forEach { book ->
-            checkReader(readerId)
-            val chapters = cachedReadableChapters(context, book, readerId)
-            if (chapters.isEmpty()) {
-                skipped += 1
-                return@forEach
-            }
-            checkReader(readerId)
-            destination.writeBookBackup(batchName, book, chapters)
-            exportedBooks += 1
-            exportedChapters += chapters.size
-        }
-
-        if (exportedChapters == 0) {
-            error("没有找到可导出的已缓存章节")
-        }
-        val result = ChapterBackupResult(
-            bookCount = exportedBooks,
-            chapterCount = exportedChapters,
-            skippedCount = skipped,
-            outputLabel = destination.rootLabel(batchName),
-        )
-        ModuleFileLogger.i(
-            logTag,
-            "Cached chapter export finished: books=${result.bookCount}, chapters=${result.chapterCount}, skipped=${result.skippedCount}, output=${result.outputLabel}",
-        )
-        return result
-    }
-
     private fun loadBookCandidatesOnWorker(
         context: Context,
         book: ChapterBackupBook,
@@ -527,9 +475,8 @@ internal class ChapterBackupExporter(
             error("没有可导出的已缓存章节")
         }
         checkReader(readerId)
-        destination.writeBookBackup(null, book, chapters, effectiveNaming, format)
+        destination.writeBookBackup(book, chapters, effectiveNaming, format)
         val result = ChapterBackupResult(
-            bookCount = 1,
             chapterCount = chapters.size,
             skippedCount = skipped,
             outputLabel = destination.pathLabel(listOf(effectiveNaming.directoryName)),
@@ -539,24 +486,6 @@ internal class ChapterBackupExporter(
             "Selected chapter export finished: book=${book.bookId}, format=${format.displayName}, chapters=${result.chapterCount}, skipped=${result.skippedCount}, output=${result.outputLabel}",
         )
         return result
-    }
-
-    private fun cachedReadableChapters(context: Context, book: ChapterBackupBook, readerId: String): List<ChapterBackupChapter> {
-        val divisions = divisionNames(book.bookId)
-        val chapters = catalogChapters(book.bookId)
-        return chapters.mapNotNull { chapterInfo ->
-            val chapterId = chapterInfo.stringMethod("getChapter_id")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-            val divisionId = chapterInfo.stringMethod("getDivision_id")
-            val content = readCachedContent(context, book.bookId, chapterId, readerId)
-                ?: return@mapNotNull null
-            ChapterBackupChapter(
-                chapterId = chapterId,
-                title = chapterInfo.stringMethod("getChapter_title") ?: chapterId,
-                index = chapterInfo.intMethod("getChapter_index"),
-                divisionTitle = divisionId?.let { divisions[it] } ?: "作品相关",
-                content = content,
-            )
-        }.sortedBy { it.index }
     }
 
     /** 调用方在工作线程按当前目录核实授权。付费章仅接受与当前账号配对的缓存。 */
@@ -608,9 +537,6 @@ internal class ChapterBackupExporter(
         val paths = chapterCachePaths(context, bookId, chapterId, readerId)
         return paths.gzipFile.exists() || (paths.textFile.exists() && paths.keyFile.exists())
     }
-
-    private fun shelfBooks(): List<ChapterBackupBook> =
-        ShelfBooks(classLoader).allForExport().map { it.toChapterBackupBook() }
 
     private fun catalogChapters(bookId: String): List<Any> {
         val daoFactory = Class.forName(CiweiMaoClasses.DAO_FACTORY, false, classLoader)
@@ -714,10 +640,6 @@ internal class ChapterBackupExporter(
             "$chapterId$readerId".toByteArray(StandardCharsets.UTF_8),
             android.util.Base64.DEFAULT,
         ).trim()
-    }
-
-    private fun timestamp(): String {
-        return SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
     }
 
     private fun requireEnabled(config: ChapterBackupConfig) {

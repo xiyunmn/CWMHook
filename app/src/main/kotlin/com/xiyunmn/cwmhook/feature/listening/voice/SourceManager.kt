@@ -8,8 +8,10 @@ import android.net.Uri
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.composables.icons.lucide.R as Lucide
+import com.xiyunmn.cwmhook.core.compose.ModuleActionRow
+import com.xiyunmn.cwmhook.core.compose.RowAction
 import com.xiyunmn.cwmhook.core.runtime.ModuleFilePicker
-import com.xiyunmn.cwmhook.feature.listening.PlayerIcon
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -111,13 +113,18 @@ internal class SourceManager(private val manager: VoiceManager, private val wind
         editor.open(original) {
             if (saved == null) return@open
             form.section("已保存的配置")
-            form.actions("创建副本" to {
-                if (!validating && !manager.saving) {
+            form.rowContent {
+                ModuleActionRow("创建副本", Lucide.drawable.lucide_ic_file_text, RowAction.COPY) {
                     validate { source ->
                         child.edit(original = JSONObject(source.json).put("name", copyName(source.name)))
                     }
                 }
-            }, "脱敏导出" to { child.export(listOf(saved)) })
+            }
+            form.rowContent {
+                ModuleActionRow("脱敏导出", Lucide.drawable.lucide_ic_file_braces, RowAction.EXPORT) {
+                    child.export(listOf(saved))
+                }
+            }
         }
         form.open()
     }
@@ -279,10 +286,12 @@ internal class SourceManager(private val manager: VoiceManager, private val wind
                 }
             }
         }
-        menu.tiles(listOf(
-            SheetTile("选择文件", PlayerIcon.FILE, "JSON") { file() },
-            SheetTile("从剪贴板导入", PlayerIcon.CLIPBOARD) { clipboard() },
-        ))
+        menu.rowContent {
+            ModuleActionRow("从文件导入", Lucide.drawable.lucide_ic_file_braces, RowAction.IMPORT, "JSON", onAction = ::file)
+        }
+        menu.rowContent {
+            ModuleActionRow("从剪贴板导入", Lucide.drawable.lucide_ic_clipboard, RowAction.IMPORT, onAction = ::clipboard)
+        }
         menu.open()
     }
 
@@ -386,14 +395,15 @@ internal class SourceManager(private val manager: VoiceManager, private val wind
                 result.onSuccess(action).onFailure { activity.notice(it.displayProblem()) }
             }
         }
-        menu.actions("剪贴板" to {
+        fun copyToClipboard() {
             prepare { value ->
                 runCatching {
                     val clipboard = checkNotNull(activity.getSystemService(ClipboardManager::class.java))
                     clipboard.setPrimaryClip(ClipData.newPlainText("朗读源", value))
                 }.onSuccess { activity.notice("已复制脱敏配置") }.onFailure { activity.notice("写入剪贴板失败") }
             }
-        }, "文件" to {
+        }
+        fun saveFile() {
             prepare { value ->
                 val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).apply {
                     type = "application/json"
@@ -408,7 +418,13 @@ internal class SourceManager(private val manager: VoiceManager, private val wind
                     ModuleFilePicker.Result(message)
                 }
             }
-        })
+        }
+        menu.rowContent {
+            ModuleActionRow("导出到剪贴板", Lucide.drawable.lucide_ic_clipboard, RowAction.EXPORT, onAction = ::copyToClipboard)
+        }
+        menu.rowContent {
+            ModuleActionRow("导出到文件", Lucide.drawable.lucide_ic_file_braces, RowAction.EXPORT, onAction = ::saveFile)
+        }
         menu.open()
     }
 }

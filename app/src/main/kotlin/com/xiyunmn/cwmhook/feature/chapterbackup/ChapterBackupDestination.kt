@@ -29,36 +29,22 @@ internal class ChapterBackupDestination(
     private val directoryCache = HashMap<String, Uri>()
 
     fun writeBookBackup(
-        batchName: String?,
         book: ChapterBackupBook,
         chapters: List<ChapterBackupChapter>,
-        naming: ChapterBackupNaming? = null,
-        format: ChapterBackupFormat = ChapterBackupFormat.TXT,
+        naming: ChapterBackupNaming,
+        format: ChapterBackupFormat,
     ): String {
-        val effectiveNaming = naming ?: book.defaultNaming()
-        val fileName = ensureExtension(effectiveNaming.fileName, format)
-        val directories = listOfNotNull(
-            batchName?.takeIf { it.isNotBlank() },
-            effectiveNaming.directoryName,
-        )
+        val fileName = ensureExtension(naming.fileName, format)
         val bytes = when (format) {
             ChapterBackupFormat.TXT -> buildStandardTxt(book, chapters).toByteArray(StandardCharsets.UTF_8)
             ChapterBackupFormat.EPUB -> buildEpub(book, chapters)
         }
         return writeBytes(
-            directories = directories,
+            directories = listOf(naming.directoryName),
             fileName = fileName,
             bytes = bytes,
             mimeType = format.mimeType,
         )
-    }
-
-    fun rootLabel(batchName: String): String {
-        return if (exportTreeUri.isNullOrBlank()) {
-            File(privateRoot(), batchName).absolutePath
-        } else {
-            "${exportDirectoryLabel()}/$batchName"
-        }
     }
 
     fun pathLabel(directories: List<String>): String {
@@ -839,14 +825,6 @@ body.cover-page {
             ModuleFileLogger.w(logTag, "Failed to query SAF children", throwable)
             null
         }
-    }
-
-    private fun ChapterBackupBook.defaultNaming(): ChapterBackupNaming {
-        val baseName = defaultExportBaseName()
-        return ChapterBackupNaming(
-            directoryName = baseName,
-            fileName = baseName,
-        )
     }
 
     private fun ensureExtension(raw: String, format: ChapterBackupFormat): String {

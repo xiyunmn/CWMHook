@@ -17,6 +17,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import com.composables.icons.lucide.R as Lucide
+import com.xiyunmn.cwmhook.core.compose.ModuleActionRow
+import com.xiyunmn.cwmhook.core.compose.RowAction
 import com.xiyunmn.cwmhook.R
 import androidx.compose.ui.unit.dp
 import io.github.suqi8.coui.kmp.basic.BasicComponent
@@ -89,11 +92,13 @@ internal class ProviderTones(
             if (draft == null || source.kind == ProviderKind.INDEXTTS && draft.previous == null) {
                 if (VoiceSourceAction.IMPORT_REFERENCE in source.actions || VoiceSourceAction.UPLOAD_REFERENCE in source.actions) {
                     val mimo = source.kind == ProviderKind.MIMO
-                    BasicComponent(
+                    ModuleActionRow(
                         title = if (mimo) "导入参考音频" else "上传参考音频",
                         summary = if (mimo) "WAV、MP3 · 4 MB 以内" else "WAV、MP3 · 20 MB 以内",
+                        icon = Lucide.drawable.lucide_ic_file_music,
+                        action = if (mimo) RowAction.IMPORT else RowAction.UPLOAD,
                         enabled = available && !busy,
-                        onClick = { manager.chooseReference(source, sheet, this@ProviderTones) },
+                        onAction = { manager.chooseReference(source, sheet, this@ProviderTones) },
                     )
                 }
             }

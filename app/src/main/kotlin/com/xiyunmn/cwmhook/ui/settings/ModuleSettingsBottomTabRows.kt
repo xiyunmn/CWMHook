@@ -27,6 +27,8 @@ import com.xiyunmn.cwmhook.config.startuptab.StartupTabConfig
 import com.xiyunmn.cwmhook.config.startuptab.StartupTabConfigStore
 import com.xiyunmn.cwmhook.core.compose.ModuleChoice
 import com.xiyunmn.cwmhook.core.compose.ModuleGroup
+import com.xiyunmn.cwmhook.core.compose.ModuleActionRow
+import com.xiyunmn.cwmhook.core.compose.RowAction
 import com.xiyunmn.cwmhook.core.compose.ModuleIcon
 import com.xiyunmn.cwmhook.core.compose.ModuleToggle
 import com.xiyunmn.cwmhook.core.compose.cancelMovedTaps
@@ -66,7 +68,7 @@ internal fun BottomTabSettings(
             ModuleGroup {
                 CardListGroup {
                     item {
-                        SettingsActionRow(title, Lucide.drawable.lucide_ic_layout_grid, summary) {
+                        ModuleActionRow(title, Lucide.drawable.lucide_ic_layout_grid, RowAction.RESET, summary) {
                             menu.confirm(title, summary, confirm) {
                                 state.reset()
                                 onChanged()

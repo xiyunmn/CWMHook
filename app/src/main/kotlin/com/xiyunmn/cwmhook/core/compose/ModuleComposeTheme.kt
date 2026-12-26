@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -17,6 +18,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
@@ -93,11 +96,13 @@ internal fun moduleComposeView(
 
 /** 在页面的平移、裁切和背景之后应用安全区，系统栏下方也能参与同一次转场。 */
 @Composable
-internal fun Modifier.moduleSafeDrawing(): Modifier {
+internal fun Modifier.moduleSafeDrawing(includeIme: Boolean = true): Modifier {
+    // 弹层由 COUI 自行避让输入法。被遮罩的页面保持原高度，避免保存栏先跳到键盘上沿。
+    if (!includeIme) return windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))
     val owner = LocalView.current.findViewTreeLifecycleOwner() as? ModuleCompositionOwner
     val area = owner?.frame?.contentInsets
     val safe = if (area == null) WindowInsets.safeDrawing
-        else WindowInsets(area.left, area.top, area.right, area.bottom)
+        else WindowInsets(area.left, area.top, area.right, area.bottom).union(WindowInsets.safeDrawing)
     return windowInsetsPadding(safe).consumeWindowInsets(WindowInsets.safeDrawing)
 }
 

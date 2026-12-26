@@ -4,6 +4,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.res.stringResource
 import com.composables.icons.lucide.R as Lucide
 import com.xiyunmn.cwmhook.R
+import com.xiyunmn.cwmhook.core.compose.ModuleActionRow
+import com.xiyunmn.cwmhook.core.compose.RowAction
 import com.xiyunmn.cwmhook.feature.listening.PlayerIcon
 import io.github.suqi8.coui.kmp.basic.BasicComponent
 import org.json.JSONObject
@@ -32,7 +34,12 @@ internal class SourcePages(private val manager: VoiceManager) {
         menu.item("本机 HTTP 服务", "回环地址与端口", leading = { LocalServiceIcon() }) { custom.local() }
         menu.item("tts-server-android", "从本机目录选择音色", leading = { LocalServiceIcon() }) { custom.localDirectory() }
         menu.section("自定义朗读源")
-        menu.item(PlayerIcon.FILE, "导入朗读源", "文件或剪贴板") { custom.chooseImport() }
+        menu.rowContent {
+            ModuleActionRow(
+                stringResource(R.string.listening_voice_import_source), Lucide.drawable.lucide_ic_file_text,
+                RowAction.IMPORT, "文件或剪贴板", onAction = custom::chooseImport,
+            )
+        }
         menu.item(PlayerIcon.ADD, "手动填写", "请求参数或 JSON") { custom.edit() }
         menu.open()
     }
@@ -88,7 +95,11 @@ internal class SourcePages(private val manager: VoiceManager) {
             httpRows("自定义朗读源", remote)
             if (manager.sources.isNotEmpty()) {
                 section("导出")
-                outline("脱敏导出全部") { custom.export(manager.sources.values.toList()) }
+                rowContent {
+                    ModuleActionRow("脱敏导出全部", Lucide.drawable.lucide_ic_files, RowAction.EXPORT) {
+                        custom.export(manager.sources.values.toList())
+                    }
+                }
             }
             group(VoiceSourceKind.DAMAGED_HTTP, "待修复") { source ->
                 val raw = manager.damaged[source.id] ?: return@group
