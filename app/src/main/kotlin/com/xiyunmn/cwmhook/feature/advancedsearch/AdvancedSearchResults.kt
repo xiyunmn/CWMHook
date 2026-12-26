@@ -60,11 +60,15 @@ internal class AdvancedSearchResults(
     private val main = Handler(Looper.getMainLooper())
     private var state by mutableStateOf(AdvancedSearchState())
     private var pending by mutableStateOf(false)
+    private var reveal by mutableStateOf(false)
+    private val visible get() = if (reveal) null else state.shield?.visible
+    private val confirmed get() = visible?.books ?: state.books
+    private val unconfirmed get() = visible?.pending ?: state.pending
     private var expanded by mutableStateOf(false)
     private var confirmedList = LazyListState()
     private var pendingList = LazyListState()
     private val list get() = if (pending) pendingList else confirmedList
-    private val books get() = if (pending) state.pending else state.books
+    private val books get() = if (pending) unconfirmed else confirmed
     private var closed = false
     private var armed = false
     private var queuedAtEnd = false
@@ -126,12 +130,17 @@ internal class AdvancedSearchResults(
     fun update(next: AdvancedSearchState) {
         if (closed) return
         val previous = state
+        val changed = previous.shield?.rules !== next.shield?.rules ||
+            next.shield != null && (next.shield.visible.books.size < confirmed.size ||
+                next.shield.visible.pending.size < unconfirmed.size)
+        if (changed) stopPreload()
         val queued = queuedAtEnd && previous.loading && !next.loading && next.query == previous.query &&
             next.hasMore && next.error == null
         if (next.query != previous.query || next.loading != previous.loading || next.continuous || next.error != null) {
             stopPreload()
         }
         if (next.query != previous.query) {
+            reveal = false
             pending = false
             confirmedList = LazyListState()
             pendingList = LazyListState()
@@ -139,9 +148,9 @@ internal class AdvancedSearchResults(
             // 已经向下浏览时交给书籍 ID 锚定。停留在顶部时应展示补查后排到最前的新书。
             if (previous.books !== next.books) keepTop(confirmedList)
             if (previous.pending !== next.pending) keepTop(pendingList)
-            if (pending && next.pending.isEmpty()) switchList(false)
         }
         state = next
+        if (pending && unconfirmed.isEmpty()) switchList(false)
         if (next.pages == 0 && !next.loading && !next.hasMore) expanded = false
         if (queued) {
             armed = true
@@ -217,6 +226,18 @@ internal class AdvancedSearchResults(
                 },
             ) {
                 if (compactHeader != null) item(key = "filters") { compactHeader() }
+                val hidden = state.shield?.hidden?.size ?: 0
+                if (hidden > 0) item(key = "shield") {
+                    Text(
+                        if (reveal) "已显示 $hidden 本屏蔽作品 · 重新隐藏" else "已隐藏 $hidden 本 · 本次显示",
+                        Modifier.fillMaxWidth().clickable {
+                            stopPreload()
+                            reveal = !reveal
+                            if (pending && unconfirmed.isEmpty()) switchList(false)
+                        }.padding(horizontal = 8.dp, vertical = 12.dp),
+                        style = searchHintStyle(), color = searchInk(),
+                    )
+                }
                 if (pending) item(key = "pending") {
                     SearchHint("条件信息不完整，暂未计入符合结果", Modifier.padding(start = 4.dp, bottom = 8.dp))
                 }
@@ -240,7 +261,7 @@ internal class AdvancedSearchResults(
     private fun Summary() {
         val scheme = COUITheme.colorScheme
         val ink = searchInk()
-        val count = if (pending) "待核实 ${state.pending.size}" else "符合 ${state.books.size}"
+        val count = if (pending) "待核实 ${unconfirmed.size}" else "符合 ${confirmed.size}"
         val paths = state.pathProgress.filterNot { it.endsWith(" 0 页") }
         val description = "$count 本，已查 ${state.pages} 页、${state.candidates} 本，${paths.joinToString("，")}"
         val label = searchHintStyle().copy(fontSize = 12.sp)
@@ -267,7 +288,7 @@ internal class AdvancedSearchResults(
                             Modifier.padding(start = 3.dp).size(14.dp), tint = scheme.labelSecondary,
                         )
                     }
-                    if (state.pending.isNotEmpty()) {
+                    if (unconfirmed.isNotEmpty()) {
                         Row(
                             Modifier.width(if (narrow) 74.dp else 86.dp).heightIn(min = 40.dp)
                                 .clickable { switchList(!pending) },
@@ -275,7 +296,7 @@ internal class AdvancedSearchResults(
                             horizontalArrangement = Arrangement.Center,
                         ) {
                             val target = if (pending) stringResource(R.string.advanced_search_return)
-                                else "待核实 ${state.pending.size}"
+                                else "待核实 ${unconfirmed.size}"
                             Text(target, Modifier.weight(1f, fill = false), style = label, color = ink, maxLines = 2)
                             ModuleIcon(Lucide.drawable.lucide_ic_chevron_right, Modifier.size(13.dp), tint = ink)
                         }
@@ -299,7 +320,7 @@ internal class AdvancedSearchResults(
                             )
                             if (!narrow) Text(stop, style = label, color = scheme.error)
                         }
-                    } else if (state.pending.isNotEmpty()) Spacer(Modifier.width(stopWidth))
+                    } else if (unconfirmed.isNotEmpty()) Spacer(Modifier.width(stopWidth))
                 }
             }
             if (expanded) {
@@ -336,6 +357,7 @@ internal class AdvancedSearchResults(
             state.error != null -> state.error.orEmpty().removeSuffix("，请重试") + " · 重试"
             state.continuous -> "正在持续查找…"
             state.loading -> "正在查找…"
+            empty && !reveal && state.books.isNotEmpty() -> if (state.hasMore) "当前结果均已屏蔽，点此继续查找" else "当前结果均已屏蔽"
             state.hasMore && empty -> "暂未找到匹配作品，点此持续查找"
             state.hasMore -> stringResource(R.string.advanced_search_more)
             !empty -> "已到底"

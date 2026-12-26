@@ -1,6 +1,9 @@
 package com.xiyunmn.cwmhook.ui.settings
 
 import com.xiyunmn.cwmhook.config.glassbar.GlassBarDimensions
+import com.xiyunmn.cwmhook.config.bookshield.BookShieldConfig
+import com.xiyunmn.cwmhook.config.bookshield.RuleKind
+import com.xiyunmn.cwmhook.config.bookshield.ShieldArea
 import com.xiyunmn.cwmhook.config.performance.PerformanceRule
 import com.xiyunmn.cwmhook.config.popup.ContinueCard
 import com.xiyunmn.cwmhook.config.popup.PopupRule
@@ -19,6 +22,27 @@ class SettingsBackupTest {
 
     private fun read(bytes: ByteArray, local: ModuleSettingsDraft = original) =
         SettingsBackup.read(bytes.inputStream(), local, access)
+
+    @Test fun oldBackupsKeepLocalShieldRulesAndOnlyExplicitArraysReplaceThem() {
+        val shield = BookShieldConfig(
+            enabled = true, quick = true, areas = setOf(ShieldArea.DETAIL, ShieldArea.ADVANCED),
+            rules = mapOf(RuleKind.ID to setOf("00123"), RuleKind.TITLE to setOf("一, 二"),
+                RuleKind.CATEGORY to setOf("3"), RuleKind.IP to setOf("作品")),
+            categoryNames = mapOf("3" to "分类"), low = 10_000, high = 5_000_000,
+        )
+        val local = original.copy(shield = shield)
+        val backup = SettingsBackup.export(local, access)
+        assertEquals(local, read(backup).settings)
+        val document = JSONObject(backup.decodeToString())
+        val settings = document.getJSONObject("settings")
+        settings.remove("bookShield")
+        assertEquals(local, read(document.toString().toByteArray(), local).settings)
+        val group = JSONObject().put("ID", org.json.JSONArray())
+        settings.put("bookShield", group)
+        assertEquals(shield.replacing(RuleKind.ID, emptySet()), read(document.toString().toByteArray(), local).settings.shield)
+        group.put("high", 9999)
+        assertThrows(IllegalArgumentException::class.java) { read(document.toString().toByteArray(), local) }
+    }
 
     @Test fun roundTripRestoresSettingsWithoutMovingPermissionsOrAccountState() {
         val source = original.copy(

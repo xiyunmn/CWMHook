@@ -1,6 +1,8 @@
 package com.xiyunmn.cwmhook.ui.settings
 
 import com.xiyunmn.cwmhook.BuildConfig
+import com.xiyunmn.cwmhook.config.bookshield.BookShieldConfig
+import com.xiyunmn.cwmhook.config.bookshield.RuleKind
 import com.xiyunmn.cwmhook.config.bottomtab.BottomTabConfigStore
 import com.xiyunmn.cwmhook.config.glassbar.GlassBarDimensions
 import com.xiyunmn.cwmhook.config.glassbar.GlassBarsConfig
@@ -33,15 +35,22 @@ internal object SettingsBackup {
         val restart: Boolean,
     )
 
+    // 屏蔽规则与纯色背景共用整份备份的空间，按全部可迁移项的实际编码结果校验。
+    fun checkShieldSize(settings: ModuleSettingsDraft, shield: BookShieldConfig) {
+        export(settings.copy(shield = shield), Access(hidden = true, chapters = true))
+    }
+
     fun export(saved: ModuleSettingsDraft, access: Access): ByteArray {
         val settings = JSONObject()
         transfer(saved, Fields(settings, reading = false), access)
-        val bytes = JSONObject()
+        val document = JSONObject()
             .put("format", FORMAT)
             .put("version", VERSION)
             .put("moduleVersion", BuildConfig.VERSION_NAME)
             .put("settings", settings)
-            .toString(2).toByteArray(Charsets.UTF_8)
+        val formatted = document.toString(2).toByteArray(Charsets.UTF_8)
+        if (formatted.size <= MAX_BYTES) return formatted
+        val bytes = document.toString().toByteArray(Charsets.UTF_8)
         require(bytes.size <= MAX_BYTES)
         return bytes
     }
@@ -64,6 +73,7 @@ internal object SettingsBackup {
         val fields = Fields(settings, reading = true)
         val next = transfer(current, fields, access)
         require(fields.recognized > 0)
+        if (current.shield != next.shield) checkShieldSize(next, next.shield)
         val changes = buildList {
             if (current.statusBar != next.statusBar) add("状态栏")
             if (current.bottomTab != next.bottomTab || current.startupTab != next.startupTab) add("底栏与启动页")
@@ -77,6 +87,14 @@ internal object SettingsBackup {
             if (current.chapterBackup != next.chapterBackup) add("章节导出")
             if (current.startupOptimize != next.startupOptimize || current.performance != next.performance) add("性能优化")
             if (current.popups != next.popups) add("弹窗与引导")
+            if (current.shield != next.shield) {
+                val old = current.shield
+                val new = next.shield
+                val added = RuleKind.entries.sumOf { (new[it] - old[it]).size }
+                val removed = RuleKind.entries.sumOf { (old[it] - new[it]).size }
+                val ranges = if (old.low != new.low || old.high != new.high) "，调整字数范围" else ""
+                add("书籍屏蔽（新增 $added、移除 $removed$ranges，${new.areas.size} 个位置）")
+            }
             if (current.autoSignIn != next.autoSignIn) add("自动签到")
             if (current.rewardAdSkip != next.rewardAdSkip) add("每周宝箱")
             if (current.debug != next.debug) add("详细日志")
@@ -89,6 +107,11 @@ internal object SettingsBackup {
     // 读写共用字段表。文件缺少的选项沿用本机值，完整的规则集合允许用空数组清空。
     private fun transfer(current: ModuleSettingsDraft, fields: Fields, access: Access) = current.copy().apply {
         statusBar = statusBar.copy(enabled = fields.flag("statusBar", statusBar.enabled))
+        val localRules = shield.toJson()
+        val incomingRules = fields.value("bookShield", localRules)
+        if (fields.reading && incomingRules !== localRules) {
+            shield = BookShieldConfig.fromJson(incomingRules as JSONObject, shield)
+        }
         readerFont = readerFont.copy(enabled = fields.flag("readerFont", readerFont.enabled))
         autoSignIn = autoSignIn.copy(enabled = fields.flag("autoSignIn", autoSignIn.enabled))
         debug = debug.copy(detailedFileLogEnabled = fields.flag("detailedLog", debug.detailedFileLogEnabled))

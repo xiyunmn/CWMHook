@@ -5,6 +5,7 @@ import com.xiyunmn.cwmhook.feature.advancedsearch.AdvancedSearchFeature
 import com.xiyunmn.cwmhook.feature.autosignin.AutoSignInFeature
 import com.xiyunmn.cwmhook.feature.bottomtab.BottomTabFeature
 import com.xiyunmn.cwmhook.feature.bookdetail.BookDetailEnhanceFeature
+import com.xiyunmn.cwmhook.feature.bookshield.BookShieldFeature
 import com.xiyunmn.cwmhook.feature.chapterbackup.ChapterBackupFeature
 import com.xiyunmn.cwmhook.feature.glassbar.GlassBarsFeature
 import com.xiyunmn.cwmhook.feature.library.LibraryActionsFeature
@@ -47,6 +48,7 @@ internal object CiweiMaoHookPlanner {
             HookInstallEntry("advancedsearch", "高级搜索", AdvancedSearchFeature::install, AdvancedSearchFeature::retryDeferredHooks),
             HookInstallEntry("listening", "第三方听书", ListeningFeature::install, ListeningFeature::retryDeferredHooks),
             HookInstallEntry("bookdetail", "书籍详情增强", BookDetailEnhanceFeature::install, BookDetailEnhanceFeature::retryDeferredHooks),
+            HookInstallEntry(BookShieldFeature.ID, BookShieldFeature.LABEL, BookShieldFeature::install, BookShieldFeature::retry),
             HookInstallEntry("readerbg", "阅读背景", ReaderBackgroundFeature::install, ReaderBackgroundFeature::retryDeferredHooks),
         )
     }

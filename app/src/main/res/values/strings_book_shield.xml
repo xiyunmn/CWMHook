@@ -1,0 +1,15 @@
+<resources>
+    <string name="shield_title">书籍屏蔽</string>
+    <string name="shield_summary">按书号、作者、书名、分类、标签和字数隐藏作品</string>
+    <string name="shield_local">规则保存在本机，各账号共用。保存后刷新列表生效。</string>
+    <string name="shield_quick">长按快捷屏蔽</string>
+    <string name="shield_quick_title">快速屏蔽</string>
+    <string name="shield_quick_close">关闭</string>
+    <string name="shield_quick_copy">复制</string>
+    <string name="shield_quick_add">加入</string>
+    <string name="shield_quick_enable">加入并启用</string>
+    <string name="shield_quick_remove">移除</string>
+    <string name="shield_quick_hint">长按详情页书名、同类作品或猜你喜欢，添加、移除或复制规则</string>
+    <string name="shield_temporary">本次显示已屏蔽的搜索结果</string>
+    <string name="shield_temporary_hint">重新搜索或刷新后可见，切换账号或重启后恢复</string>
+</resources>

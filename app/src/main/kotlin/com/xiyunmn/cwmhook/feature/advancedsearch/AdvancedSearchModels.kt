@@ -179,6 +179,7 @@ internal data class SearchBook(
 
 /** 会话只在主线程交付快照。pages 为成功读取的原始页数，candidates 按作品 ID 去重。 */
 internal data class AdvancedSearchState(
+    val shield: SearchShield? = null,
     val query: AdvancedSearchQuery = AdvancedSearchQuery(),
     val books: List<SearchBook> = emptyList(),
     val pending: List<SearchBook> = emptyList(),

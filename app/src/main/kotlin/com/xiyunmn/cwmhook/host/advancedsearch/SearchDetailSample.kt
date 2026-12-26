@@ -83,7 +83,7 @@ internal class SearchDetailSample(loader: ClassLoader) : Application.ActivityLif
         if (added.isNotEmpty()) callback(added)
     }
 
-    private fun read(book: Any): Set<TagEvidence> = buildSet {
+    fun read(book: Any): Set<TagEvidence> = buildSet {
         SearchResponse.textEvidence(tagText.invoke(book) as? String)?.let(::add)
         readList(tags.invoke(book), TagSource.STANDARD)?.let(::add)
         if (showImpressions.invoke(book) == 1) {

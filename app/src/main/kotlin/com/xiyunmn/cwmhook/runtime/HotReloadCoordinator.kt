@@ -15,6 +15,7 @@ import com.xiyunmn.cwmhook.core.runtime.ModuleViewTaskRegistry
 import com.xiyunmn.cwmhook.feature.advancedsearch.AdvancedSearchFeature
 import com.xiyunmn.cwmhook.feature.autosignin.AutoSignInFeature
 import com.xiyunmn.cwmhook.feature.bookdetail.BookDetailEnhanceFeature
+import com.xiyunmn.cwmhook.feature.bookshield.BookShieldFeature
 import com.xiyunmn.cwmhook.feature.chapterbackup.ChapterBackupFeature
 import com.xiyunmn.cwmhook.feature.glassbar.GlassBarsFeature
 import com.xiyunmn.cwmhook.feature.library.LibraryActionsFeature
@@ -99,6 +100,7 @@ object HotReloadCoordinator {
         cleanup("listening") { ListeningFeature.prepareForHotReload() }
         cleanup("library") { LibraryActionsFeature.prepareForHotReload() }
         cleanup("book detail") { BookDetailEnhanceFeature.prepareForHotReload() }
+        cleanup("book shield") { BookShieldFeature.prepareForHotReload() }
         cleanup("reader background") { ReaderBackgroundFeature.prepareForHotReload() }
         cleanup("reward ad") { RewardAdSkipFeature.prepareForHotReload() }
         cleanup("glass bars") { GlassBarsFeature.prepareForHotReload() }

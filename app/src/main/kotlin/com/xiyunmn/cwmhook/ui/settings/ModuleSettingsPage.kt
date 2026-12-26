@@ -318,6 +318,11 @@ internal class ModuleSettingsPage(
                         draft.edit()
                         refresh()
                     }
+                } else if (page == Page.Shield) {
+                    ShieldControls(activity, remember(generation) { draft.shield }) {
+                        draft.shield = it
+                        refresh()
+                    }
                 } else if (page == Page.Popups) {
                     PopupControls(
                         session.popupPage, remember(generation) { draft.copy() },
@@ -406,7 +411,7 @@ internal class ModuleSettingsPage(
         when (page) {
             Page.ChapterBackup -> ChapterBackup(generation)
             Page.ReaderFont -> ReaderFonts(generation, scrollState)
-            Page.Overview, Page.Diagnostics, Page.ReaderBackground, Page.GlassBars, Page.Popups, Page.Performance -> Unit
+            Page.Overview, Page.Diagnostics, Page.ReaderBackground, Page.GlassBars, Page.Popups, Page.Performance, Page.Shield -> Unit
             Page.BottomTab -> BottomTabSettings(
                 bottomTabState, bottomTabState.toConfig(), settings.startupTab, scrollState, ::toast, menu,
                 onStartupChanged = {
@@ -483,6 +488,13 @@ internal class ModuleSettingsPage(
                         ) {
                             draft.libraryTools = draft.libraryTools.copy(shelfSearch = it)
                         }
+                        toggle(
+                            strings.getString(Page.Shield.titleRes),
+                            strings.getString(R.string.shield_summary),
+                            settings.shield.enabled,
+                            icon = Lucide.drawable.lucide_ic_book_x,
+                            onOpen = { render(Page.Shield) },
+                        ) { draft.shield = draft.shield.copy(enabled = it) }
                     }
                 }
             }
@@ -919,6 +931,7 @@ internal class ModuleSettingsPage(
         session.pending = null
         val original = session.saved
         session.saved = result.saved
+        if (original.shield != result.saved.shield) draft.shield = result.saved.shield
         if (original.readerBackground != result.saved.readerBackground) {
             draft.readerBackground = result.saved.readerBackground
             if (currentPage == Page.ReaderBackground && result.failures.isNotEmpty()) render(currentPage)
@@ -1011,7 +1024,7 @@ internal class ModuleSettingsPage(
     private fun confirmResetDrafts() {
         menu.confirm(
             title = "恢复默认设置",
-            message = "保存后将重置模块设置，并删除自定义背景及其私有副本。相册原图会保留。",
+            message = "保存后将重置模块设置，清空本地书籍屏蔽规则，并删除自定义背景及其私有副本。相册原图会保留。",
             confirmText = "恢复默认",
         ) {
             resetDrafts()
@@ -1201,6 +1214,7 @@ internal class ModuleSettingsPage(
         ReaderBackground(R.string.reader_bg_title),
         Performance(R.string.performance_title),
         Popups(R.string.popup_title),
+        Shield(R.string.shield_title),
         BottomTab(R.string.settings_bottom_tabs),
         GlassBars(R.string.settings_glass_bars),
     }

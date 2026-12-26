@@ -8,6 +8,7 @@ import android.widget.ListView
 import com.xiyunmn.cwmhook.config.performance.PerformanceRule.SEARCH_PAGING
 import com.xiyunmn.cwmhook.core.XposedCompat
 import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
+import com.xiyunmn.cwmhook.feature.bookshield.ShieldPaging
 import com.xiyunmn.cwmhook.host.performance.SearchPagingHost
 import io.github.libxposed.api.XposedInterface
 import java.lang.ref.WeakReference
@@ -150,10 +151,11 @@ internal object SearchPaging {
         fun start(chain: XposedInterface.Chain): Any? {
             val list = current() ?: return null
             val atFooter = list.lastVisiblePosition == list.count - 1
-            if (!api.canLoad(list) || (!scrolling && !atFooter)) return null
+            val filling = ShieldPaging.filling(list)
+            if (!api.canLoad(list) || (!scrolling && !atFooter && !filling)) return null
             if (task != null) {
                 // 慢请求仍可正常交付。仅用户再次在页尾操作时才允许替换长时间未返回的请求。
-                if (!atFooter || !overdue()) return null
+                if (filling || !atFooter || !overdue()) return null
                 cancelPending()
                 failed()
             }

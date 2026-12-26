@@ -1,6 +1,8 @@
 package com.xiyunmn.cwmhook.ui.settings
 
 import android.content.Context
+import com.xiyunmn.cwmhook.config.bookshield.BookShieldConfig
+import com.xiyunmn.cwmhook.config.bookshield.BookShieldStore
 import com.xiyunmn.cwmhook.config.autosignin.AutoSignInConfig
 import com.xiyunmn.cwmhook.config.autosignin.AutoSignInConfigStore
 import com.xiyunmn.cwmhook.config.bottomtab.BottomTabConfig
@@ -35,6 +37,7 @@ internal data class ModuleSettingsDraft(
     var statusBar: StatusBarConfig = StatusBarConfigStore.defaultConfig(),
     var performance: PerformanceConfig = PerformanceConfig(),
     var popups: PopupConfig = PopupConfig(),
+    var shield: BookShieldConfig = BookShieldConfig(),
     // 宿主偏好只在打开弹窗设置时读取，空值表示尚未取得有效的原值。
     var broadcastEnabled: Boolean? = null,
     var bottomTab: BottomTabConfig = BottomTabConfigStore.defaultConfig(),
@@ -54,6 +57,7 @@ internal data class ModuleSettingsDraft(
             statusBar = StatusBarConfigStore.readLocal(context),
             performance = PerformanceConfigStore.readLocal(context),
             popups = PopupConfigStore.readLocal(context),
+            shield = runCatching { BookShieldStore.read(context) }.getOrDefault(BookShieldConfig()),
             bottomTab = BottomTabConfigStore.readLocal(context),
             glassBars = GlassBarsConfigStore.readLocal(context),
             readerFont = ReaderFontConfigStore.readLocal(context),

@@ -4,6 +4,9 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import com.xiyunmn.cwmhook.config.autosignin.AutoSignInConfigStore
+import com.xiyunmn.cwmhook.config.bookshield.BookShieldStore
+import com.xiyunmn.cwmhook.feature.bookshield.BookShieldFeature
+import com.xiyunmn.cwmhook.ui.settings.SettingsBackup
 import com.xiyunmn.cwmhook.config.bottomtab.BottomTabConfigStore
 import com.xiyunmn.cwmhook.config.chapterbackup.ChapterBackupConfigStore
 import com.xiyunmn.cwmhook.config.debug.DebugConfigStore
@@ -54,6 +57,7 @@ internal object ModuleSettingsSaver {
         }
         fun deliver(result: SettingsSaveResult) {
             try {
+                if (original.shield != result.saved.shield) BookShieldFeature.apply(result.saved.shield)
                 if (!XposedCompat.isRetiring()) complete(result)
             } finally {
                 finish()
@@ -146,6 +150,14 @@ internal object ModuleSettingsSaver {
         }
 
         val saved = old.copy()
+        if (draft.shield != old.shield) {
+            commit("书籍屏蔽") {
+                saved.shield = BookShieldStore.save(context, old.shield, draft.shield) {
+                    SettingsBackup.checkShieldSize(draft, it)
+                }
+                true
+            }
+        }
         saved.debug = changed(
             "详细日志", old.debug, old.debug.version, DebugConfigStore::readLocal, DebugConfigStore::writeLocal,
         ) { draft.debug.copy(version = it) }

@@ -73,6 +73,7 @@ internal class AdvancedSearchPlan {
     private companion object {
         const val INITIAL_BOOKS = 1_000
         const val INITIAL_PAGE_LIMIT = 300
+        const val SHIELD_EXTRA_PAGES = 8
         const val IN_FLIGHT = 4
     }
 
@@ -125,9 +126,9 @@ internal class AdvancedSearchPlan {
         "$source$band:${cursor.page}/${cursor.received}/${cursor.peakPageSize}/$status"
     }
 
-    private fun enoughNewMatches(): Boolean {
+    private fun enoughNewMatches(books: List<SearchBook>): Boolean {
         var needed = target ?: return false
-        for (book in matches.books) {
+        for (book in books) {
             if (book.id in previousIds) continue
             needed--
             if (needed == 0) return true
@@ -330,8 +331,19 @@ internal class AdvancedSearchPlan {
             if (filtered.books == base.books) base.books else filtered.books,
             if (filtered.pending == base.pending) base.pending else filtered.pending,
         )
-        reachedTarget = if (initialRound) candidates.size >= INITIAL_BOOKS else enoughNewMatches()
+        val shield = SearchShield.project(matches, candidates, base.shield)
+        val shown = shield?.visible?.books ?: matches.books
+        reachedTarget = if (initialRound) candidates.size >= INITIAL_BOOKS else enoughNewMatches(shown)
+        // 首轮先按原来的 1000 本得出无屏蔽时的匹配数。沿同一计划补齐差额，
+        // 不开启第二个会话，不重查已经收到的页，也不扩展持续查找的预算。
+        if (initialRound && reachedTarget && shown.size < matches.books.size && hasMore) {
+            initialRound = false
+            target = matches.books.size
+            remaining = minOf(remaining, SHIELD_EXTRA_PAGES)
+            reachedTarget = false
+        }
         return base.copy(
+            shield = shield,
             query = if (hasQuery) query else base.query,
             books = matches.books,
             pending = matches.pending,

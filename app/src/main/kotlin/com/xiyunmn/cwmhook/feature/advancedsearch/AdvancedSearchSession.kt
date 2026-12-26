@@ -13,6 +13,7 @@ import com.xiyunmn.cwmhook.host.advancedsearch.SearchAccount
 import com.xiyunmn.cwmhook.host.advancedsearch.SearchCatalog
 import com.xiyunmn.cwmhook.host.advancedsearch.SearchDetailSample
 import com.xiyunmn.cwmhook.host.advancedsearch.SearchResponse
+import com.xiyunmn.cwmhook.host.HostBookTasks
 import com.xiyunmn.cwmhook.host.advancedsearch.SearchTaskKind
 import com.xiyunmn.cwmhook.host.advancedsearch.SearchTasks
 import com.xiyunmn.cwmhook.host.bookshelf.ShelfCoverLoader
@@ -66,7 +67,7 @@ internal class AdvancedSearchSession(
     }
 
     private inner class Job(val kind: SearchTaskKind?, val key: SearchPageKey? = null) {
-        var request: SearchTasks.Request? = null
+        var request: HostBookTasks.Request? = null
         val active get() = if (key == null) metadataJobs[kind] === this else pages[key] === this
         val timeout = Runnable {
             if (active) {
@@ -103,7 +104,10 @@ internal class AdvancedSearchSession(
     }
 
     fun refreshAccount() {
-        available()
+        if (available() && plan.hasQuery && state.shield?.rules !== SearchShield.active()) {
+            dirty = true
+            advance()
+        }
     }
 
     fun clearResults() {
@@ -329,8 +333,8 @@ internal class AdvancedSearchSession(
         }
         try {
             val arguments = if (key == null) emptyArray() else tasks.arguments(state.query, key.path, key.page)
-            val request = tasks.Request(activity.applicationContext, kind) { raw ->
-                if (!job.active || !available()) return@Request
+            val request = tasks.request(activity.applicationContext, kind) { raw ->
+                if (!job.active || !available()) return@request
                 main.removeCallbacks(job.timeout)
                 job.request = null
                 when {
@@ -455,6 +459,8 @@ internal class AdvancedSearchSession(
     }
 
     private fun commit(result: Prepared) {
+        val staleShield = result.snapshot.shield?.rules !== SearchShield.active()
+        if (staleShield) dirty = true
         plan = result.plan
         repeat(result.consumed) {
             val key = pages.keys.first()
@@ -467,6 +473,7 @@ internal class AdvancedSearchSession(
             stopPages()
         }
         val previous = state
+        if (previous.shield !== result.snapshot.shield) result.snapshot.shield?.committed()
         val loading = previous.loading && failure == null &&
             (pages.isNotEmpty() || pendingRound != null || result.more)
         state = result.snapshot.copy(
@@ -487,8 +494,8 @@ internal class AdvancedSearchSession(
             logProgress("running")
             nextProgressLog = SystemClock.uptimeMillis() + 10_000L
         }
-        if (!loading || previous.pages == 0 || previous.books.isEmpty() && state.books.isNotEmpty() ||
-            SystemClock.uptimeMillis() - lastDelivery >= 200L
+        if (!staleShield && (!loading || previous.pages == 0 || previous.books.isEmpty() && state.books.isNotEmpty() ||
+                SystemClock.uptimeMillis() - lastDelivery >= 200L)
         ) publish()
     }
 
