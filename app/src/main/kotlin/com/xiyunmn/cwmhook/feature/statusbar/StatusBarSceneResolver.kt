@@ -184,7 +184,8 @@ internal object StatusBarSceneResolver {
         val target = scene.target
         val direct = target?.takeIf { it.alpha == 1f }?.let(::solidColor)?.takeIf { Color.alpha(it) == 255 }
             ?: if (scene.key == "main-tab:rank" || scene.key == "main-tab:find") composedTitleColor(scene) else null
-        if (direct != null) {
+        // 详情占位标题可能暂时不透明，下面的 mainlay 仍会独立换成封面。
+        if (direct != null && !scene.key.endsWith("|detail")) {
             // Layout requests and scrolling below an opaque title cannot change its color.
             // Including them caused a fresh generation on every Lottie/scroll frame.
             append(System.identityHashCode(target)).append(':').append(target?.isShown).append(':').append(direct)

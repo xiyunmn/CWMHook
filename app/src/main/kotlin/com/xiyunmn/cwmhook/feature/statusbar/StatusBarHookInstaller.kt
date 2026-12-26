@@ -22,7 +22,7 @@ internal class StatusBarHookInstaller(private val runtime: StatusBarRuntime) {
     fun install(module: XposedModule, loader: ClassLoader) {
         activity(module, "onCreate", Bundle::class.java) { runtime.activityReady(it, active = true) }
         activity(module, "onContentChanged") { runtime.activityReady(it, active = true) }
-        activity(module, "onResume") { runtime.activityReady(it, active = true) }
+        activity(module, "onResume", action = runtime::activityResumed)
         activity(module, "onPostResume") { runtime.activityReady(it, active = true) }
         activity(module, "onPause", action = runtime::activityPaused)
         activity(module, "onStop", action = runtime::activityStopped)

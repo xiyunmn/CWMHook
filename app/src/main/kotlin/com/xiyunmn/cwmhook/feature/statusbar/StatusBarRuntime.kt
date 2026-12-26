@@ -61,17 +61,36 @@ internal class StatusBarRuntime(
         if (session.reader) syncReader(activity) else session.refresh()
     }
 
-    fun activityPaused(activity: Activity) {
-        sessions[activity]?.setActive(overlays.values.any { it.owner === activity && !it.selfManaged })
+    fun activityResumed(activity: Activity) {
+        activityReady(activity, active = true)
+        sessions[activity]?.resumed = true
     }
 
-    fun activityStopped(activity: Activity) { sessions[activity]?.setActive(false) }
+    fun activityPaused(activity: Activity) {
+        val session = sessions[activity] ?: return
+        session.resumed = false
+        session.setActive(overlays.values.any { it.owner === activity && !it.selfManaged })
+    }
+
+    fun activityStopped(activity: Activity) {
+        val session = sessions[activity] ?: return
+        session.resumed = false
+        session.setActive(false)
+    }
+
+    // 详情请求完成时加载弹窗先撤走，Activity 要到之后几帧才重新获得焦点。
+    // 这段间隔仍由可见详情页接收头图，模块自管的全屏窗口继续独占系统栏。
+    private fun syncObservation(session: StatusBarSession, focused: Boolean) {
+        val owner = session.activity
+        val managed = overlays.values.any { it.owner === owner && it.selfManaged }
+        val detail = session.resumed && owner.javaClass.name == CiweiMaoClasses.BOOK_DETAIL_ACTIVITY &&
+            !owner.isFinishing && !owner.isDestroyed
+        session.setActive(!managed && (focused || detail || overlays.values.any { it.owner === owner }))
+    }
 
     fun focusChanged(activity: Activity, focused: Boolean) {
         if (focused) activityReady(activity, active = true)
-        else sessions[activity]?.let { session ->
-            session.setActive(overlays.values.any { it.owner === activity && !it.selfManaged })
-        }
+        else sessions[activity]?.let { syncObservation(it, focused = false) }
     }
 
     fun activityDestroyed(activity: Activity) {
@@ -432,8 +451,7 @@ internal class StatusBarRuntime(
             overlays.remove(source)
             if (!retired && !owner.isDestroyed && !owner.isFinishing) {
                 oldSession?.composeOverlays()
-                val managed = overlays.values.any { it.owner === owner && it.selfManaged }
-                oldSession?.setActive(!managed && (owner.hasWindowFocus() || overlays.values.any { it.owner === owner }))
+                if (oldSession != null) syncObservation(oldSession, owner.hasWindowFocus())
             }
         }
     }

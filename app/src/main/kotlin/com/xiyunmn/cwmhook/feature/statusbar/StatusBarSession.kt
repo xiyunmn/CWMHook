@@ -47,6 +47,7 @@ internal class StatusBarSession(
     private var detailImageVisible = false
     private var detailImageLightIcons = false
     private var applying = false
+    var resumed = false
     var active = false
         private set
     var closed = false
@@ -59,12 +60,19 @@ internal class StatusBarSession(
             if (reader) {
                 renderer.refreshReaderIcons()
                 if (readerDrawer != null) return@runCatching
+                val title = readerTitle ?: return@runCatching
+                val current = fingerprint(title)
+                if (current != fingerprint) {
+                    fingerprint = current
+                    showReader(title)
+                }
+                return@runCatching
             }
-            if (!reader && tabGroup?.checkedRadioButtonId?.let { it != selectedTab } == true) {
+            if (tabGroup?.checkedRadioButtonId?.let { it != selectedTab } == true) {
                 refresh(calibrate = false)
                 return@runCatching
             }
-            if (!reader && layoutChanged) {
+            if (layoutChanged) {
                 layoutChanged = false
                 val current = resolveScene(activity)
                 if (current.key != scene?.key || StatusBarSceneResolver.fingerprint(current) != fingerprint) {
@@ -72,13 +80,9 @@ internal class StatusBarSession(
                     return@runCatching
                 }
             }
-            val target = if (reader) readerTitle else scene?.target
-            if (target != null) {
-                val current = if (reader) fingerprint(target) else scene?.let(StatusBarSceneResolver::fingerprint).orEmpty()
-                if (fingerprint != current) {
-                    fingerprint = current
-                    if (reader) showReader(target) else refresh(calibrate = false)
-                }
+            val page = scene ?: return@runCatching
+            if ((page.target != null || detail) && StatusBarSceneResolver.fingerprint(page) != fingerprint) {
+                refresh(calibrate = false)
             }
         } }.onFailure { ModuleFileLogger.w("CWMHook.StatusBar", "Page observation failed", it) }
         true
@@ -180,12 +184,16 @@ internal class StatusBarSession(
         invalidatePending()
         val scroll = detailScrollView?.scrollY ?: 0
         lastDetailScrollY = scroll
-        hero.capture(activity, view, decor, scroll)?.let {
-            detailImageVisible = true
-            detailImageLightIcons = it.lightIcons
-            presentedBase = true
-            renderer.render(it)
+        val image = hero.capture(activity, view, decor, scroll)
+        if (image == null) {
+            // 缓存封面可能早于第一次测量。保留旧指纹，让布局完成后的首帧重新取图。
+            layoutChanged = true
+            return
         }
+        detailImageVisible = true
+        detailImageLightIcons = image.lightIcons
+        presentedBase = true
+        renderer.render(image)
         recordObservation()
     }
 
