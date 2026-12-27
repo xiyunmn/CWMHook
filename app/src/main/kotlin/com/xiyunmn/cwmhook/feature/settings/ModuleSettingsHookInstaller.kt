@@ -4,13 +4,16 @@ import android.app.Activity
 import android.os.Bundle
 import android.view.KeyEvent
 import android.view.LayoutInflater
+import android.view.View
 import android.view.ViewGroup
+import android.widget.TextView
 import com.xiyunmn.cwmhook.core.XposedCompat
 import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
 import com.xiyunmn.cwmhook.core.runtime.HookDiagnostics
 import com.xiyunmn.cwmhook.core.runtime.ModuleFilePicker
 import com.xiyunmn.cwmhook.core.runtime.ModuleViewTaskRegistry
 import com.xiyunmn.cwmhook.host.CiweiMaoClasses
+import com.xiyunmn.cwmhook.host.ProfileSettingsHost
 import io.github.libxposed.api.XposedInterface
 import io.github.libxposed.api.XposedModule
 import java.lang.reflect.Executable
@@ -18,6 +21,7 @@ import java.lang.reflect.Executable
 internal class ModuleSettingsHookInstaller(
     private val logTag: String,
     private val onBookShelfEntryReady: (Any) -> Unit,
+    private val onProfileEntryReady: (TextView) -> Unit,
     private val onMainFrameActivityReady: (Activity, String) -> Unit,
     private val onReaderActivityReady: (Activity, String) -> Unit,
     private val onMainFrameActivitySaveState: (Activity, String) -> Unit,
@@ -28,11 +32,25 @@ internal class ModuleSettingsHookInstaller(
     private val hasPanel: (Activity) -> Boolean,
     private val closePanel: (Activity, String) -> Boolean,
 ) {
+    private var profile: ProfileSettingsHost? = null
+
     fun install(module: XposedModule, classLoader: ClassLoader) {
         ModuleFilePicker.install(module)
         hookMainActivityLifecycle(module)
         hookSkinChange(module, classLoader)
         hookBookShelfEntry(module, classLoader)
+        runCatching {
+            val host = ProfileSettingsHost(classLoader)
+            check(hookAfter(module, host.resume) { chain ->
+                host.root(chain.thisObject)?.let(::attachProfile)
+            })
+            profile = host
+            HookDiagnostics.resolved("我的设置入口")
+        }.onFailure { HookDiagnostics.unavailable("我的设置入口", it.javaClass.simpleName) }
+    }
+
+    fun attachProfile(root: View) {
+        profile?.anchor(root)?.let(onProfileEntryReady)
     }
 
     fun retryDeferredHooks(module: XposedModule, classLoader: ClassLoader, reason: String) {

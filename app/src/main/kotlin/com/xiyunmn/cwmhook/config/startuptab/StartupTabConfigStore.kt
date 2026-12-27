@@ -75,7 +75,7 @@ object StartupTabConfigStore {
         if (!config.enabled) {
             return BottomTabConfigStore.DEFAULT_ORDER
         }
-        val visible = config.order.filterNot { key -> config.hidden.contains(key) }
+        val visible = config.order.filterNot(config.activeHidden::contains)
         return visible.ifEmpty { listOf(BottomTabConfigStore.DEFAULT_ORDER.first()) }
     }
 

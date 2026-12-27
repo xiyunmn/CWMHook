@@ -136,6 +136,7 @@ object HotReloadCoordinator {
                     when (activity.javaClass.name) {
                         CiweiMaoClasses.MAIN_FRAME_ACTIVITY -> {
                             BottomTabFeature.restore(activity)
+                            ModuleSettingsFeature.restoreProfileEntry(activity)
                             val shelf = HostProcessInspector.attachedFragment(activity, CiweiMaoClasses.BOOK_SHELF_FRAGMENT)
                             if (shelf != null) {
                                 ModuleSettingsFeature.attachBookShelfLongPressEntry(shelf)

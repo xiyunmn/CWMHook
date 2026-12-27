@@ -1,6 +1,7 @@
 ﻿package com.xiyunmn.cwmhook.feature.bottomtab
 
 import android.app.Activity
+import android.widget.RadioButton
 import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
 import com.xiyunmn.cwmhook.core.XposedCompat
 import com.xiyunmn.cwmhook.host.MainFrameHost
@@ -16,6 +17,13 @@ object BottomTabHookInstaller {
     ) {
         hookActivityResume(module, onActivityReady)
         hookFrameWidgets(module, classLoader, onActivityReady)
+        // CompoundButton.performClick 会先 toggle 再通知监听器。只有切换前已经选中的按钮才是重选。
+        val toggle = RadioButton::class.java.getDeclaredMethod("toggle")
+        XposedCompat.interceptProtective(module, toggle, "$TAG.reselect") { chain ->
+            val button = chain.thisObject as? RadioButton
+            if (button != null && button.isChecked) BottomTabReselect.onReselect(button)
+            chain.proceed()
+        }
     }
 
     fun retryDeferredHooks(

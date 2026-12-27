@@ -4,6 +4,8 @@ import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import com.xiyunmn.cwmhook.core.compose.ModuleGroup
 import com.xiyunmn.cwmhook.core.compose.ModuleActionRow
@@ -39,51 +41,47 @@ internal fun ColumnScope.GlassBarControls(
 ) {
     var scene by remember(session) { mutableStateOf(session.glassScene) }
     var config by remember(session) { mutableStateOf(session.draft.glassBars) }
-    val panel = remember(activity, theme, session) {
-        movableContentOf<Modifier, Scene, GlassBarsConfig> { modifier, current, values ->
-            Column(modifier) {
-                val size = values.dimensions(current)
-                // 正常档位保持紧凑；大底距和大高度同时使用时为回弹留出 8dp。
-                val gap = if (size.bottomGapDp < 0) 28 else size.bottomGapDp
-                val previewHeight = maxOf(96, size.heightDp + gap + 8).dp
-                SegmentButton(
-                    items = Scene.entries.map { it.label },
-                    selectedIndex = current.ordinal,
-                    onSelectedIndexChange = {
-                        scene = Scene.entries[it]
-                        session.glassScene = scene
-                    },
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                )
-                AndroidView(
-                    factory = { GlassBarPreviewHost(activity, theme, session.draft) },
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(previewHeight),
-                    onRelease = { it.release() },
-                    update = { it.show(current, values) },
-                )
+    Layout(modifier = Modifier.fillMaxWidth().weight(1f), content = {
+        Column {
+            val size = config.dimensions(scene)
+            // 正常档位保持紧凑；大底距和大高度同时使用时为回弹留出 8dp。
+            val gap = if (size.bottomGapDp < 0) 28 else size.bottomGapDp
+            val previewHeight = maxOf(96, size.heightDp + gap + 8).dp
+            SegmentButton(
+                items = Scene.entries.map { it.label },
+                selectedIndex = scene.ordinal,
+                onSelectedIndexChange = {
+                    scene = Scene.entries[it]
+                    session.glassScene = scene
+                },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+            )
+            AndroidView(
+                factory = { GlassBarPreviewHost(activity, theme, session.draft) },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(previewHeight),
+                onRelease = { it.release() },
+                update = { it.show(scene, config) },
+            )
+        }
+        Column(Modifier.verticalScroll(scroll).padding(top = 8.dp)) {
+            GlassSettings(scene, config, menu) {
+                session.draft.glassBars = it
+                config = it
             }
         }
-    }
-    BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
-        val compact = maxHeight < 300.dp && maxWidth > 360.dp
-        val settings: @Composable (Modifier) -> Unit = { modifier ->
-            Column(modifier.verticalScroll(scroll).padding(top = 8.dp)) {
-                GlassSettings(scene, config, menu) {
-                    session.draft.glassBars = it
-                    config = it
-                }
-            }
-        }
-        if (compact) {
-            Row(Modifier.fillMaxSize()) {
-                panel(Modifier.weight(1f), scene, config)
-                settings(Modifier.weight(1f).fillMaxHeight())
-            }
-        } else {
-            Column(Modifier.fillMaxSize()) {
-                panel(Modifier.fillMaxWidth(), scene, config)
-                settings(Modifier.weight(1f).fillMaxWidth())
-            }
+    }) { children, constraints ->
+        // 预览和表单只组合一次，测量时再决定并排或上下排列。
+        val width = constraints.maxWidth
+        val height = constraints.maxHeight
+        val compact = height < 300.dp.roundToPx() && width > 360.dp.roundToPx()
+        val panelWidth = if (compact) width / 2 else width
+        val panel = children[0].measure(Constraints(panelWidth, panelWidth, maxHeight = height))
+        val x = if (compact) panelWidth else 0
+        val y = if (compact) 0 else panel.height
+        val form = children[1].measure(Constraints.fixed(width - x, height - y))
+        layout(width, height) {
+            panel.placeRelative(0, 0)
+            form.placeRelative(x, y)
         }
     }
 }

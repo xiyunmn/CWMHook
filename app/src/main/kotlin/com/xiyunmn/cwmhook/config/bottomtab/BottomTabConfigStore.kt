@@ -18,7 +18,10 @@ data class BottomTabConfig(
     val order: List<String>,
     val hidden: Set<String>,
     val version: Int,
-)
+    val scrollToTop: Boolean = false,
+) {
+    val activeHidden get() = if (enabled) BottomTabConfigStore.safeHidden(hidden) else emptySet()
+}
 
 object BottomTabConfigStore {
     const val PREF_NAME = "bottom_tab"
@@ -26,6 +29,7 @@ object BottomTabConfigStore {
     const val KEY_ENABLED = "enabled"
     const val KEY_ORDER = "order"
     const val KEY_HIDDEN = "hidden"
+    private const val KEY_SCROLL_TO_TOP = "scroll_to_top"
     const val KEY_VERSION = "version"
 
     val TABS = listOf(
@@ -37,6 +41,17 @@ object BottomTabConfigStore {
     )
 
     val DEFAULT_ORDER = TABS.map { it.key }
+
+    private val settingsTabs = setOf("shelf", "mine")
+
+    fun hasSettingsEntry(visible: Collection<String>) = settingsTabs.any(visible::contains)
+
+    // 旧配置可能把两个入口一起隐藏。优先恢复原有的书架入口，保留其余显隐和排序。
+    fun safeHidden(hidden: Set<String>): Set<String> = when {
+        hidden.containsAll(DEFAULT_ORDER) -> emptySet()
+        hidden.containsAll(settingsTabs) -> hidden - "shelf"
+        else -> hidden
+    }
 
     private val tabKeys = DEFAULT_ORDER.toSet()
     private val migrating = AtomicBoolean()
@@ -54,15 +69,18 @@ object BottomTabConfigStore {
             rawOrder = prefs.getString(KEY_ORDER, null),
             rawHidden = prefs.getString(KEY_HIDDEN, null),
             version = prefs.getInt(KEY_VERSION, 0),
+            scrollToTop = prefs.getBoolean(KEY_SCROLL_TO_TOP, false),
         )
     }
 
     fun write(editor: SharedPreferences.Editor, config: BottomTabConfig): Boolean {
-        val sanitized = sanitize(config.enabled, config.order.joinToString(","), config.hidden.joinToString(","), config.version)
+        val sanitized = sanitize(config.enabled, config.order.joinToString(","), config.hidden.joinToString(","),
+            config.version, config.scrollToTop)
         return editor
             .putBoolean(KEY_ENABLED, sanitized.enabled)
             .putString(KEY_ORDER, sanitized.order.joinToString(","))
             .putString(KEY_HIDDEN, sanitized.hidden.joinToString(","))
+            .putBoolean(KEY_SCROLL_TO_TOP, sanitized.scrollToTop)
             .putInt(KEY_VERSION, sanitized.version)
             .commit()
     }
@@ -85,13 +103,15 @@ object BottomTabConfigStore {
     }
 
     fun isConfigKey(key: String?): Boolean {
-        return key == null || key == KEY_ENABLED || key == KEY_ORDER || key == KEY_HIDDEN || key == KEY_VERSION
+        return key == null || key == KEY_ENABLED || key == KEY_ORDER || key == KEY_HIDDEN ||
+            key == KEY_VERSION || key == KEY_SCROLL_TO_TOP
     }
 
     fun hasStoredConfig(prefs: SharedPreferences?): Boolean {
         return prefs?.contains(KEY_ENABLED) == true ||
             prefs?.contains(KEY_ORDER) == true ||
             prefs?.contains(KEY_HIDDEN) == true ||
+            prefs?.contains(KEY_SCROLL_TO_TOP) == true ||
             prefs?.contains(KEY_VERSION) == true
     }
 
@@ -167,6 +187,7 @@ object BottomTabConfigStore {
         rawOrder: String?,
         rawHidden: String?,
         version: Int,
+        scrollToTop: Boolean,
     ): BottomTabConfig {
         val parsedOrder = rawOrder
             ?.split(',')
@@ -184,13 +205,14 @@ object BottomTabConfigStore {
             ?.filter { tabKeys.contains(it) }
             ?.toSet()
             .orEmpty()
-            .let { if (order.all(it::contains)) emptySet() else it }
+            .let(::safeHidden)
 
         return BottomTabConfig(
             enabled = enabled,
             order = order,
             hidden = hidden,
             version = version.coerceAtLeast(0),
+            scrollToTop = scrollToTop,
         )
     }
 }

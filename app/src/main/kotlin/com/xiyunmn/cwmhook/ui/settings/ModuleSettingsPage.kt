@@ -1,6 +1,7 @@
 package com.xiyunmn.cwmhook.ui.settings
 
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -8,10 +9,7 @@ import android.view.MotionEvent
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.Toast
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.*
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.slideInHorizontally
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -23,19 +21,30 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.SubcomposeLayout
+import androidx.compose.ui.layout.SubcomposeLayoutState
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.Paragraph
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.createFontFamilyResolver
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogWindowProvider
 import com.composables.icons.lucide.R as Lucide
 import com.xiyunmn.cwmhook.core.compose.cancelMovedTaps
@@ -74,6 +83,7 @@ import io.github.suqi8.coui.kmp.preference.*
 import io.github.suqi8.coui.kmp.theme.COUITheme
 import java.io.File
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 
@@ -108,6 +118,7 @@ internal class ModuleSettingsPage(
     private var currentPage by mutableStateOf(restoreState?.page ?: entryPage)
     private var childPage = currentPage.takeUnless { it == entryPage }
     private var coveredRevision = 0
+    private var pinTabPreview by mutableStateOf(true)
     private val overviewList = LazyListState(restoreState?.overviewIndex ?: 0, restoreState?.overviewOffset ?: 0)
     private val pageScroll = restoreState?.scrollPositions.orEmpty().mapValuesTo(mutableMapOf<Page, ScrollState>()) {
         ScrollState(it.value)
@@ -118,6 +129,7 @@ internal class ModuleSettingsPage(
     private var versionTapCount = 0
     private var revision by mutableIntStateOf(0)
     private var library: ReaderBackgroundLibrary? = null
+    private var diagnosticSnapshot: HookDiagnostics.Snapshot? = null
     private var editing by mutableStateOf(session.backgroundEdit != null)
 
     init {
@@ -200,12 +212,21 @@ internal class ModuleSettingsPage(
 
     private fun render(page: Page) {
         if (currentPage == Page.ReaderBackground && page != currentPage) library?.rememberScroll()
+        if (page == Page.Diagnostics) {
+            // 预组合期间可能新增回调，进入时以此刻的记录为准。
+            val latest = HookDiagnostics.snapshot()
+            if (diagnosticSnapshot != latest) {
+                diagnosticSnapshot = latest
+                if (currentPage != page) revision++
+            }
+        }
         if (page != entryPage) {
             if (currentPage == entryPage) coveredRevision = revision
             childPage = page
         }
+        // 子页编辑会自行刷新草稿。悬浮底栏的滑块只更新局部状态，离开时再刷新首页。
+        if (page == currentPage || currentPage == Page.GlassBars) revision++
         currentPage = page
-        revision++
     }
 
     @Composable
@@ -243,7 +264,7 @@ internal class ModuleSettingsPage(
         }
         val background = COUITheme.colorScheme.backgroundWithCard
         Box(Modifier.fillMaxSize().background(background)) {
-            // 保留已经测量的入口页，切换时只构建目标页。完全遮挡后停止绘制入口页。
+            // 保留入口页的布局和滚动位置，完全遮挡后停止绘制。
             val covered = if (!voiceVisible && !childVisible && !transition.currentState) Modifier else {
                 Modifier.clearAndSetSemantics { }.pointerInput(Unit) {
                     awaitPointerEventScope {
@@ -257,54 +278,113 @@ internal class ModuleSettingsPage(
             }) {
                 SettingsScaffold(entryPage, if (childVisible) coveredRevision else revision)
             }
-            transition.AnimatedVisibility(
-                visible = { it },
-                enter = slideInHorizontally(tween(180)) { it / 6 } + fadeIn(tween(115)),
-                exit = preview.exit,
-            ) {
-                val page = childPage ?: return@AnimatedVisibility
-                Box(
-                    Modifier.fillMaxSize()
-                        .then(underVoices)
-                        .then(preview.layer(childVisible && !voiceVisible && !transition.isRunning))
-                        .background(background),
-                ) {
-                    SettingsScaffold(page, revision)
-                }
-            }
+            val showing = childVisible || transition.currentState || transition.isRunning
+            val slide by transition.animateFloat(
+                transitionSpec = {
+                    when {
+                        targetState -> tween(180)
+                        preview.committed -> snap()
+                        else -> tween(145)
+                    }
+                },
+                label = "子页平移",
+            ) { if (it) 0f else 1f }
+            val opacity by transition.animateFloat(
+                transitionSpec = { if (!targetState && preview.committed) snap() else tween(115) },
+                label = "子页淡入淡出",
+            ) { if (it) 1f else 0f }
+            val layer = if (showing) {
+                Modifier.graphicsLayer {
+                    alpha = opacity
+                    translationX = size.width * slide / (if (childVisible) 6f else 5f)
+                }.then(underVoices)
+                    .then(preview.layer(childVisible && !voiceVisible && !transition.isRunning))
+                    .background(background)
+            } else Modifier
+            ChildPages(if (showing) childPage else null, voiceVisible, layer)
             if (voiceVisible) voices.Content()
         }
         menu.Overlays()
     }
 
     @Composable
+    private fun ChildPages(page: Page?, voiceVisible: Boolean, layer: Modifier) {
+        val slots = remember { SubcomposeLayoutState() }
+        val pending = remember {
+            linkedMapOf(
+                Page.GlassBars to "navigation",
+                Page.Shield to "library",
+                Page.BottomTab to "navigation",
+                Page.ReaderBackground to "reader",
+                Page.Performance to "behavior",
+                Page.Popups to "behavior",
+                Page.Diagnostics to "diagnostics",
+            )
+        }
+        // 同一代草稿沿用同一个内容实例，编辑或换肤后让 Compose 重新读取页面数据。
+        val generation = revision
+        val pages = remember(generation, theme) { mutableMapOf<Page, @Composable () -> Unit>() }
+        fun content(target: Page): @Composable () -> Unit = pages.getOrPut(target) {
+            { SettingsScaffold(target, generation) }
+        }
+        val idle = entryPage == Page.Overview && page == null && !voiceVisible && !session.saving &&
+            !menu.showing && !overviewList.isScrollInProgress && LocalWindowInfo.current.isWindowFocused
+        LaunchedEffect(idle, page, generation, theme) {
+            if (page != null) pending.remove(page)
+            if (!idle || pending.isEmpty()) return@LaunchedEffect
+            delay(180) // 等待窗口进场，滑动、切页或弹出菜单时取消。
+            while (pending.isNotEmpty() && !closing) {
+                val visible = overviewList.layoutInfo.visibleItemsInfo
+                val target = pending.entries.firstOrNull { (_, group) ->
+                    visible.any { it.key == group }
+                }?.key ?: break
+                if (target == Page.Diagnostics) diagnosticSnapshot = HookDiagnostics.snapshot()
+                val slot = slots.createPausedPrecomposition(target, content(target))
+                // 只做可暂停的组合。首次进入时由 subcompose 接手，届时再挂载 View 和副作用。
+                try {
+                    do {
+                        withFrameNanos { }
+                        val start = System.nanoTime()
+                        val done = slot.resume { System.nanoTime() - start >= PREFETCH_SLICE_NS }
+                    } while (!done)
+                    pending.remove(target)
+                } finally {
+                    if (target in pending && currentPage != target) slot.cancel()
+                }
+            }
+        }
+        SubcomposeLayout(state = slots, modifier = Modifier.fillMaxSize().then(layer)) { constraints ->
+            val child = page?.let { subcompose(it, content(it)).single().measure(constraints) }
+            layout(constraints.maxWidth, constraints.maxHeight) { child?.place(0, 0) }
+        }
+    }
+
+    @Composable
     private fun SettingsScaffold(page: Page, generation: Int) {
         val scrollState = remember(page) { pageScroll.getOrPut(page) { ScrollState(0) } }
         val overview = page == Page.Overview
-        val diagnostics = if (page == Page.Diagnostics) remember(generation) { HookDiagnostics.snapshot() } else null
+        val diagnostics = if (page == Page.Diagnostics) {
+            diagnosticSnapshot ?: remember { HookDiagnostics.snapshot() }
+        } else null
         val saving = remember(generation) { session.saving }
         val title = if (saving) "正在保存…" else stringResource(page.titleRes)
-        Scaffold(
-            modifier = Modifier.fillMaxSize().moduleSafeDrawing(includeIme = false),
-            contentWindowInsets = WindowInsets(0, 0, 0, 0),
-            topBar = {
-                ModuleHeader(
-                    title = title,
-                    onBack = { handleBack() },
-                    modifier = Modifier.cancelMovedTaps(),
-                    actions = {
-                        if (diagnostics != null) DiagnosticActions(activity, diagnostics, ::refresh, ::toast)
-                        if (overview) menu.MoreAction(
-                            onImport = { SettingsFiles.importConfig(activity, session, backupAccess()) },
-                            onExport = { SettingsFiles.exportConfig(activity, session.saved.copy(), backupAccess()) },
-                            onReset = ::confirmResetDrafts,
-                        )
-                    },
-                )
-            },
-            bottomBar = { if (page != Page.ReaderBackground && diagnostics == null) SaveActions(saving) },
-        ) { padding ->
-            Column(Modifier.fillMaxSize().padding(padding)) {
+        Column(Modifier.fillMaxSize().moduleSafeDrawing(includeIme = false)) {
+            ModuleHeader(
+                title = title,
+                onBack = { handleBack() },
+                modifier = Modifier.cancelMovedTaps(),
+                actions = {
+                    if (diagnostics != null) DiagnosticActions(
+                        activity, diagnostics, { render(Page.Diagnostics) }, ::toast,
+                    )
+                    if (overview) menu.MoreAction(
+                        onImport = { SettingsFiles.importConfig(activity, session, backupAccess()) },
+                        onExport = { SettingsFiles.exportConfig(activity, session.saved.copy(), backupAccess()) },
+                        onReset = ::confirmResetDrafts,
+                    )
+                },
+            )
+            Column(Modifier.fillMaxWidth().weight(1f)) {
                 if (overview) {
                     Overview(generation, remember(generation) { draft.copy() })
                 } else if (diagnostics != null) {
@@ -346,6 +426,7 @@ internal class ModuleSettingsPage(
                     }
                 }
             }
+            if (page != Page.ReaderBackground && diagnostics == null) SaveActions(saving)
         }
     }
 
@@ -413,13 +494,14 @@ internal class ModuleSettingsPage(
             Page.ReaderFont -> ReaderFonts(generation, scrollState)
             Page.Overview, Page.Diagnostics, Page.ReaderBackground, Page.GlassBars, Page.Popups, Page.Performance, Page.Shield -> Unit
             Page.BottomTab -> BottomTabSettings(
-                bottomTabState, bottomTabState.toConfig(), settings.startupTab, scrollState, ::toast, menu,
+                bottomTabState, bottomTabState.toConfig(settings.bottomTab), settings.startupTab, scrollState, ::toast, menu,
+                pinPreview = pinTabPreview,
                 onStartupChanged = {
                     draft.startupTab = it
                     refresh()
                 },
                 onChanged = {
-                    draft.bottomTab = bottomTabState.toConfig()
+                    draft.bottomTab = bottomTabState.toConfig(draft.bottomTab)
                     refresh()
                 },
             )
@@ -431,8 +513,10 @@ internal class ModuleSettingsPage(
         val strings = LocalResources.current
         val scope = rememberCoroutineScope()
         val showHidden = hiddenFeaturesUnlocked
+        // 首页与底栏编辑共用标题栏、保存栏和安全区。预先确定预览能否固定，免去子页二次组合。
+        val pinnedHeight = with(LocalDensity.current) { 320.dp.roundToPx() + 8.dp.roundToPx() }
         LazyColumn(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().onSizeChanged { pinTabPreview = it.height >= pinnedHeight },
             state = overviewList,
             contentPadding = PaddingValues(top = 8.dp),
         ) {
@@ -459,6 +543,14 @@ internal class ModuleSettingsPage(
                                 insideMargin = settingsRowInsets,
                                 summary = bottomTabSummary(), onClick = { render(Page.BottomTab) },
                             )
+                        }
+                        toggle(
+                            strings.getString(R.string.settings_tab_to_top),
+                            strings.getString(R.string.settings_tab_to_top_summary),
+                            settings.bottomTab.scrollToTop,
+                            icon = Lucide.drawable.lucide_ic_arrow_up_to_line,
+                        ) {
+                            draft.bottomTab = draft.bottomTab.copy(scrollToTop = it)
                         }
                     }
                 }
@@ -511,7 +603,7 @@ internal class ModuleSettingsPage(
                             strings.getString(R.string.settings_original_cover),
                             strings.getString(R.string.settings_original_cover_summary),
                             settings.libraryTools.originalCover,
-                            icon = Lucide.drawable.lucide_ic_image_down,
+                            icon = Lucide.drawable.lucide_ic_book_image,
                         ) {
                             draft.libraryTools = draft.libraryTools.copy(originalCover = it)
                         }
@@ -548,7 +640,7 @@ internal class ModuleSettingsPage(
                                 title = stringResource(Page.ReaderBackground.titleRes),
                                 summary = readerBackgroundSummary(),
                                 checked = settings.readerBackground.enabled,
-                                startAction = settingsIcon(Lucide.drawable.lucide_ic_palette),
+                                startAction = settingsIcon(Lucide.drawable.lucide_ic_wallpaper),
                                 onOpen = { render(Page.ReaderBackground) },
                                 onCheckedChange = { saveBackground(session.saved.readerBackground.copy(enabled = it)) },
                             )
@@ -561,7 +653,7 @@ internal class ModuleSettingsPage(
                         toggle(
                             strings.getString(R.string.settings_save_illustrations), null,
                             settings.libraryTools.saveReaderImage,
-                            icon = Lucide.drawable.lucide_ic_image,
+                            icon = Lucide.drawable.lucide_ic_image_down,
                         ) {
                             draft.libraryTools = draft.libraryTools.copy(saveReaderImage = it)
                         }
@@ -1224,8 +1316,20 @@ internal class ModuleSettingsPage(
         GlassBars(R.string.settings_glass_bars),
     }
 
-    private companion object {
-        const val CHAPTER_EXPORT_LOG_TAG = "CWMHook.ChapterExport"
+    companion object {
+        // 首次排版会初始化 Compose 文本布局和系统字体缓存，在已有的低优先级任务内完成。
+        fun prepareText(app: Context, title: String) {
+            Paragraph(
+                text = title,
+                style = TextStyle(fontSize = 17.sp),
+                constraints = Constraints(maxWidth = app.resources.displayMetrics.widthPixels),
+                density = Density(app),
+                fontFamilyResolver = createFontFamilyResolver(app),
+            )
+        }
+
+        private const val PREFETCH_SLICE_NS = 3_000_000L
+        private const val CHAPTER_EXPORT_LOG_TAG = "CWMHook.ChapterExport"
         private const val HIDDEN_FEATURE_UNLOCK_TAPS = 5
         private const val UNKNOWN_VERSION = "未知"
         private const val AUTHOR_URL = "https://github.com/xiyunmn"

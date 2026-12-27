@@ -1,6 +1,7 @@
 package com.xiyunmn.cwmhook.host
 
 import android.app.Activity
+import android.view.View
 import com.xiyunmn.cwmhook.core.XposedCompat
 import com.xiyunmn.cwmhook.core.runtime.HookDiagnostics
 import java.lang.reflect.Field
@@ -10,6 +11,14 @@ import java.util.WeakHashMap
 
 /** The startup tab writes pos before initWidgets; bottom-bar ordering runs after it. */
 internal object MainFrameHost {
+    // 发现页使用宿主加载器中的 RecyclerView，模块不能直接按自身的 AndroidX 类型转换。
+    class Recycler(loader: ClassLoader) {
+        private val type = loader.loadClass(CiweiMaoViewClasses.RECYCLER_VIEW)
+        private val scroll = type.getMethod("scrollToPosition", Integer.TYPE)
+        fun matches(view: View) = type.isInstance(view)
+        fun toTop(view: View) { scroll.invoke(view, 0) }
+    }
+
     private val roles = listOf(
         CiweiMaoClasses.RECOMMEND_FRAGMENT, CiweiMaoClasses.RANK_FRAGMENT,
         CiweiMaoClasses.BOOK_SHELF_FRAGMENT, CiweiMaoClasses.FIND_FRAGMENT, CiweiMaoClasses.MINE_FRAGMENT,

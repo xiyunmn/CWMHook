@@ -4,6 +4,7 @@ import android.app.Activity
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.Toast
+import com.xiyunmn.cwmhook.R
 import com.xiyunmn.cwmhook.config.disclaimer.ModuleDisclaimerStore
 import com.xiyunmn.cwmhook.config.hidden.HiddenFeatureUnlockStore
 import com.xiyunmn.cwmhook.core.compose.ModuleComposeEnvironment
@@ -25,6 +26,7 @@ import com.xiyunmn.cwmhook.feature.readerbg.ReaderBackgroundFeature
 import com.xiyunmn.cwmhook.feature.readerfont.ReaderFontFeature
 import com.xiyunmn.cwmhook.feature.settings.ModuleSettingsEntryResolver
 import com.xiyunmn.cwmhook.feature.settings.ModuleSettingsHookInstaller
+import com.xiyunmn.cwmhook.feature.settings.ProfileSettingsRow
 import com.xiyunmn.cwmhook.feature.shelfsearch.ShelfSearchFeature
 import com.xiyunmn.cwmhook.feature.startupprobe.StartupNetworkTaskProbe
 import com.xiyunmn.cwmhook.feature.statusbar.ImmersiveStatusBarFeature
@@ -48,6 +50,12 @@ object ModuleSettingsFeature {
     private val hookInstaller = ModuleSettingsHookInstaller(
         logTag = TAG,
         onBookShelfEntryReady = ::attachBookShelfLongPressEntry,
+        onProfileEntryReady = { title ->
+            ProfileSettingsRow.attach(title) { view ->
+                val activity = entryResolver.findActivity(view.context)
+                if (activity != null && !activity.isFinishing && !activity.isDestroyed) showSettings(activity)
+            }?.let { profileEntries[it] = Unit }
+        },
         onMainFrameActivityReady = ::onMainFrameActivityReady,
         onReaderActivityReady = ::onReaderActivityReady,
         onMainFrameActivitySaveState = ::onMainFrameActivitySaveState,
@@ -59,6 +67,7 @@ object ModuleSettingsFeature {
         closePanel = { activity, reason -> closeExistingSettings(activity, reason) },
     )
     private val attachedEntries = WeakHashMap<View, String>()
+    private val profileEntries = WeakHashMap<ProfileSettingsRow, Unit>()
     private val chapterBackupAllowed by lazy { MutableStateFlow(false) }
     private var prepared = false
 
@@ -70,12 +79,13 @@ object ModuleSettingsFeature {
             Thread({
                 try {
                     android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
-                    // 只预热当前进程的资源和偏好缓存。真正打开时仍按最新配置创建草稿。
+                    // 预热资源、偏好和文字排版。真正打开时仍按最新配置创建草稿。
                     runCatching {
-                        ModuleComposeEnvironment.resources(app)
+                        val resources = ModuleComposeEnvironment.resources(app)
                         if (ModuleDisclaimerStore.isAccepted(app)) {
                             HiddenFeatureUnlockStore.isUnlocked(app)
                             ModuleSettingsDraft.readLocal(app)
+                            ModuleSettingsPage.prepareText(app, resources.getString(R.string.settings_title))
                         }
                     }.onFailure { ModuleFileLogger.w(TAG, "Cannot prepare settings resources", it) }
                     // 框架检查会读取包元数据和 APK 目录，结果只在本代模块中复用。
@@ -112,7 +122,11 @@ object ModuleSettingsFeature {
             anchor.isLongClickable = false
         }
         attachedEntries.clear()
+        profileEntries.keys.toList().forEach(ProfileSettingsRow::remove)
+        profileEntries.clear()
     }
+
+    internal fun restoreProfileEntry(activity: Activity) = hookInstaller.attachProfile(activity.window.decorView)
 
     internal fun attachBookShelfLongPressEntry(fragment: Any) {
         val anchor = entryResolver.bookShelfAnchor(fragment) ?: return
@@ -145,6 +159,9 @@ object ModuleSettingsFeature {
 
     private fun onHostThemeChanged(reason: String) {
         ModuleComposeEnvironment.refreshSkins()
+        profileEntries.keys.toList().forEach { row ->
+            ModuleViewTaskRegistry.post(row) { if (row.isAttachedToWindow) row.refresh() }
+        }
         ListeningFeature.refreshTheme()
         ModuleSettingsPageWindow.refreshActiveThemes(reason)
     }

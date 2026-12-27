@@ -5,6 +5,8 @@
     <string name="settings_status_bar">状态栏自动取色</string>
     <string name="settings_glass_bars">悬浮底栏</string>
     <string name="settings_bottom_tabs">底栏布局与启动页</string>
+    <string name="settings_tab_to_top">点击Tab回顶</string>
+    <string name="settings_tab_to_top_summary">再次点击主界面底栏的当前 Tab，回到页面顶部</string>
     <string name="settings_bottom_tabs_summary">显示 %1$d/%2$d 项 · %3$s</string>
     <string name="settings_startup_page">启动时打开「%1$s」</string>
     <string name="settings_startup_follow">启动时跟随宿主</string>
@@ -104,7 +106,7 @@
     <string name="settings_tab_startup">启动时打开</string>
     <string name="settings_tab_follow">跟随宿主</string>
     <string name="settings_tab_hidden">「%1$s」已隐藏，暂时打开首个可见页</string>
-    <string name="settings_tab_minimum">至少保留一个底栏标签</string>
+    <string name="settings_tab_minimum">「读书」和「我的」至少保留一项</string>
     <string name="settings_tab_reset">恢复默认底栏</string>
     <string name="settings_tab_reset_summary">恢复原始顺序并显示全部标签</string>
     <string name="settings_tab_confirm_reset">恢复默认</string>

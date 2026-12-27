@@ -49,6 +49,7 @@ internal fun BottomTabSettings(
     scroll: ScrollState,
     toast: (String) -> Unit,
     menu: SettingsMenu,
+    pinPreview: Boolean,
     onStartupChanged: (StartupTabConfig) -> Unit,
     onChanged: () -> Unit,
 ) {
@@ -57,6 +58,7 @@ internal fun BottomTabSettings(
         title = stringResource(R.string.settings_tab_sort_title),
         keys = config.order,
         scroll = scroll,
+        pinPreview = pinPreview,
         onMove = { from, to -> if (state.move(from, to)) onChanged() },
         preview = { order, active ->
             TabPreview(config.copy(order = order), active, startup, onStartupChanged)
@@ -86,13 +88,8 @@ internal fun BottomTabSettings(
             insideMargin = settingsRowInsets,
             startAction = handle,
             endActions = {
-                ModuleToggle(checked = visible, onCheckedChange = {
-                    if (visible && state.visibleKeys.size <= 1) {
-                        toast(minimum)
-                    } else {
-                        state.toggleVisible(key)
-                        onChanged()
-                    }
+                ModuleToggle(checked = visible, onCheckedChange = { checked ->
+                    if (state.setVisible(key, checked)) onChanged() else toast(minimum)
                 })
             },
         )

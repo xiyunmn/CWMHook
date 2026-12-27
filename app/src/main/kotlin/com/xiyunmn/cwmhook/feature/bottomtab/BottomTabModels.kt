@@ -15,7 +15,7 @@ data class DesiredBottomTabState(
     companion object {
         fun from(config: BottomTabConfig): DesiredBottomTabState {
             val order = if (config.enabled) config.order else BottomTabConfigStore.DEFAULT_ORDER
-            val hidden = if (config.enabled) config.hidden else emptySet()
+            val hidden = config.activeHidden
             val visible = order.filterNot { hidden.contains(it) }
             val safeVisible = visible.ifEmpty { listOf(BottomTabConfigStore.DEFAULT_ORDER.first()) }
             return DesiredBottomTabState(order, safeVisible.toSet(), hidden)

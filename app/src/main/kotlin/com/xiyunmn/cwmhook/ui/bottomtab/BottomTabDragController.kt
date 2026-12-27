@@ -4,7 +4,6 @@ import android.view.HapticFeedbackConstants
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.verticalScroll
@@ -35,6 +34,7 @@ internal fun SortableSettingsGroup(
     keys: List<String>,
     scroll: ScrollState,
     onMove: (Int, Int) -> Unit,
+    pinPreview: Boolean = false,
     preview: (@Composable (List<String>, String?) -> Unit)? = null,
     beforeRows: @Composable () -> Unit = {},
     afterRows: @Composable () -> Unit = {},
@@ -44,21 +44,17 @@ internal fun SortableSettingsGroup(
     val showPreview: @Composable () -> Unit = {
         preview?.invoke(keys.previewOrder(drag.source, drag.target), keys.getOrNull(drag.source))
     }
-    BoxWithConstraints {
-        // 竖屏拖动长列表时保留预览，紧凑窗口让预览随表单一起滚动。
-        val pin = maxHeight >= 320.dp
-        Column {
-            if (pin) showPreview()
-            Column(
-                Modifier.fillMaxWidth().weight(1f)
-                    .onGloballyPositioned { drag.viewportTop = it.positionInRoot().y }
-                    .verticalScroll(scroll),
-            ) {
-                if (!pin) showPreview()
-                beforeRows()
-                if (keys.isNotEmpty()) SortableRows(title, keys, drag, onMove, row)
-                afterRows()
-            }
+    Column {
+        if (pinPreview) showPreview()
+        Column(
+            Modifier.fillMaxWidth().weight(1f)
+                .onGloballyPositioned { drag.viewportTop = it.positionInRoot().y }
+                .verticalScroll(scroll),
+        ) {
+            if (!pinPreview) showPreview()
+            beforeRows()
+            if (keys.isNotEmpty()) SortableRows(title, keys, drag, onMove, row)
+            afterRows()
         }
     }
 }

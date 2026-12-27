@@ -1,6 +1,7 @@
 package com.xiyunmn.cwmhook.feature.bottomtab
 
 import android.app.Activity
+import android.view.ViewGroup
 import android.widget.RadioButton
 import android.widget.RadioGroup
 import com.xiyunmn.cwmhook.config.bottomtab.BottomTabConfigStore
@@ -17,6 +18,11 @@ object BottomTabHostResolver {
     fun findMainTabGroup(activity: Activity): RadioGroup? {
         val id = resourceId(activity, CiweiMaoIds.MAIN_TAB_GROUP) ?: return null
         return activity.findViewById(id)
+    }
+
+    fun findTabContent(activity: Activity): ViewGroup? {
+        val id = resourceId(activity, CiweiMaoIds.MAIN_TAB_CONTENT) ?: return null
+        return activity.findViewById<android.view.View>(id) as? ViewGroup
     }
 
     fun resolveButtons(activity: Activity): Map<String, RadioButton>? {

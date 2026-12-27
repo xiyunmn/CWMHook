@@ -5,6 +5,8 @@ import com.xiyunmn.cwmhook.config.bookshield.BookShieldConfig
 import com.xiyunmn.cwmhook.config.bookshield.PrefetchBudget
 import com.xiyunmn.cwmhook.config.bookshield.RuleKind
 import com.xiyunmn.cwmhook.config.bookshield.ShieldArea
+import com.xiyunmn.cwmhook.config.startuptab.StartupTabConfigStore
+import com.xiyunmn.cwmhook.ui.bottomtab.BottomTabPanelState
 import com.xiyunmn.cwmhook.config.performance.PerformanceRule
 import com.xiyunmn.cwmhook.config.popup.ContinueCard
 import com.xiyunmn.cwmhook.config.popup.PopupRule
@@ -148,6 +150,25 @@ class SettingsBackupTest {
         val preview = SettingsBackup.read(file.toString().byteInputStream(), config, SettingsBackup.Access(false, false))
         assertEquals(config.copy(performance = original.performance), preview.settings)
         assertEquals(3, preview.skipped)
+    }
+
+    @Test fun bottomTabsKeepOneSettingsEntryAcrossEditingAndLegacyImport() {
+        val tabs = original.bottomTab
+        val state = BottomTabPanelState.from(tabs)
+        for ((first, other) in listOf("shelf" to "mine", "mine" to "shelf")) {
+            state.reset()
+            assertTrue(state.setVisible(first, false))
+            assertFalse(state.setVisible(other, false))
+            assertEquals(setOf(first), state.toConfig(tabs).hidden)
+            assertTrue(state.setVisible(first, true))
+            assertTrue(state.setVisible(other, false))
+        }
+        val invalid = tabs.copy(enabled = true, hidden = setOf("mine", "shelf", "find"))
+        val start = original.startupTab.copy(enabled = true, tabKey = "shelf")
+        assertEquals("shelf", StartupTabConfigStore.effectiveTabKey(start, invalid))
+        val file = JSONObject(SettingsBackup.export(original, access).decodeToString())
+        file.getJSONObject("settings").put("hiddenTabs", org.json.JSONArray(invalid.hidden)).put("bottomTab", true)
+        assertEquals(setOf("mine", "find"), read(file.toString().toByteArray()).settings.bottomTab.hidden)
     }
 
     @Test fun malformedOrUnrelatedInputCannotResetSettings() {

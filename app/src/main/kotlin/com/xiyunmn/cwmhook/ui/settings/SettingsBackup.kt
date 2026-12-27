@@ -125,8 +125,10 @@ internal object SettingsBackup {
         val tabs = BottomTabConfigStore.DEFAULT_ORDER
         bottomTab = bottomTab.copy(
             enabled = fields.flag("bottomTab", bottomTab.enabled),
+            scrollToTop = fields.flag("tabScrollToTop", bottomTab.scrollToTop),
             order = fields.names("tabOrder", bottomTab.order, tabs).also { require(it.size == tabs.size) },
-            hidden = fields.names("hiddenTabs", bottomTab.hidden, tabs).also { require(it.size < tabs.size) }.toSet(),
+            hidden = fields.names("hiddenTabs", bottomTab.hidden, tabs).also { require(it.size < tabs.size) }
+                .toSet().let(BottomTabConfigStore::safeHidden),
         )
         startupTab = startupTab.copy(
             enabled = fields.flag("startupTab", startupTab.enabled),

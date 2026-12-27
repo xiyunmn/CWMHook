@@ -19,6 +19,7 @@ object BottomTabRuntimeApplier {
     fun apply(activity: Activity, config: BottomTabConfig, reason: String, restoring: Boolean = false): Boolean {
         val tabGroup = BottomTabHostResolver.findMainTabGroup(activity) ?: return false
         val buttons = BottomTabHostResolver.resolveButtons(activity) ?: return false
+        BottomTabReselect.bind(activity, tabGroup, config.scrollToTop)
         val desired = if (config.enabled) DesiredBottomTabState.from(config) else {
             val tabs = MainFrameHost.tabs(activity) ?: return false
             val order = tabs.order.map { BottomTabConfigStore.TABS[it].key }
@@ -26,13 +27,10 @@ object BottomTabRuntimeApplier {
         }
         val lastState = appliedStates[activity]
         if (!config.enabled && lastState == null && !restoring) return false
-        if (restoring && isAlreadyApplied(tabGroup, desired, buttons)) {
-            if (config.enabled) appliedStates[activity] = desired.signature(true, config.version)
-            return false
-        }
-
         val signature = desired.signature(config.enabled, config.version)
-        if (lastState == signature && isAlreadyApplied(tabGroup, desired, buttons)) {
+        if (isAlreadyApplied(tabGroup, desired, buttons) &&
+            buttons.values.any { it.isChecked && it.visibility == View.VISIBLE }) {
+            if (config.enabled) appliedStates[activity] = signature else appliedStates.remove(activity)
             return false
         }
 
