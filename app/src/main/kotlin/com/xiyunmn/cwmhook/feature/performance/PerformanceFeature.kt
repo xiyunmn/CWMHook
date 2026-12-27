@@ -60,7 +60,7 @@ internal object PerformanceFeature {
         group("阅读加载", READER_RECOVERY, PREFETCH, install = ReaderRecovery::install)
         group("目录与书签", CATALOG, BOOKMARKS, install = ReaderData::install)
         group("搜索联想", SEARCH, install = SearchSuggestions::install)
-        group("搜索结果翻页", SEARCH_PAGING, install = SearchPaging::install)
+        group("作品列表翻页", SEARCH_PAGING, install = SearchPaging::install)
     }
 
     fun prepareForHotReload() {

@@ -60,8 +60,7 @@ internal class AdvancedSearchResults(
     private val main = Handler(Looper.getMainLooper())
     private var state by mutableStateOf(AdvancedSearchState())
     private var pending by mutableStateOf(false)
-    private var reveal by mutableStateOf(false)
-    private val visible get() = if (reveal) null else state.shield?.visible
+    private val visible get() = state.shield?.visible
     private val confirmed get() = visible?.books ?: state.books
     private val unconfirmed get() = visible?.pending ?: state.pending
     private var expanded by mutableStateOf(false)
@@ -85,7 +84,12 @@ internal class AdvancedSearchResults(
     private fun nearEnd(): Boolean {
         val visible = list.layoutInfo.visibleItemsInfo
         val last = visible.lastOrNull()?.index ?: return false
-        return books.lastIndex - last <= maxOf(8, visible.size * 2)
+        val shield = state.shield
+        val extra = if (shield == null || shield.hidden.isEmpty()) 0 else {
+            val total = books.size + shield.hidden.size
+            minOf(visible.size, shield.hidden.size * 10 / total * shield.rules.config.prefetch.reserve)
+        }
+        return books.lastIndex - last <= maxOf(8, visible.size * 2) + extra
     }
 
     private fun considerPreload() {
@@ -140,7 +144,6 @@ internal class AdvancedSearchResults(
             stopPreload()
         }
         if (next.query != previous.query) {
-            reveal = false
             pending = false
             confirmedList = LazyListState()
             pendingList = LazyListState()
@@ -226,18 +229,6 @@ internal class AdvancedSearchResults(
                 },
             ) {
                 if (compactHeader != null) item(key = "filters") { compactHeader() }
-                val hidden = state.shield?.hidden?.size ?: 0
-                if (hidden > 0) item(key = "shield") {
-                    Text(
-                        if (reveal) "已显示 $hidden 本屏蔽作品 · 重新隐藏" else "已隐藏 $hidden 本 · 本次显示",
-                        Modifier.fillMaxWidth().clickable {
-                            stopPreload()
-                            reveal = !reveal
-                            if (pending && unconfirmed.isEmpty()) switchList(false)
-                        }.padding(horizontal = 8.dp, vertical = 12.dp),
-                        style = searchHintStyle(), color = searchInk(),
-                    )
-                }
                 if (pending) item(key = "pending") {
                     SearchHint("条件信息不完整，暂未计入符合结果", Modifier.padding(start = 4.dp, bottom = 8.dp))
                 }
@@ -262,7 +253,10 @@ internal class AdvancedSearchResults(
         val scheme = COUITheme.colorScheme
         val ink = searchInk()
         val count = if (pending) "待核实 ${unconfirmed.size}" else "符合 ${confirmed.size}"
-        val paths = state.pathProgress.filterNot { it.endsWith(" 0 页") }
+        val paths = buildList {
+            state.shield?.hidden?.size?.takeIf { it > 0 }?.let { add("已屏蔽 $it 本") }
+            state.pathProgress.filterNotTo(this) { it.endsWith(" 0 页") }
+        }
         val description = "$count 本，已查 ${state.pages} 页、${state.candidates} 本，${paths.joinToString("，")}"
         val label = searchHintStyle().copy(fontSize = 12.sp)
         Column(Modifier.fillMaxWidth().background(scheme.cardBackground).padding(horizontal = 12.dp)) {
@@ -357,7 +351,7 @@ internal class AdvancedSearchResults(
             state.error != null -> state.error.orEmpty().removeSuffix("，请重试") + " · 重试"
             state.continuous -> "正在持续查找…"
             state.loading -> "正在查找…"
-            empty && !reveal && state.books.isNotEmpty() -> if (state.hasMore) "当前结果均已屏蔽，点此继续查找" else "当前结果均已屏蔽"
+            empty && state.books.isNotEmpty() -> if (state.hasMore) "当前结果均已屏蔽，点此继续查找" else "当前结果均已屏蔽"
             state.hasMore && empty -> "暂未找到匹配作品，点此持续查找"
             state.hasMore -> stringResource(R.string.advanced_search_more)
             !empty -> "已到底"

@@ -1,6 +1,7 @@
 package com.xiyunmn.cwmhook.host.bookshield
 
 import android.view.View
+import android.widget.AbsListView
 import android.widget.BaseAdapter
 import android.widget.ListView
 import android.widget.TextView
@@ -74,6 +75,9 @@ internal class ShieldPage(host: ShieldHost, val path: T.Delivery, callback: Host
     }
 
     class Footer(host: ShieldHost) {
+        val scroll by lazy {
+            host.method(T.LIST_VIEW, "onScroll", AbsListView::class.java, Integer.TYPE, Integer.TYPE, Integer.TYPE)
+        }
         private val enabled = host.field(T.LIST_VIEW, "mEnablePullLoad")
         private val loading = host.field(T.LIST_VIEW, "mPullLoading")
         private val refreshing = host.field(T.LIST_VIEW, "mPullRefreshing")

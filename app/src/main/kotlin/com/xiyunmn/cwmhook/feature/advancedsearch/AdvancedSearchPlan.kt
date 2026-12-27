@@ -73,7 +73,6 @@ internal class AdvancedSearchPlan {
     private companion object {
         const val INITIAL_BOOKS = 1_000
         const val INITIAL_PAGE_LIMIT = 300
-        const val SHIELD_EXTRA_PAGES = 8
         const val IN_FLIGHT = 4
     }
 
@@ -339,7 +338,7 @@ internal class AdvancedSearchPlan {
         if (initialRound && reachedTarget && shown.size < matches.books.size && hasMore) {
             initialRound = false
             target = matches.books.size
-            remaining = minOf(remaining, SHIELD_EXTRA_PAGES)
+            remaining = minOf(remaining, shield?.rules?.config?.prefetch?.extraPages ?: 0)
             reachedTarget = false
         }
         return base.copy(

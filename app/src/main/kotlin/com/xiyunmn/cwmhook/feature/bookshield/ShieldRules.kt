@@ -7,16 +7,18 @@ import com.xiyunmn.cwmhook.config.bookshield.ShieldMatch
 import com.xiyunmn.cwmhook.feature.advancedsearch.TagEvidence
 import com.xiyunmn.cwmhook.feature.advancedsearch.TagType
 
+internal val TagType.shieldKind: RuleKind
+    get() = when (this) {
+        TagType.ATTRIBUTE -> RuleKind.ATTRIBUTE
+        TagType.IP -> RuleKind.IP
+        TagType.HONOR -> RuleKind.HONOR
+        TagType.IMPRESSION -> RuleKind.IMPRESSION
+        TagType.UNKNOWN -> RuleKind.TAG
+    }
+
 internal fun Set<TagEvidence>.shieldTags() = buildSet {
     for (row in this@shieldTags) for (tag in row.tags) {
-        val kind = when (tag.type) {
-            TagType.ATTRIBUTE -> RuleKind.ATTRIBUTE
-            TagType.IP -> RuleKind.IP
-            TagType.HONOR -> RuleKind.HONOR
-            TagType.IMPRESSION -> RuleKind.IMPRESSION
-            TagType.UNKNOWN -> RuleKind.TAG
-        }
-        add(kind to tag.name)
+        add(tag.type.shieldKind to tag.name)
     }
 }
 
@@ -37,6 +39,7 @@ internal class ShieldRules(val config: BookShieldConfig) {
     private val titles = config[RuleKind.TITLE]
     private val keywords = config[RuleKind.KEYWORD]
     private val categories = config[RuleKind.CATEGORY]
+    private val standardTags = config[RuleKind.IP] + config[RuleKind.ATTRIBUTE] + config[RuleKind.TAG]
     val needsTags = config.rules.keys.any { it >= RuleKind.TAG }
     val needsWords = config.low != null || config.high != null
     val needsCategory = categories.isNotEmpty()
@@ -47,6 +50,14 @@ internal class ShieldRules(val config: BookShieldConfig) {
     fun applies(area: ShieldArea) = config.active && area in config.areas
 
     fun matchId(id: String) = if (id in ids) ShieldMatch(RuleKind.ID, id) else null
+
+    fun needsTagLookup(book: ShieldBook): Boolean {
+        if (standardTags.isNotEmpty() && book.tags.none { (kind, _) ->
+                kind == RuleKind.TAG || kind == RuleKind.IP || kind == RuleKind.ATTRIBUTE
+            }) return true
+        return config[RuleKind.HONOR].isNotEmpty() && book.tags.none { it.first == RuleKind.HONOR } ||
+            config[RuleKind.IMPRESSION].isNotEmpty() && book.tags.none { it.first == RuleKind.IMPRESSION }
+    }
 
     fun missingEvidence(book: ShieldBook) =
         needsTitle && book.title.isBlank() || needsAuthor && book.author.isBlank() ||
@@ -70,6 +81,13 @@ internal class ShieldRules(val config: BookShieldConfig) {
         for ((kind, name) in book.tags) {
             val normalized = BookShieldConfig.normalized(name)
             if (normalized in config[kind]) return ShieldMatch(kind, normalized)
+            // 部分作品列表只下发逗号分隔的 tag。仅匹配完整的普通标签名，明确类型优先。
+            if (kind == RuleKind.TAG && normalized in standardTags && book.tags.none {
+                    it.first != RuleKind.TAG && BookShieldConfig.normalized(it.second) == normalized
+                }) {
+                val selected = if (normalized in config[RuleKind.IP]) RuleKind.IP else RuleKind.ATTRIBUTE
+                return ShieldMatch(selected, normalized)
+            }
         }
         val words = book.words?.takeIf { it > 0 } ?: return null
         config.low?.let { if (words <= it) return ShieldMatch(null, it.toString()) }

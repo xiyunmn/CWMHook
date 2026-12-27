@@ -122,6 +122,7 @@ internal fun SearchInput(
     modifier: Modifier = Modifier,
     keyboardType: KeyboardType = KeyboardType.Text,
     next: FocusRequester? = null,
+    trailingIcon: (@Composable () -> Unit)? = null,
     onChange: (String) -> Unit,
 ) {
     val focus = LocalFocusManager.current
@@ -129,7 +130,7 @@ internal fun SearchInput(
         value, onChange, modifier.fillMaxWidth()
             .background(COUITheme.colorScheme.container8, RoundedCornerShape(11.dp)),
         backgroundMode = TextFieldMode.None,
-        label = label, singleLine = true, showClearButton = true,
+        label = label, singleLine = true, showClearButton = trailingIcon == null, trailingIcon = trailingIcon,
         minHeight = ModuleInput.minHeight,
         insideMargin = ModuleInput.boxPadding,
         useLabelAsPlaceholder = true,

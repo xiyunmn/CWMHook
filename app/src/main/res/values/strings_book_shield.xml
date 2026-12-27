@@ -1,7 +1,26 @@
 <resources>
     <string name="shield_title">书籍屏蔽</string>
+    <string name="shield_budget">预取预算</string>
+    <string name="shield_budget_hint">提前准备替补作品，档位越高，网络请求越多</string>
+    <string name="shield_budget_low">节省</string>
+    <string name="shield_budget_balanced">均衡</string>
+    <string name="shield_budget_high">充足</string>
+    <string name="shield_tags">作品标签</string>
+    <string name="shield_tags_select">选择</string>
+    <string name="shield_tags_count">%1$d 个</string>
+    <string name="shield_tags_selected">已选 %1$d</string>
+    <string name="shield_clear">清空</string>
+    <string name="shield_clear_query">清除搜索关键词</string>
+    <string name="shield_tags_retry">标签加载不完整，点击重试</string>
+    <string name="shield_tags_none">还没有选择标签</string>
+    <string name="shield_tags_no_match">没有匹配的标签</string>
+    <string name="shield_tags_all">全部</string>
+    <string name="shield_tags_hot">热门</string>
+    <string name="shield_tags_plain">普通</string>
     <string name="shield_summary">按书号、作者、书名、分类、标签和字数隐藏作品</string>
-    <string name="shield_local">规则保存在本机，各账号共用。保存后刷新列表生效。</string>
+    <string name="shield_identity">作品与作者</string>
+    <string name="shield_attributes">作品属性</string>
+    <string name="shield_store_warning">可能影响加载速度</string>
     <string name="shield_quick">长按快捷屏蔽</string>
     <string name="shield_quick_title">快速屏蔽</string>
     <string name="shield_quick_close">关闭</string>
@@ -10,6 +29,4 @@
     <string name="shield_quick_enable">加入并启用</string>
     <string name="shield_quick_remove">移除</string>
     <string name="shield_quick_hint">长按详情页书名、同类作品或猜你喜欢，添加、移除或复制规则</string>
-    <string name="shield_temporary">本次显示已屏蔽的搜索结果</string>
-    <string name="shield_temporary_hint">重新搜索或刷新后可见，切换账号或重启后恢复</string>
 </resources>

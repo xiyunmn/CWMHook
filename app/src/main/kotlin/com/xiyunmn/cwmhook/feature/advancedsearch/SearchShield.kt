@@ -22,7 +22,7 @@ internal class SearchShield private constructor(
     }
 
     companion object {
-        fun active() = BookShieldFeature.rules.takeIf { it.applies(ShieldArea.ADVANCED) && !BookShieldFeature.showSearch }
+        fun active() = BookShieldFeature.rules.takeIf { it.applies(ShieldArea.ADVANCED) }
 
         fun project(matches: SearchMatches, candidates: Map<String, SearchCandidate>, last: SearchShield?): SearchShield? {
             val rules = active() ?: return null

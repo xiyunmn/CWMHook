@@ -39,6 +39,7 @@ import com.xiyunmn.cwmhook.core.hostui.HostActionUi
 import com.xiyunmn.cwmhook.core.hostui.HostSkinPalette
 import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
 import com.xiyunmn.cwmhook.core.runtime.HookDiagnostics
+import com.xiyunmn.cwmhook.feature.bookshield.BookShieldFeature
 import com.xiyunmn.cwmhook.feature.statusbar.ImmersiveStatusBarFeature
 import com.xiyunmn.cwmhook.feature.statusbar.StatusBarBookDetailHeroController.ExpandedHeroDrawable
 import com.xiyunmn.cwmhook.feature.statusbar.StatusBarWindowController
@@ -331,6 +332,7 @@ object BookDetailEnhanceFeature {
 
         fun updateImpressionTags(names: List<String>) {
             impressionTags = names
+            BookShieldFeature.observeImpressions(names)
         }
 
         fun refreshFromActivityFields() {

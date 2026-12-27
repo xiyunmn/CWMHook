@@ -43,6 +43,18 @@ internal data class ShieldMatch(
         ?: if (upper) "字数 ≥ $value" else "字数 ≤ $value"
 }
 
+internal enum class PrefetchBudget(
+    val parallel: Int,
+    val tagIntervalMs: Long,
+    val changeIntervalMs: Long,
+    val reserve: Int,
+    val extraPages: Int,
+) {
+    LOW(4, 95, 550, 1, 4),
+    BALANCED(6, 65, 380, 2, 6),
+    HIGH(8, 50, 280, 3, 8),
+}
+
 internal data class BookShieldConfig(
     val enabled: Boolean = false,
     val quick: Boolean = false,
@@ -52,6 +64,7 @@ internal data class BookShieldConfig(
     val low: Long? = null,
     val high: Long? = null,
     val version: Int = 0,
+    val prefetch: PrefetchBudget = PrefetchBudget.BALANCED,
 ) {
     val count = rules.values.sumOf { it.size } + listOfNotNull(low, high).size
     val active get() = enabled && count > 0 && areas.isNotEmpty()
@@ -73,6 +86,7 @@ internal data class BookShieldConfig(
     fun toJson() = JSONObject().apply {
         put("enabled", enabled)
         put("quick", quick)
+        put("prefetch", prefetch.name)
         put("areas", JSONArray(areas.map { it.name }))
         for (kind in RuleKind.entries) put(kind.name, JSONArray(this@BookShieldConfig[kind]))
         put("categoryNames", JSONObject(categoryNames))
@@ -123,8 +137,10 @@ internal data class BookShieldConfig(
             val low = limit("low", base.low)
             val high = limit("high", base.high)
             require(low == null || high == null || low < high)
+            val prefetch = if (data.has("prefetch")) PrefetchBudget.valueOf(data.get("prefetch") as String)
+                else base.prefetch
             return BookShieldConfig(flag("enabled", base.enabled), flag("quick", base.quick), areas,
-                rules, names, low, high, base.version)
+                rules, names, low, high, base.version, prefetch)
         }
     }
 }
@@ -165,6 +181,7 @@ internal object BookShieldStore {
             next = draft.copy(
                 enabled = if (draft.enabled == base.enabled) latest.enabled else draft.enabled,
                 quick = if (draft.quick == base.quick) latest.quick else draft.quick,
+                prefetch = if (draft.prefetch == base.prefetch) latest.prefetch else draft.prefetch,
                 areas = merge(base.areas, draft.areas, latest.areas),
                 categoryNames = latest.categoryNames + draft.categoryNames,
                 low = if (draft.low == base.low) latest.low else draft.low,

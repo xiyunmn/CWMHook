@@ -47,7 +47,7 @@ internal fun SettingsSwitchRow(
     onOpen: (() -> Unit)? = null,
     startAction: (@Composable () -> Unit)? = null,
     enabled: Boolean = true,
-    moduleProvided: Boolean = false,
+    titleTag: (@Composable () -> Unit)? = null,
 ) {
     val haptic = rememberCouiHaptic()
     val open = onOpen?.takeIf { enabled }
@@ -72,7 +72,7 @@ internal fun SettingsSwitchRow(
         }
     }
     val role = if (open == null) Role.Switch else Role.Button
-    if (!moduleProvided) {
+    if (titleTag == null) {
         BasicComponent(
             modifier = rowModifier,
             title = title,
@@ -98,7 +98,7 @@ internal fun SettingsSwitchRow(
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(title, modifier = Modifier.weight(1f, fill = false), style = COUITheme.textStyles.headlineXS,
                 color = COUITheme.colorScheme.labelPrimary)
-            ModuleFeatureTag()
+            titleTag()
         }
         if (summary != null) {
             Text(summary, style = COUITheme.textStyles.bodyS, color = COUITheme.colorScheme.labelSecondary)

@@ -1,10 +1,36 @@
 package com.xiyunmn.cwmhook.host
 
 import android.content.Context
+import com.xiyunmn.cwmhook.host.CiweiMaoClasses.BASE_TASK_NEW
 import com.xiyunmn.cwmhook.host.CiweiMaoPackages.NOVEL
+import com.xiyunmn.cwmhook.host.bookshield.ShieldTargets as T
+import com.xiyunmn.cwmhook.host.library.LibraryActionsHost
 import java.lang.reflect.Proxy
 
 internal class HostBookTasks(private val loader: ClassLoader) {
+    /** 搜索、分类与标签使用接口 41，详情页的同类作品使用接口 40。 */
+    class ListRequest(host: HostSymbols, path: T.Delivery) {
+        private val fromDetail = path == T.OLD_CATEGORY
+        private val task = if (fromDetail) {
+            "$NOVEL.task.task.bookcity.GetCategoryBookListTask"
+        } else LibraryActionsHost.CATEGORY_BOOK_LIST_TASK
+        val submit = host.method(task, "doHttpRequest", Array<Any>::class.java)
+        val deliver = host.method(task, "getData", host.resultClass)
+        val category = path == T.CATEGORY || fromDetail
+        private val success = host.field(BASE_TASK_NEW, "asyncTaskSuccessCallback")
+        private val progress = if (category) {
+            host.method(BASE_TASK_NEW, "setShowProgressDialog", java.lang.Boolean.TYPE)
+        } else null
+
+        init {
+            check(submit.returnType == Void.TYPE && deliver.returnType == Void.TYPE)
+        }
+
+        fun number(args: Array<*>) = args.getOrNull(if (fromDetail) 3 else 0) as? Int
+        fun callback(task: Any) = success.get(task)
+        fun footerOnly(task: Any) { progress?.invoke(task, false) }
+    }
+
     private val base = loader.loadClass(CiweiMaoClasses.BASE_TASK_NEW)
     private val result = loader.loadClass("$NOVEL.task.newtask.Result")
     private val message = result.getMethod("getMessage")

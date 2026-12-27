@@ -6,25 +6,30 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.composables.icons.lucide.R as Lucide
 import com.xiyunmn.cwmhook.R
 import com.xiyunmn.cwmhook.config.bookshield.BookShieldConfig
+import com.xiyunmn.cwmhook.config.bookshield.PrefetchBudget
 import com.xiyunmn.cwmhook.config.bookshield.RuleKind
 import com.xiyunmn.cwmhook.config.bookshield.ShieldArea
 import com.xiyunmn.cwmhook.core.compose.ModuleActionButton
+import com.xiyunmn.cwmhook.core.compose.ModuleChoice
 import com.xiyunmn.cwmhook.core.compose.ModuleGroup
 import com.xiyunmn.cwmhook.core.compose.ModuleIcon
 import com.xiyunmn.cwmhook.core.compose.ModuleInput
 import com.xiyunmn.cwmhook.core.compose.ModuleOverlayDialog
 import com.xiyunmn.cwmhook.core.compose.RowAction
-import com.xiyunmn.cwmhook.feature.bookshield.BookShieldFeature
+import com.xiyunmn.cwmhook.core.compose.cancelMovedTaps
+import com.xiyunmn.cwmhook.feature.advancedsearch.SearchInput
 import com.xiyunmn.cwmhook.feature.bookshield.ShieldHistory
 import com.xiyunmn.cwmhook.feature.bookshield.ShieldRules
 import com.xiyunmn.cwmhook.host.advancedsearch.AdvancedSearchHost
@@ -40,62 +45,62 @@ internal fun ShieldControls(activity: Activity, config: BookShieldConfig, change
     var tab by remember { mutableIntStateOf(0) }
     var editing by remember { mutableStateOf<RuleKind?>(null) }
     var words by remember { mutableStateOf(false) }
-    val states = List(3) { rememberLazyListState() }
+    var tags by remember { mutableStateOf(false) }
+    val rulesScroll = rememberScrollState()
+    val areasScroll = rememberLazyListState()
+    val historyScroll = rememberLazyListState()
     SegmentButton(
         items = listOf("规则", "生效位置", "近期记录"), selectedIndex = tab, onSelectedIndexChange = { tab = it },
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
     )
     when (tab) {
-        0 -> LazyColumn(Modifier.fillMaxWidth(), state = states[0]) {
-            item {
-                ModuleGroup {
-                    CardListGroup {
-                        item {
-                            SettingsSwitchRow(config.enabled, { change(config.copy(enabled = it)) },
-                                stringResource(R.string.shield_title), summary = stringResource(R.string.shield_local))
-                        }
-                        item {
-                            SettingsSwitchRow(config.quick, { change(config.copy(quick = it)) },
-                                stringResource(R.string.shield_quick), summary = stringResource(R.string.shield_quick_hint))
-                        }
+        0 -> Column(Modifier.fillMaxWidth().verticalScroll(rulesScroll)) {
+            ModuleGroup {
+                CardListGroup {
+                    item {
+                        SettingsSwitchRow(config.quick, { change(config.copy(quick = it)) },
+                            stringResource(R.string.shield_quick), summary = stringResource(R.string.shield_quick_hint))
+                    }
+                    item {
+                        ModuleChoice(
+                            title = stringResource(R.string.shield_budget),
+                            summary = stringResource(R.string.shield_budget_hint),
+                            items = listOf(
+                                stringResource(R.string.shield_budget_low),
+                                stringResource(R.string.shield_budget_balanced),
+                                stringResource(R.string.shield_budget_high),
+                            ),
+                            selectedIndex = config.prefetch.ordinal,
+                            onSelectedIndexChange = { change(config.copy(prefetch = PrefetchBudget.entries[it])) },
+                        )
                     }
                 }
             }
-            item {
-                ModuleGroup("作品与作者") {
-                    CardListGroup {
-                        for (kind in RuleKind.entries.takeWhile { it < RuleKind.TAG }) item {
-                            RuleRow(kind, config) { editing = kind }
-                        }
-                        item {
-                            val limits = listOfNotNull(config.low?.let { "≤ $it 字" }, config.high?.let { "≥ $it 字" })
-                            BasicComponent(title = "小说字数", insideMargin = settingsRowInsets,
-                                summary = limits.joinToString(" 或 ").ifEmpty { "仅匹配有明确字数的小说" },
-                                onClick = { words = true })
-                        }
+            ModuleGroup(stringResource(R.string.shield_identity)) {
+                CardListGroup {
+                    for (kind in listOf(RuleKind.ID, RuleKind.AUTHOR, RuleKind.TITLE, RuleKind.KEYWORD)) item {
+                        RuleRow(kind, config) { editing = kind }
                     }
                 }
             }
-            item {
-                ModuleGroup("作品标签") {
-                    CardListGroup {
-                        for (kind in RuleKind.entries.dropWhile { it < RuleKind.TAG }) item {
-                            RuleRow(kind, config) { editing = kind }
-                        }
+            ModuleGroup(stringResource(R.string.shield_attributes)) {
+                CardListGroup {
+                    item {
+                        RuleRow(RuleKind.CATEGORY, config) { editing = RuleKind.CATEGORY }
+                    }
+                    item {
+                        ShieldTagsRow(config) { tags = true }
+                    }
+                    item {
+                        val limits = listOfNotNull(config.low?.let { "≤ $it 字" }, config.high?.let { "≥ $it 字" })
+                        BasicComponent(title = "小说字数", insideMargin = settingsRowInsets,
+                            summary = limits.joinToString(" 或 ").ifEmpty { "仅匹配有明确字数的小说" },
+                            onClick = { words = true })
                     }
                 }
             }
         }
-        1 -> LazyColumn(Modifier.fillMaxWidth(), state = states[1]) {
-            item(key = "showSearch") {
-                var reveal by remember { mutableStateOf(BookShieldFeature.showSearch) }
-                ModuleGroup {
-                    SettingsSwitchRow(reveal, {
-                        reveal = it
-                        BookShieldFeature.revealSearch(it)
-                    }, stringResource(R.string.shield_temporary), summary = stringResource(R.string.shield_temporary_hint))
-                }
-            }
+        1 -> LazyColumn(Modifier.fillMaxWidth(), state = areasScroll) {
             val groups = listOf("推荐" to ShieldArea.entries.takeWhile { it < ShieldArea.CATEGORY },
                 "浏览" to ShieldArea.entries.filter { it >= ShieldArea.CATEGORY && it < ShieldArea.SEARCH },
                 "主动搜索" to ShieldArea.entries.filter { it >= ShieldArea.SEARCH })
@@ -105,7 +110,11 @@ internal fun ShieldControls(activity: Activity, config: BookShieldConfig, change
                         for (area in areas) item {
                             SettingsSwitchRow(area in config.areas, { selected ->
                                 change(config.copy(areas = if (selected) config.areas + area else config.areas - area))
-                            }, area.title, moduleProvided = area == ShieldArea.ADVANCED)
+                            }, area.title, titleTag = when (area) {
+                                ShieldArea.STORE -> { -> StoreLoadingWarning() }
+                                ShieldArea.ADVANCED -> { -> ModuleFeatureTag() }
+                                else -> null
+                            })
                         }
                     }
                 }
@@ -114,7 +123,7 @@ internal fun ShieldControls(activity: Activity, config: BookShieldConfig, change
         2 -> {
             var stats by remember { mutableStateOf(ShieldHistory.snapshot()) }
             var selected by remember { mutableStateOf<ShieldHistory.Entry?>(null) }
-            LazyColumn(Modifier.fillMaxWidth(), state = states[2]) {
+            LazyColumn(Modifier.fillMaxWidth(), state = historyScroll) {
                 item {
                     ModuleGroup {
                         BasicComponent(
@@ -172,6 +181,19 @@ internal fun ShieldControls(activity: Activity, config: BookShieldConfig, change
         RuleEditor(activity, kind, config, { editing = null }, change)
     }
     if (words) WordLimits(config, { words = false }, change)
+    if (tags) ShieldTagPicker(activity, config, { tags = false }, change)
+}
+
+@Composable
+private fun StoreLoadingWarning() {
+    val warning = COUITheme.colorScheme.orange
+    TagView(
+        text = stringResource(R.string.shield_store_warning),
+        shape = RoundedCornerShape(6.dp),
+        colors = TagViewDefaults.tagViewColors(containerColor = warning.copy(alpha = 0.12f), contentColor = warning),
+        strokeWidth = 0.dp, textSize = 11.dp,
+        insideMargin = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+    )
 }
 
 @Composable
@@ -182,7 +204,6 @@ private fun RuleRow(kind: RuleKind, config: BookShieldConfig, edit: () -> Unit) 
         RuleKind.TITLE -> "匹配所有同名作品"
         RuleKind.KEYWORD -> "书名包含任一关键词"
         RuleKind.CATEGORY -> "按分类编号匹配"
-        RuleKind.TAG -> "仅匹配普通文本标签"
         else -> null
     }
     BasicComponent(title = kind.title, summary = hint, onClick = edit, insideMargin = settingsRowInsets,
@@ -199,16 +220,62 @@ private fun Caption(message: String) {
 }
 
 @Composable
+internal fun ShieldEditorHeader(title: String, canClear: Boolean, onClear: () -> Unit) {
+    val colors = COUITheme.colorScheme
+    val ink = if (canClear) colors.error else colors.labelTertiary
+    Box(Modifier.fillMaxWidth().padding(horizontal = 10.dp), contentAlignment = Alignment.Center) {
+        Text(
+            title, Modifier.padding(horizontal = 72.dp),
+            style = COUITheme.textStyles.headlineS, fontWeight = FontWeight.SemiBold,
+            color = colors.labelPrimary,
+        )
+        Button(
+            onClick = onClear, enabled = canClear,
+            modifier = Modifier.align(Alignment.CenterEnd).cancelMovedTaps(),
+            minWidth = 0.dp, minHeight = 48.dp,
+            insideMargin = PaddingValues(horizontal = 8.dp),
+            colors = ButtonDefaults.buttonColors(
+                color = Color.Transparent, disabledColor = Color.Transparent,
+                contentColor = ink, disabledContentColor = ink,
+            ),
+        ) {
+            ModuleIcon(RowAction.DELETE.icon, Modifier.size(17.dp), tint = ink)
+            Text(stringResource(R.string.shield_clear), Modifier.padding(start = 4.dp),
+                color = ink, style = COUITheme.textStyles.bodyS)
+        }
+    }
+}
+
+@Composable
+internal fun ShieldSearchField(query: String, label: String, change: (String) -> Unit) {
+    SearchInput(
+        query, label, modifier = Modifier.padding(horizontal = 18.dp),
+        trailingIcon = {
+            IconButton(
+                modifier = Modifier.size(40.dp).cancelMovedTaps(),
+                enabled = query.isNotEmpty(), material = false, onClick = { change("") },
+            ) {
+                ModuleIcon(
+                    Lucide.drawable.lucide_ic_x, Modifier.size(18.dp),
+                    description = stringResource(R.string.shield_clear_query),
+                    tint = if (query.isEmpty()) COUITheme.colorScheme.labelTertiary else COUITheme.colorScheme.labelSecondary,
+                )
+            }
+        },
+        onChange = change,
+    )
+}
+
+@Composable
 private fun RuleInput(
     value: String,
     label: String,
-    modifier: Modifier = Modifier,
     multi: Boolean = false,
     change: (String) -> Unit,
 ) {
     TextField(
         value = value, onValueChange = change,
-        modifier = modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 4.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 4.dp),
         label = label, singleLine = !multi, maxLines = if (multi) 5 else 1, minLines = if (multi) 2 else 1,
         showClearButton = true, useLabelAsPlaceholder = true, backgroundMode = TextFieldMode.Rectangle,
         minHeight = ModuleInput.minHeight, insideMargin = ModuleInput.boxPadding, textStyle = ModuleInput.textStyle,
@@ -249,23 +316,13 @@ private fun RuleEditor(
     }
     val deleted = remember(values, additions) { (original[kind] - values - additions).size }
     val inserted = remember(values, additions) { (values + additions - original[kind]).size }
+    val showRules = category || original[kind].isNotEmpty()
     ModuleOverlayDialog(
-        show = open, title = kind.title.takeUnless { category }, onDismissRequest = { open = false }, onDismissFinished = dismiss,
+        show = open, title = kind.title.takeUnless { showRules }, onDismissRequest = { open = false }, onDismissFinished = dismiss,
         customContent = {
             Column(Modifier.fillMaxWidth()) {
-                if (category) {
-                    Box(Modifier.fillMaxWidth().padding(horizontal = 10.dp), contentAlignment = Alignment.Center) {
-                        Text(
-                            kind.title, Modifier.padding(horizontal = 48.dp),
-                            style = COUITheme.textStyles.headlineS, fontWeight = FontWeight.SemiBold,
-                            color = COUITheme.colorScheme.labelPrimary,
-                        )
-                        Box(Modifier.align(Alignment.CenterEnd)) {
-                            ModuleActionButton("清空已选分类", RowAction.DELETE, enabled = values.isNotEmpty()) {
-                                values = emptySet()
-                            }
-                        }
-                    }
+                if (showRules) {
+                    ShieldEditorHeader(kind.title, values.isNotEmpty()) { values = emptySet() }
                 }
                 if (!category || catalog?.isEmpty() == true) {
                     RuleInput(text, if (category) "输入分类编号，每行一个" else "新增或批量粘贴，每行一条",
@@ -274,20 +331,11 @@ private fun RuleEditor(
                         Caption("新增 $inserted · 移除 $deleted · 跳过 ${lines.size - additions.size} 条重复或无效输入")
                     }
                 }
-                if (!category && original[kind].isNotEmpty()) {
-                    Row(
-                        Modifier.fillMaxWidth().padding(end = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        RuleInput(query, "查找${kind.title}", Modifier.weight(1f)) { query = it }
-                        ModuleActionButton(
-                            label = "清空${kind.title}规则",
-                            action = RowAction.DELETE,
-                            enabled = values.isNotEmpty(),
-                        ) { values = emptySet() }
-                    }
+                if (!category && showRules) {
+                    Spacer(Modifier.height(4.dp))
+                    ShieldSearchField(query, "查找${kind.title}") { query = it }
                 }
-                if (original[kind].isNotEmpty() || category) {
+                if (showRules) {
                     LazyColumn(Modifier.fillMaxWidth().heightIn(max = if (category) 384.dp else 192.dp)) {
                         if (category && catalog == null) {
                             item {

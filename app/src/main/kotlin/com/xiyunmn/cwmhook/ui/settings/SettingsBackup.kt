@@ -93,7 +93,8 @@ internal object SettingsBackup {
                 val added = RuleKind.entries.sumOf { (new[it] - old[it]).size }
                 val removed = RuleKind.entries.sumOf { (old[it] - new[it]).size }
                 val ranges = if (old.low != new.low || old.high != new.high) "，调整字数范围" else ""
-                add("书籍屏蔽（新增 $added、移除 $removed$ranges，${new.areas.size} 个位置）")
+                val budget = if (old.prefetch != new.prefetch) "，调整预取预算" else ""
+                add("书籍屏蔽（新增 $added、移除 $removed$ranges$budget，${new.areas.size} 个位置）")
             }
             if (current.autoSignIn != next.autoSignIn) add("自动签到")
             if (current.rewardAdSkip != next.rewardAdSkip) add("每周宝箱")

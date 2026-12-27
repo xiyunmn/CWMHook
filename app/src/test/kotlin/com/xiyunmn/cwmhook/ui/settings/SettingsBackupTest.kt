@@ -2,6 +2,7 @@ package com.xiyunmn.cwmhook.ui.settings
 
 import com.xiyunmn.cwmhook.config.glassbar.GlassBarDimensions
 import com.xiyunmn.cwmhook.config.bookshield.BookShieldConfig
+import com.xiyunmn.cwmhook.config.bookshield.PrefetchBudget
 import com.xiyunmn.cwmhook.config.bookshield.RuleKind
 import com.xiyunmn.cwmhook.config.bookshield.ShieldArea
 import com.xiyunmn.cwmhook.config.performance.PerformanceRule
@@ -29,6 +30,7 @@ class SettingsBackupTest {
             rules = mapOf(RuleKind.ID to setOf("00123"), RuleKind.TITLE to setOf("一, 二"),
                 RuleKind.CATEGORY to setOf("3"), RuleKind.IP to setOf("作品")),
             categoryNames = mapOf("3" to "分类"), low = 10_000, high = 5_000_000,
+            prefetch = PrefetchBudget.LOW,
         )
         val local = original.copy(shield = shield)
         val backup = SettingsBackup.export(local, access)
@@ -40,6 +42,9 @@ class SettingsBackupTest {
         val group = JSONObject().put("ID", org.json.JSONArray())
         settings.put("bookShield", group)
         assertEquals(shield.replacing(RuleKind.ID, emptySet()), read(document.toString().toByteArray(), local).settings.shield)
+        group.put("prefetch", "UNLIMITED")
+        assertThrows(IllegalArgumentException::class.java) { read(document.toString().toByteArray(), local) }
+        group.remove("prefetch")
         group.put("high", 9999)
         assertThrows(IllegalArgumentException::class.java) { read(document.toString().toByteArray(), local) }
     }

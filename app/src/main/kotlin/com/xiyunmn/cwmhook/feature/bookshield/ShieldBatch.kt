@@ -10,8 +10,11 @@ internal class ShieldBatch(
     private val host: ShieldHost,
     val rules: ShieldRules,
     val area: ShieldArea,
+    private val record: Boolean = true,
 ) {
     private val hits = mutableListOf<ShieldHit>()
+    private var missingTags: MutableList<Any>? = null
+    val hasHits get() = hits.isNotEmpty()
     private var incomplete = 0
     private var protected = 0
     var pageIds: MutableSet<String>? = null
@@ -33,13 +36,20 @@ internal class ShieldBatch(
             incomplete++
             return false
         }
-        val fields = if (rules.onlyIds) null else host.read(item, id, rules)
+        val fields = if (rules.onlyIds) null else {
+            val book = host.read(item, id, rules)
+            val extra = if (rules.needsTags) ShieldTagLookup.cached(id) else null
+            if (extra.isNullOrEmpty()) book else book.copy(tags = book.tags + extra)
+        }
         val match = if (fields == null) rules.matchId(id) else rules.match(fields)
         if (match == null) {
             if (fields != null && rules.missingEvidence(fields)) incomplete++
+            if (missingTags != null && fields != null && rules.needsTagLookup(fields) && ShieldTagLookup.cached(id) == null) {
+                missingTags?.add(item)
+            }
             return false
         }
-        hits += ShieldHit(host.read(item, id, known = fields), match)
+        if (record) hits += ShieldHit(host.read(item, id, known = fields), match)
         return true
     }
 
@@ -115,9 +125,12 @@ internal class ShieldBatch(
         val data = target.data
         val original = data[source, "module_list"] as List<*>
         val modules = ArrayList<Any>(original.size)
+        val collect = area == ShieldArea.STORE && rules.needsTags
         for (item in original) {
             if (item == null) continue
+            if (collect) missingTags = mutableListOf()
             val shown = storeModule(target, item) ?: continue
+            if (collect) ShieldDelivery.rememberTags(shown, missingTags.orEmpty())
             modules += shown
         }
         val copy = data.copy(source)
@@ -125,7 +138,10 @@ internal class ShieldBatch(
         // 两套新书列表有回退关系，首选池被全部屏蔽时也不能漏掉备用池。
         for (key in target.news) {
             val recent = data[source, key] ?: continue
-            data[copy, key] = flat(target.recent, recent, "book_list")
+            if (collect) missingTags = mutableListOf()
+            val shown = flat(target.recent, recent, "book_list")
+            if (collect) ShieldDelivery.rememberTags(shown, missingTags.orEmpty())
+            data[copy, key] = shown
         }
         return copy
     }
@@ -142,7 +158,7 @@ internal class ShieldBatch(
             val nested = if (editor) target.editor else target.boss
             val raw = nested[child, "des_book_list"] as? List<*> ?: return item
             val shown = filter(raw)
-            if (shown.isEmpty()) return null
+            if (raw.isEmpty()) return null
             // 编辑推荐会原地打乱候选并按 page * 3 取书，轮播和换批也会回写子容器。
             val copy = model.copy(item)
             val books = ArrayList<Any?>(shown)
@@ -151,7 +167,7 @@ internal class ShieldBatch(
             if ((editor || bossGrid) && (action == "new_change" ||
                     bossGrid && action.isEmpty() && nested[child, "right_button_type"] == "new_change")) {
                 rememberPool(copy, model[item, "module_title"], raw, books, if (editor) 3 else 6)
-            }
+            } else if (shown.isEmpty()) return null
             if (editor && (model[item, "page"] as Int) !in 0..shown.lastIndex / 3) model[copy, "page"] = 0
             return copy
         }
@@ -160,12 +176,12 @@ internal class ShieldBatch(
                 val key = if (type == "7") "middle" else "pic_book_list"
                 val raw = model[item, key] as? List<*> ?: return item
                 val shown = filter(raw)
-                if (shown.isEmpty()) return null
+                if (raw.isEmpty()) return null
                 val books = ArrayList<Any?>(shown)
                 val copy = replace(model, item, key, books)
                 if (type == "1" && model[item, "right_button_type"] == "new_change") {
                     rememberPool(copy, model[item, "module_title"], raw, books, 6)
-                }
+                } else if (shown.isEmpty()) return null
                 copy
             }
             "2" -> {
@@ -183,7 +199,7 @@ internal class ShieldBatch(
 
     private fun rememberPool(copy: Any, title: Any?, raw: List<*>, books: ArrayList<Any?>, limit: Int) {
         val pool = ShieldRecommendations.Pool(area, title as? String ?: "", minOf(limit, raw.size), books)
-        if (pool.target > books.size) pool.exclude(raw, host)
+        pool.exclude(raw, host)
         ShieldDelivery.rememberSource(copy, pool)
     }
 

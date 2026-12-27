@@ -43,6 +43,6 @@
     <string name="performance_prefetch">减少相邻章节重复预取</string>
     <string name="performance_search">精简搜索联想</string>
     <string name="performance_search_summary">输入停顿后再查询，忽略旧关键词的结果</string>
-    <string name="performance_search_paging">优化搜索翻页</string>
-    <string name="performance_search_paging_summary">接近作品列表底部时自动加载下一页，失败后可上拉重试</string>
+    <string name="performance_search_paging">优化作品列表翻页</string>
+    <string name="performance_search_paging_summary">搜索、分类和标签列表提前加载下一页，翻页时可继续滑动</string>
 </resources>

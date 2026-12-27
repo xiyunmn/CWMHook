@@ -2,11 +2,15 @@ package com.xiyunmn.cwmhook.feature.bookshield
 
 import android.app.Activity
 import android.view.View
+import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import android.widget.BaseAdapter
+import android.widget.ListView
 import android.widget.Toast
 import com.xiyunmn.cwmhook.config.bookshield.ShieldArea
 import com.xiyunmn.cwmhook.config.popup.PopupRule
 import com.xiyunmn.cwmhook.core.XposedCompat
+import com.xiyunmn.cwmhook.core.runtime.ModuleViewTaskRegistry
 import com.xiyunmn.cwmhook.feature.popup.PopupFeature
 import com.xiyunmn.cwmhook.host.HostCallbacks
 import com.xiyunmn.cwmhook.host.bookshield.ShieldHost
@@ -22,9 +26,27 @@ internal object ShieldDelivery {
     private val hiddenViews = WeakHashMap<View, Int>()
     private val swaps = WeakHashMap<View, WeakReference<Any>>()
     private val sources = WeakHashMap<Any, ShieldRecommendations.Pool>()
+    private val tagSources = WeakHashMap<Any, List<Any>>()
+    private val storeRules = WeakHashMap<Any, ShieldRules>()
+    private val windows = mutableMapOf<ListView, StoreWindow>()
+
+    fun clearAhead() = windows.values.toList().forEach { it.close() }
+
+    // FragmentTabHost 离开书城时会拆下视图，回来只通知旧适配器。按上次交付的规则去重。
+    fun refreshStore(refresh: ShieldHost.StoreRefresh, page: Any) {
+        val applied = storeRules[page]
+        val current = BookShieldFeature.rules
+        if (applied === current || (applied == null && !current.applies(ShieldArea.STORE))) return
+        refresh.refresh(page)
+        if (!current.applies(ShieldArea.STORE)) storeRules.remove(page)
+    }
 
     fun rememberSource(module: Any, pool: ShieldRecommendations.Pool) {
         sources[module] = pool
+    }
+
+    fun rememberTags(module: Any, missing: List<Any>) {
+        if (missing.isNotEmpty() && module !in sources) tagSources[module] = missing
     }
 
     fun restoreViews() {
@@ -35,6 +57,7 @@ internal object ShieldDelivery {
         ShieldRecommendations.clear()
         swaps.clear()
         sources.clear()
+        tagSources.clear()
     }
 
     private fun hide(view: View) {
@@ -57,7 +80,7 @@ internal object ShieldDelivery {
                         val key = "book_shortage_reommend_list"
                         val raw = model[related, key] as? List<*> ?: return@response related
                         val shown = filter(raw)
-                        if (shown === raw) related else replace(model, related, key,
+                        if (raw.isEmpty() || shown === raw && !rules.needsTags) related else replace(model, related, key,
                             ShieldRecommendations.ReaderBooks(shown, raw, host))
                     }
                 }
@@ -75,11 +98,33 @@ internal object ShieldDelivery {
                 swap(T.READER_SWAP)
             }
             ShieldArea.STORE -> {
+                val rows = runCatching { ShieldHost.StoreRows(host) }
                 target("书城频道") {
                     val fields = ShieldHost.Store(host)
                     val method = host.method(T.STORE, "getOldView", fields.data.type)
-                    direct(area, method) { store(fields, it) }
+                    direct(area, method, onApplied = { page, rules ->
+                        storeRules[page] = rules
+                        val view = storeRefresh.view(page) as? ListView
+                        val items = storeRefresh.items(page)
+                        if (view != null && items != null && rows.isSuccess) {
+                            windows[view]?.close()
+                            track(view, items, rows.getOrThrow())
+                        }
+                    }) { store(fields, it) }
                 }
+                target("书城缓存重绑") {
+                    val refresh = storeRefresh
+                    check(after(refresh.resume, "store.resume") { chain ->
+                        val page = chain.thisObject ?: return@after
+                        refreshStore(refresh, page)
+                        if (BookShieldFeature.rules.applies(ShieldArea.STORE) && rows.isSuccess) {
+                            val view = refresh.view(page) as? ListView ?: return@after
+                            val items = refresh.items(page) ?: return@after
+                            track(view, items, rows.getOrThrow())
+                        }
+                    })
+                }
+                target("书城推荐标签") { watchStoreRows(rows.getOrThrow(), ShieldHost.Store(host)) }
                 swap(T.GRID_SWAP)
                 swap(T.EDITOR_SWAP)
             }
@@ -196,6 +241,154 @@ internal object ShieldDelivery {
         }
     }
 
+    private fun ShieldHooks.track(view: ListView, list: List<*>, rows: ShieldHost.StoreRows) {
+        if (!view.isAttachedToWindow) return
+        val active = windows[view]
+        if (active != null && active.list !== list) active.close()
+        windows.getOrPut(view) { StoreWindow(view, list, rows, this) }.schedule()
+    }
+
+    // 根据宿主最终的列表顺序推进，跳过横幅、标题和其他不可换批行。
+    private class StoreWindow(
+        val view: ListView, val list: List<*>, val rows: ShieldHost.StoreRows, val hooks: ShieldHooks,
+    ) : Runnable, View.OnAttachStateChangeListener, ViewTreeObserver.OnWindowFocusChangeListener {
+        private val rules = BookShieldFeature.rules
+        private val observer = view.viewTreeObserver
+        private var queued = false
+        private var lastEnd = -1
+        private var extended = false
+        private val extend = Runnable {
+            extended = true
+            schedule()
+        }
+        private var nearby = setOf<ShieldRecommendations.Pool>()
+        private var fixed: Any? = null
+
+        init {
+            view.addOnAttachStateChangeListener(this)
+            observer.addOnWindowFocusChangeListener(this)
+        }
+
+        fun schedule() {
+            if (!queued) queued = view.post(this)
+        }
+
+        private fun active() = windows[view] === this && rules === BookShieldFeature.rules &&
+            !XposedCompat.isRetiring() && view.isShown && view.hasWindowFocus() &&
+            view.getGlobalVisibleRect(android.graphics.Rect())
+
+        override fun run() {
+            queued = false
+            if (!active() || view.childCount == 0) return
+            runCatching { advance() }.onFailure { BookShieldFeature.failed("书城提前加载", it) }
+        }
+
+        private fun advance() {
+            val start = (view.lastVisiblePosition - view.headerViewsCount + 1).coerceAtLeast(0)
+            val depth = rules.config.prefetch.reserve + 1
+            // 先处理最近的推荐位。用户停留在首屏时也继续准备下一段，开始下滑则立即扩展。
+            if (!extended && lastEnd < 0) view.postDelayed(extend, 450)
+            if (!extended && lastEnd >= 0 && start > lastEnd) {
+                view.removeCallbacks(extend)
+                extended = true
+            }
+            lastEnd = start
+            val limit = if (extended) depth + 3 else depth
+            val next = linkedSetOf<ShieldRecommendations.Pool>()
+            var firstFixed: Any? = null
+            for (index in start until minOf(list.size, start + limit * 3 + 2)) {
+                val item = list[index] ?: continue
+                val pool = sources[item]
+                if (pool != null) {
+                    if (!pool.displayed && (rules.needsTags || pool.source.size < pool.target)) next += pool
+                    if (next.size == limit) break
+                } else if (firstFixed == null && rules.needsTags) {
+                    val key = rows.recent(item) ?: item
+                    if (key in tagSources) firstFixed = key
+                }
+            }
+            for (pool in nearby - next) ShieldRecommendations.cancel(pool)
+            for (pool in next - nearby) ShieldRecommendations.ahead(view, pool, hooks)
+            next.firstOrNull()?.let(ShieldRecommendations::prioritize)
+            nearby = next
+            if (fixed === firstFixed) return
+            ShieldTagLookup.cancel(this)
+            fixed = firstFixed
+            val missing = tagSources[firstFixed] ?: return
+            ShieldTagLookup.resolve(view, hooks, rules, missing.take(depth * 2), ::active, {},
+                ShieldTagLookup.Priority.AHEAD, this)
+        }
+
+        private fun reset() {
+            view.removeCallbacks(this)
+            view.removeCallbacks(extend)
+            extended = false
+            queued = false
+            ShieldTagLookup.cancel(this)
+            for (pool in nearby) ShieldRecommendations.cancel(pool)
+            nearby = emptySet()
+            fixed = null
+            lastEnd = -1
+        }
+
+        fun close() {
+            reset()
+            if (observer.isAlive) observer.removeOnWindowFocusChangeListener(this)
+            view.removeOnAttachStateChangeListener(this)
+            windows.remove(view)
+        }
+
+        override fun onWindowFocusChanged(focused: Boolean) {
+            if (focused) schedule() else reset()
+        }
+
+        override fun onViewDetachedFromWindow(v: View) = close()
+        override fun onViewAttachedToWindow(v: View) = Unit
+    }
+
+    private fun ShieldHooks.watchStoreRows(rows: ShieldHost.StoreRows, fields: ShieldHost.Store) {
+        check(intercept(rows.bind, "store.tags") { chain ->
+            val view = chain.proceed() as? View ?: return@intercept null
+            val rules = BookShieldFeature.rules
+            if (!rules.applies(ShieldArea.STORE)) return@intercept view
+            val adapter = chain.thisObject as? BaseAdapter ?: return@intercept view
+            val list = rows.items(adapter) ?: return@intercept view
+            val parent = chain.getArg(2) as? ListView ?: return@intercept view
+            track(parent, list, rows)
+            if (!rules.needsTags) return@intercept view
+            val index = chain.getArg(0) as Int
+            val item = list.getOrNull(index) ?: return@intercept view
+            val recent = rows.recent(item)
+            val key = recent ?: item
+            val missing = tagSources[key] ?: return@intercept view
+            fun valid() = rules === BookShieldFeature.rules && tagSources[key] === missing && list.getOrNull(index) === item &&
+                view.parent === parent && view.isShown && view.windowVisibility == View.VISIBLE &&
+                view.getGlobalVisibleRect(android.graphics.Rect())
+            fun update() {
+                val batch = batch(ShieldArea.STORE) ?: return
+                if (!valid()) return
+                val next = if (recent == null) batch.storeModule(fields, item) else {
+                    val books = batch.flat(fields.recent, recent, "book_list")
+                    if (batch.rows(fields.recent[books, "book_list"]).isNullOrEmpty()) null
+                    else fields.module.copy(item).also { rows.replaceRecent(it, books) }
+                }
+                tagSources.remove(key)
+                if (batch.hasHits) {
+                    if (next == null) list.removeAt(index) else list[index] = next
+                    adapter.notifyDataSetChanged()
+                    batch.commit()
+                }
+            }
+            ModuleViewTaskRegistry.post(parent) {
+                if (!valid()) return@post
+                runCatching {
+                    ShieldTagLookup.resolve(view, this, rules, missing, ::valid, ::update)
+                }.onFailure { BookShieldFeature.failed("书城推荐标签", it) }
+            }
+            view
+        })
+    }
+
     private fun ShieldHooks.lookpoint() {
         val root = host.model(T.LOOKPOINT_LIST, "item_list", "first_book")
         val card = host.model(T.LOOKPOINT_ITEM, "point_type", "book_list", "item_info")
@@ -238,7 +431,11 @@ internal object ShieldDelivery {
         }
     }
 
-    private fun ShieldHooks.direct(area: ShieldArea, method: Method, transform: ShieldBatch.(Any) -> Any) {
+    private fun ShieldHooks.direct(
+        area: ShieldArea, method: Method,
+        onApplied: ((Any, ShieldRules) -> Unit)? = null,
+        transform: ShieldBatch.(Any) -> Any,
+    ) {
         intercept(method, method.declaringClass.name + "." + method.name) { chain ->
             val batch = batch(area) ?: return@intercept chain.proceed()
             val original = chain.getArg(0) ?: return@intercept chain.proceed()
@@ -247,6 +444,7 @@ internal object ShieldDelivery {
                 return@intercept chain.proceed()
             }
             val result = if (display === original) chain.proceed() else chain.proceed(arrayOf(display))
+            if (onApplied != null) chain.thisObject?.let { onApplied(it, batch.rules) }
             batch.commit()
             result
         }
@@ -277,89 +475,169 @@ internal object ShieldDelivery {
         val bind = if (path == T.READER_SWAP) host.method(list.declaringClass.name, "setData", List::class.java)
             else host.method(list.declaringClass.name, "setData", host.type(T.MODULE), String::class.java)
         val create = callback.declaringClass.getDeclaredConstructor(parent.type)
-        val adapter = if (path == T.READER_SWAP) null else host.field(list.declaringClass.name, "ada")
-        var appending: View? = null
-        fun fill(owner: View, pool: ShieldRecommendations.Pool) {
-            @Suppress("UNCHECKED_CAST")
-            val shown = list.get(owner) as? MutableList<Any?> ?: return
-            val current = adapter?.get(owner) as? BaseAdapter
-            if (adapter != null && current == null) return
-            ShieldRecommendations.schedule(owner, pool, this) { additions ->
-                if (list.get(owner) !== shown || adapter?.get(owner) !== current) return@schedule
-                if (shown !== pool.books) pool.books.addAll(additions)
-                shown.addAll(additions)
-                if (current != null) {
-                    current.notifyDataSetChanged()
-                } else {
-                    // 书荒区的 setData 逐项追加子 View，结束后让换批仍能读到完整展示列表。
-                    appending = owner
-                    try {
-                        bind.invoke(owner, additions)
-                    } finally {
-                        list.set(owner, shown)
-                        appending = null
-                    }
-                }
-            }
-        }
+        val reader = path == T.READER_SWAP
+        val children = if (reader) host.field(path.page, "booklLay") else null
+        val exposure = if (reader) host.method(path.page, "setViewbook") else null
+        var binding: View? = null
+        var delivering: Any? = null
+
         fun view(callbackObject: Any?): View? {
             val holder = parent.get(callbackObject) ?: return null
             return (layout?.get(holder) ?: holder) as? View
         }
-        // 同一网格可以被复用，新请求或重新绑定会使上一次的换批回调过期。
+
+        if (path == T.GRID_SWAP) target("网格换批预取") {
+            val pageName = host.field(path.page, "pageName")
+            check(intercept(host.method(path.page, path.factory), "grid.ready") { chain ->
+                val owner = chain.thisObject as? View ?: return@intercept chain.proceed()
+                val model = source?.get(owner) ?: return@intercept chain.proceed()
+                val previous = sources[model] ?: return@intercept chain.proceed()
+                if (previous.candidates.size != previous.target || !previous.fresh()) return@intercept chain.proceed()
+                val check = batch(previous.area) ?: return@intercept chain.proceed()
+                if (sources[model] !== previous || previous.candidates.any {
+                        ShieldTagLookup.missing(it, this, check.rules) != null || check.hides(it)
+                    }) return@intercept chain.proceed()
+                // 标题的点击统计仍由宿主处理，整批已就绪时直接使用原来的 setData。
+                swaps.remove(owner)
+                val next = previous.next(previous.candidates, host)
+                ShieldRecommendations.prepare(owner, next, this) { selected ->
+                    if (sources[model] !== previous || selected.size != next.target) return@prepare false
+                    previous.books.clear()
+                    previous.books.addAll(selected)
+                    next.books = previous.books
+                    sources[model] = next
+                    binding = owner
+                    try {
+                        bind.invoke(owner, model, pageName.get(owner))
+                    } finally {
+                        binding = null
+                    }
+                    true
+                }
+                null
+            })
+        }
+        // 新点击和复用都使上一批失效。异步阶段只持有已复制的数据，不持有 Xposed Chain。
         check(XposedCompat.hookAfter(module, create, "CWMHook.BookShield.swap.$path") { chain ->
             if (!BookShieldFeature.rules.config.active) return@hookAfter
             val request = chain.thisObject ?: return@hookAfter
             val owner = view(request) ?: return@hookAfter
-            ShieldRecommendations.cancel(owner)
+            ShieldRecommendations.changing(owner)
             swaps[owner] = WeakReference(request)
         })
-        check(after(bind, "swap.bind.$path") { chain ->
-            val owner = chain.thisObject as? View ?: return@after
-            if (appending === owner) return@after
+        check(intercept(bind, "swap.bind.$path") { chain ->
+            val owner = chain.thisObject as? ViewGroup ?: return@intercept chain.proceed()
+            if (binding === owner) return@intercept chain.proceed()
             restore(owner)
             swaps.remove(owner)
             ShieldRecommendations.cancel(owner)
-            val data = chain.getArg(0) ?: return@after
-            val pool = if (source == null) (data as? ShieldRecommendations.ReaderBooks)?.pool else sources[data]
-            if (pool != null) fill(owner, pool)
+            val data = chain.getArg(0) ?: return@intercept chain.proceed()
+            val pool = (if (reader) (data as? ShieldRecommendations.ReaderBooks)?.pool else sources[data])
+                ?: return@intercept chain.proceed()
+            val rules = BookShieldFeature.rules
+            if (!rules.applies(pool.area)) return@intercept chain.proceed()
+            val prepared = ShieldRecommendations.consume(pool)
+            if (prepared != null) return@intercept chain.proceed().also {
+                pool.displayed = true
+                prepared.commit()
+            }
+            val books = pool.source
+            val needsCheck = rules.needsTags && books.any { ShieldTagLookup.missing(it, this, rules) != null }
+            if (pool.staged == null && books.size >= pool.target && !needsCheck &&
+                (!rules.needsTags || ShieldBatch(host, rules, pool.area).filter(books) === books)) {
+                ShieldRecommendations.cancel(pool)
+                return@intercept chain.proceed().also { pool.displayed = true }
+            }
+
+            // setData 内部会记曝光并装点击监听。先只绑定标题和空列表，留出该组原有高度。
+            val page = if (reader) null else chain.getArg(1)
+            val placeholder = ShieldPlaceholder(owner, path, pool.target)
+            if (pool.staged == null) {
+                pool.staged = books.toList()
+                pool.books.clear()
+            }
+            fun release() {
+                placeholder.release()
+                pool.staged?.let { original ->
+                    pool.books.clear()
+                    pool.books.addAll(original)
+                    pool.staged = null
+                }
+            }
+            val result = try {
+                chain.proceed()
+            } catch (error: Throwable) {
+                release()
+                throw error
+            }
+            ShieldRecommendations.prepare(owner, pool, this, ::release) { selected ->
+                pool.books.clear()
+                pool.books.addAll(selected)
+                pool.staged = null
+                pool.displayed = true
+                if (selected.isEmpty()) {
+                    hide(owner)
+                } else {
+                    binding = owner
+                    try {
+                        if (reader) {
+                            (children?.get(owner) as ViewGroup).removeAllViews()
+                            bind.invoke(owner, data)
+                            exposure?.invoke(owner)
+                        } else bind.invoke(owner, data, page)
+                    } finally {
+                        binding = null
+                    }
+                }
+                true
+            }
+            result
         })
         intercept(callback, path.toString()) { chain ->
-            val module = source?.get(parent.get(chain.thisObject))
-            val previous = module?.let(sources::get)
-            val area = if (source == null) ShieldArea.DETAIL else previous?.area ?: return@intercept chain.proceed()
+            val receiver = chain.thisObject ?: return@intercept chain.proceed()
+            if (delivering === receiver) return@intercept chain.proceed()
+            val owner = view(receiver) ?: return@intercept chain.proceed()
+            val module = source?.get(parent.get(receiver))
+            val old = list.get(owner) as? MutableList<*> ?: return@intercept chain.proceed()
+            val previous = if (reader) (old as? ShieldRecommendations.ReaderBooks)?.pool else sources[module]
+            val area = if (reader) ShieldArea.DETAIL else previous?.area ?: return@intercept chain.proceed()
             val batch = batch(area) ?: return@intercept chain.proceed()
-            val owner = view(chain.thisObject) ?: return@intercept chain.proceed()
-            if (swaps[owner]?.get() !== chain.thisObject) return@intercept null
+            if (swaps[owner]?.get() !== receiver) return@intercept null
             swaps.remove(owner)
             val original = chain.getArg(0) ?: return@intercept chain.proceed()
             val data = host.result[original, "value"] ?: return@intercept chain.proceed()
             val raw = model[data, "book_list"] as? List<*> ?: return@intercept chain.proceed()
             if (raw.isEmpty()) return@intercept chain.proceed()
-            val filtered = batch.filter(raw)
-            if (filtered.isEmpty()) {
-                // Grid 的空分支仍会回写数据。留住合规旧批，否则收起旧卡，避免留下可点击的旧书。
-                val old = list.get(owner) as? List<*>
-                val check = ShieldBatch(host, batch.rules, area)
-                if (old != null && check.filter(old) !== old) hide(owner)
-                Toast.makeText(owner.context, "本批作品均已屏蔽", Toast.LENGTH_SHORT).show()
-                batch.commit()
-                return@intercept null
+            val pool = (previous ?: ShieldRecommendations.Pool(area, "书荒推荐", raw.size, ArrayList(old)))
+                .next(raw, host)
+            val copy = host.result.copy(original)
+            val display = model.copy(data)
+            host.result[copy, "value"] = display
+            ShieldRecommendations.prepare(owner, pool, this) { selected ->
+                if (list.get(owner) !== old) return@prepare false
+                if (selected.isEmpty()) {
+                    if (old.isEmpty() || batch.filter(old) !== old) hide(owner)
+                    Toast.makeText(owner.context, "暂无可替换的作品", Toast.LENGTH_SHORT).show()
+                    return@prepare false
+                }
+                val books = ArrayList(selected)
+                model[display, "book_list"] = books
+                binding = owner
+                delivering = receiver
+                try {
+                    // 首次拦截没有执行原回调。确认当前代次后只交付一次，让宿主更新曝光、点击和缓存。
+                    callback.invoke(receiver, copy)
+                } finally {
+                    delivering = null
+                    binding = null
+                }
+                @Suppress("UNCHECKED_CAST")
+                pool.books = if (path == T.GRID_SWAP) books else old as MutableList<Any?>
+                if (module != null) sources[module] = pool
+                if (old is ShieldRecommendations.ReaderBooks) old.pool = pool
+                true
             }
-            // 换批会重用原来的展示容器，清除旧候选后再让宿主重新绑定。
-            previous?.excluded?.clear()
-            (list.get(owner) as? ShieldRecommendations.ReaderBooks)?.pool?.excluded?.clear()
-            if (filtered === raw) return@intercept chain.proceed().also { batch.commit() }
-            val books = ArrayList<Any?>(filtered)
-            val display = model.copy(data).also { model[it, "book_list"] = books }
-            val copy = host.result.copy(original).also { host.result[it, "value"] = display }
-            val result = chain.proceed(arrayOf(copy))
-            batch.commit()
-            val pool = ShieldRecommendations.Pool(area, previous?.title ?: "书荒推荐", raw.size, books)
-            pool.exclude(raw, host)
-            if (module != null) sources[module] = pool
-            fill(owner, pool)
-            result
+            null
         }
     }
 
