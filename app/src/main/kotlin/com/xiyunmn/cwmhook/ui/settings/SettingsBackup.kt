@@ -6,6 +6,7 @@ import com.xiyunmn.cwmhook.config.bookshield.RuleKind
 import com.xiyunmn.cwmhook.config.bottomtab.BottomTabConfigStore
 import com.xiyunmn.cwmhook.config.glassbar.GlassBarDimensions
 import com.xiyunmn.cwmhook.config.glassbar.GlassBarsConfig
+import com.xiyunmn.cwmhook.config.performance.PerformanceConfig
 import com.xiyunmn.cwmhook.config.performance.PerformanceRule
 import com.xiyunmn.cwmhook.config.popup.ContinueCard
 import com.xiyunmn.cwmhook.config.popup.PopupRule
@@ -85,7 +86,7 @@ internal object SettingsBackup {
             if (current.readerBackground != next.readerBackground) add("阅读背景")
             if (current.readerFont != next.readerFont) add("阅读字体")
             if (current.chapterBackup != next.chapterBackup) add("章节导出")
-            if (current.startupOptimize != next.startupOptimize || current.performance != next.performance) add("性能优化")
+            if (current.performance != next.performance) add("性能优化")
             if (current.popups != next.popups) add("弹窗与引导")
             if (current.shield != next.shield) {
                 val old = current.shield
@@ -100,9 +101,7 @@ internal object SettingsBackup {
             if (current.rewardAdSkip != next.rewardAdSkip) add("每周宝箱")
             if (current.debug != next.debug) add("详细日志")
         }
-        val restart = current.startupOptimize != next.startupOptimize || current.startupTab != next.startupTab ||
-            current.rewardAdSkip != next.rewardAdSkip
-        return Preview(next, changes, settings.length() - fields.recognized, restart)
+        return Preview(next, changes, settings.length() - fields.recognized, next.requiresRestartFrom(current))
     }
 
     // 读写共用字段表。文件缺少的选项沿用本机值，完整的规则集合允许用空数组清空。
@@ -133,14 +132,18 @@ internal object SettingsBackup {
             enabled = fields.flag("startupTab", startupTab.enabled),
             tabKey = fields.text("startupKey", startupTab.tabKey).also { require(it in tabs) },
         )
-        performance = performance.copy(enabled = fields.rules<PerformanceRule>("performance", performance.enabled))
+        val hidden = fields.rules<PopupRule>("hiddenPrompts", popups.hidden)
+        val card = ContinueCard.valueOf(fields.text("continueCard", popups.continueCard.name))
+        val legacyPrompts = fields.has("hiddenPrompts") && fields.has("continueCard") && !fields.has("popupsEnabled")
         popups = popups.copy(
-            hidden = fields.rules<PopupRule>("hiddenPrompts", popups.hidden),
-            continueCard = ContinueCard.valueOf(fields.text("continueCard", popups.continueCard.name)),
+            enabled = if (legacyPrompts) hidden.isNotEmpty() || card != ContinueCard.FOLLOW_HOST
+                else fields.flag("popupsEnabled", popups.enabled),
+            hidden = hidden, continueCard = card,
         )
-        startupOptimize = with(startupOptimize) {
+        val rules = fields.rules<PerformanceRule>("performance", performance.rules)
+        val startup = with(performance.startup) {
             copy(
-                enabled = fields.flag("startup", enabled),
+                enabled = if (fields.has("startup")) fields.flag("startup", enabled) else enabled,
                 skipSelfSplash = fields.flag("skipSelfSplash", skipSelfSplash),
                 skipThirdPartySplash = fields.flag("skipThirdPartySplash", skipThirdPartySplash),
                 disableStartPagePrefetch = fields.flag("disableStartPagePrefetch", disableStartPagePrefetch),
@@ -148,6 +151,11 @@ internal object SettingsBackup {
                 disableNativeNetworkLog = fields.flag("disableNativeNetworkLog", disableNativeNetworkLog),
                 delayAuxiliaryStartupTasks = fields.flag("delayAuxiliaryStartupTasks", delayAuxiliaryStartupTasks),
             )
+        }
+        performance = if (fields.has("startup") && !fields.has("performanceEnabled")) {
+            PerformanceConfig.fromLegacy(startup, rules)
+        } else {
+            PerformanceConfig(startup.copy(enabled = fields.flag("performanceEnabled", startup.enabled)), rules)
         }
         libraryTools = with(libraryTools) {
             copy(
@@ -169,6 +177,8 @@ internal object SettingsBackup {
     private class Fields(private val values: JSONObject, val reading: Boolean) {
         var recognized = 0
             private set
+
+        fun has(key: String) = reading && values.has(key)
 
         fun value(key: String, current: Any): Any {
             if (!reading) {

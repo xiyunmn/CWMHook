@@ -25,8 +25,6 @@ import com.xiyunmn.cwmhook.config.readerfont.ReaderFontConfig
 import com.xiyunmn.cwmhook.config.readerfont.ReaderFontConfigStore
 import com.xiyunmn.cwmhook.config.rewardad.RewardAdSkipConfig
 import com.xiyunmn.cwmhook.config.rewardad.RewardAdSkipConfigStore
-import com.xiyunmn.cwmhook.config.startupopt.StartupOptimizeConfig
-import com.xiyunmn.cwmhook.config.startupopt.StartupOptimizeConfigStore
 import com.xiyunmn.cwmhook.config.startuptab.StartupTabConfig
 import com.xiyunmn.cwmhook.config.startuptab.StartupTabConfigStore
 import com.xiyunmn.cwmhook.config.statusbar.StatusBarConfig
@@ -44,7 +42,6 @@ internal data class ModuleSettingsDraft(
     var glassBars: GlassBarsConfig = GlassBarsConfigStore.defaultConfig(),
     var readerFont: ReaderFontConfig = ReaderFontConfigStore.defaultConfig(),
     var autoSignIn: AutoSignInConfig = AutoSignInConfigStore.defaultConfig(),
-    var startupOptimize: StartupOptimizeConfig = StartupOptimizeConfigStore.defaultConfig(),
     var startupTab: StartupTabConfig = StartupTabConfigStore.defaultConfig(),
     var rewardAdSkip: RewardAdSkipConfig = RewardAdSkipConfigStore.defaultConfig(),
     var chapterBackup: ChapterBackupConfig = ChapterBackupConfigStore.defaultConfig(),
@@ -52,6 +49,12 @@ internal data class ModuleSettingsDraft(
     var libraryTools: LibraryToolsConfig = LibraryToolsConfig(),
     var readerBackground: ReaderBackgroundConfig = ReaderBackgroundConfigStore.defaultConfig(),
 ) {
+    fun requiresRestartFrom(old: ModuleSettingsDraft): Boolean {
+        fun PerformanceConfig.startupOptions() = startup.takeIf { enabled && it.enabledCount > 0 }?.copy(version = 0)
+        return performance.startupOptions() != old.performance.startupOptions() ||
+            startupTab != old.startupTab || rewardAdSkip != old.rewardAdSkip
+    }
+
     companion object {
         fun readLocal(context: Context) = ModuleSettingsDraft(
             statusBar = StatusBarConfigStore.readLocal(context),
@@ -62,7 +65,6 @@ internal data class ModuleSettingsDraft(
             glassBars = GlassBarsConfigStore.readLocal(context),
             readerFont = ReaderFontConfigStore.readLocal(context),
             autoSignIn = AutoSignInConfigStore.readLocal(context),
-            startupOptimize = StartupOptimizeConfigStore.readLocal(context),
             startupTab = StartupTabConfigStore.readLocal(context),
             rewardAdSkip = RewardAdSkipConfigStore.readLocal(context),
             chapterBackup = ChapterBackupConfigStore.readLocal(context),

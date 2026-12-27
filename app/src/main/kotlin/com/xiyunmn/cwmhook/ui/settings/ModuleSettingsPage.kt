@@ -580,24 +580,20 @@ internal class ModuleSettingsPage(
             item(key = "behavior") {
                 ModuleGroup(stringResource(R.string.settings_group_behavior)) {
                     CardListGroup {
-                        item {
-                            ArrowPreference(
-                                stringResource(Page.Performance.titleRes), modifier = Modifier.cancelMovedTaps(),
-                                startAction = settingsIcon(Lucide.drawable.lucide_ic_gauge),
-                                insideMargin = settingsRowInsets,
-                                summary = performanceSummary(settings),
-                                onClick = { render(Page.Performance) },
-                            )
-                        }
-                        item {
-                            ArrowPreference(
-                                stringResource(Page.Popups.titleRes), modifier = Modifier.cancelMovedTaps(),
-                                startAction = settingsIcon(Lucide.drawable.lucide_ic_message_square_off),
-                                insideMargin = settingsRowInsets,
-                                summary = stringResource(R.string.popup_summary),
-                                onClick = { render(Page.Popups) },
-                            )
-                        }
+                        toggle(
+                            strings.getString(Page.Performance.titleRes),
+                            performanceSummary(strings, settings.performance),
+                            settings.performance.enabled,
+                            icon = Lucide.drawable.lucide_ic_gauge,
+                            onOpen = { render(Page.Performance) },
+                        ) { draft.performance = draft.performance.withEnabled(it) }
+                        toggle(
+                            strings.getString(Page.Popups.titleRes),
+                            strings.getString(R.string.popup_summary),
+                            settings.popups.enabled,
+                            icon = Lucide.drawable.lucide_ic_message_square_off,
+                            onOpen = { render(Page.Popups) },
+                        ) { draft.popups = draft.popups.copy(enabled = it) }
                         toggle(
                             strings.getString(R.string.settings_keep_night_follow),
                             strings.getString(R.string.settings_keep_night_follow_summary),
@@ -953,14 +949,18 @@ internal class ModuleSettingsPage(
         }
         when (action) {
             is SettingsAction.ImportConfig -> {
-                session.draft = result.saved.copy()
-                bottomTabState = BottomTabPanelState.from(draft.bottomTab)
+                syncSavedDraft()
                 toast(if (action.restart) "配置已导入，部分设置重启后生效" else "配置已导入")
             }
             SettingsAction.Apply -> {
-                closing = true
-                toast("已保存，启动相关设置下次启动生效")
-                onClose("save")
+                toast(if (result.saved.requiresRestartFrom(original)) "已保存，部分设置下次启动生效" else "已保存")
+                if (currentPage != entryPage) {
+                    syncSavedDraft()
+                    render(entryPage)
+                } else {
+                    closing = true
+                    onClose("save")
+                }
             }
             SettingsAction.Restart -> {
                 closing = true
@@ -986,6 +986,11 @@ internal class ModuleSettingsPage(
                 render(currentPage)
             }
         }
+    }
+
+    private fun syncSavedDraft() {
+        session.draft = session.saved.copy()
+        bottomTabState = BottomTabPanelState.from(draft.bottomTab)
     }
 
     private fun backupAccess() = SettingsBackup.Access(hiddenFeaturesUnlocked, chapterBackupUnlockAllowed.value)

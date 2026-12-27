@@ -1,5 +1,6 @@
 package com.xiyunmn.cwmhook.ui.settings
 
+import android.content.res.Resources
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -14,6 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.xiyunmn.cwmhook.R
+import com.xiyunmn.cwmhook.config.performance.PerformanceConfig
 import com.xiyunmn.cwmhook.config.performance.PerformanceRule
 import com.xiyunmn.cwmhook.config.startupopt.StartupOptimizeConfig
 import com.xiyunmn.cwmhook.core.compose.ModuleGroup
@@ -33,13 +35,10 @@ internal class PerformancePageState {
     val scroll = PerformanceTab.entries.associateWith { ScrollState(0) }
 }
 
-@Composable
-internal fun performanceSummary(settings: ModuleSettingsDraft): String {
-    val startup = settings.startupOptimize
-    val startupCount = if (startup.enabled) startup.enabledCount else 0
-    val count = startupCount + settings.performance.enabled.size
-    return if (count == 0) stringResource(R.string.performance_disabled)
-    else stringResource(R.string.performance_summary, count, StartupOptimizeConfig.OPTION_COUNT + PerformanceRule.entries.size)
+internal fun performanceSummary(strings: Resources, config: PerformanceConfig): String {
+    val count = config.startup.enabledCount + config.rules.size
+    return if (!config.enabled || count == 0) strings.getString(R.string.performance_description)
+    else strings.getString(R.string.performance_summary, count, StartupOptimizeConfig.OPTION_COUNT + PerformanceRule.entries.size)
 }
 
 @Composable
@@ -48,12 +47,11 @@ internal fun PerformanceControls(
     settings: ModuleSettingsDraft,
     edit: (ModuleSettingsDraft.() -> Unit) -> Unit,
 ) {
-    val startup = settings.startupOptimize
+    val startup = settings.performance.startup
     fun CardListGroupScope.startupOption(
         title: Int,
         checked: Boolean,
         summary: Int? = null,
-        enabled: Boolean = startup.enabled,
         update: StartupOptimizeConfig.(Boolean) -> StartupOptimizeConfig,
     ) {
         item {
@@ -61,8 +59,7 @@ internal fun PerformanceControls(
                 title = stringResource(title),
                 checked = checked,
                 summary = summary?.let { stringResource(it) },
-                enabled = enabled,
-                onCheckedChange = { value -> edit { startupOptimize = startupOptimize.update(value) } },
+                onCheckedChange = { value -> edit { performance = performance.copy(startup = performance.startup.update(value)) } },
             )
         }
     }
@@ -72,7 +69,7 @@ internal fun PerformanceControls(
             SettingsSwitchRow(
                 title = stringResource(title),
                 summary = summary?.let { stringResource(it) },
-                checked = rule in settings.performance.enabled,
+                checked = rule in settings.performance.rules,
                 onCheckedChange = { value -> edit { performance = performance.withRule(rule, value) } },
             )
         }
@@ -89,9 +86,6 @@ internal fun PerformanceControls(
             when (page.tab) {
                 PerformanceTab.START -> ModuleGroup(stringResource(R.string.settings_startup_optimize)) {
                     CardListGroup {
-                        startupOption(R.string.performance_master, startup.enabled, R.string.performance_master_summary, enabled = true) {
-                            copy(enabled = it)
-                        }
                         startupOption(R.string.performance_self, startup.skipSelfSplash) {
                             copy(skipSelfSplash = it)
                         }

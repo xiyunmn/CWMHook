@@ -1,12 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="performance_title">性能优化</string>
-    <string name="performance_disabled">未启用</string>
+    <string name="performance_description">优化启动、网络请求和页面加载</string>
     <string name="performance_summary">已启用 %1$d/%2$d 项</string>
 
     <string name="performance_tab_start">启动</string>
-    <string name="performance_master">启用启动加速</string>
-    <string name="performance_master_summary">仅控制下方六项，下次启动生效</string>
     <string name="performance_self">跳过本站开屏</string>
     <string name="performance_third">跳过第三方开屏</string>
     <string name="performance_prefetch_ad">禁用开屏预取</string>

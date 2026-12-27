@@ -21,7 +21,7 @@ internal object PopupFeature {
     fun install(module: XposedModule, classLoader: ClassLoader) {
         hooks = PopupHooks(module, classLoader)
         val app = checkNotNull(HostProcessInspector.currentApplication())
-        config = PopupConfigStore.readLocal(app)
+        config = PopupConfigStore.readLocal(app).effective()
         installEnabled(config)
     }
 
@@ -31,10 +31,10 @@ internal object PopupFeature {
 
     fun applyRuntimeConfig(next: PopupConfig) {
         val previous = config
-        config = next
+        config = next.effective()
         HookDiagnostics.begin(ID, LABEL)
         try {
-            installEnabled(next, previous)
+            installEnabled(config, previous)
         } finally {
             HookDiagnostics.end()
         }

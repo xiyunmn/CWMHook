@@ -20,7 +20,7 @@ internal object PerformanceFeature {
     fun install(module: XposedModule, classLoader: ClassLoader) {
         hooks = PerformanceHooks(module, classLoader)
         config = PerformanceConfigStore.readLocal(checkNotNull(HostProcessInspector.currentApplication()))
-        installGroups(config.enabled)
+        installGroups(config.activeRules)
     }
 
     fun retryDeferredHooks(module: XposedModule, classLoader: ClassLoader, reason: String) {
@@ -29,10 +29,11 @@ internal object PerformanceFeature {
 
     // 与首次安装共用一组 Hook。关闭后先更新快照，使已派发的任务也能看到新的选择。
     fun applyRuntimeConfig(next: PerformanceConfig) {
-        val previous = config.enabled
+        val previous = config.activeRules
         config = next
-        val disabled = previous - next.enabled
-        if (REFRESH in disabled || (STALE_ERRORS in disabled && REFRESH !in next.enabled)) ShelfRefresh.clear()
+        val active = next.activeRules
+        val disabled = previous - active
+        if (REFRESH in disabled || (STALE_ERRORS in disabled && REFRESH !in active)) ShelfRefresh.clear()
         if (SHELF_PRIORITY in disabled) ShelfQueries.clear()
         if (DETAIL in disabled) DetailLoading.clear()
         if (BOOKMARKS in disabled) ReaderData.clear()
@@ -42,7 +43,7 @@ internal object PerformanceFeature {
 
         HookDiagnostics.begin(ID, LABEL)
         try {
-            installGroups(next.enabled, previous)
+            installGroups(active, previous)
         } finally {
             HookDiagnostics.end()
         }

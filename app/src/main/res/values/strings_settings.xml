@@ -33,7 +33,7 @@
     <string name="settings_enable_first">请先启用「%1$s」</string>
 
     <string name="settings_group_behavior">应用行为</string>
-    <string name="settings_startup_optimize">启动加速</string>
+    <string name="settings_startup_optimize">启动加速 · 下次启动生效</string>
     <string name="settings_keep_night_follow">主题色切换解耦</string>
     <string name="settings_keep_night_follow_summary">手动换色或切换日夜模式时，保留「夜间模式跟随系统」的开关状态</string>
     <string name="settings_auto_sign_in">自动签到</string>

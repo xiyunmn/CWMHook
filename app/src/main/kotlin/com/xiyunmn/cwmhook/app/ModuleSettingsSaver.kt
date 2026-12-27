@@ -16,7 +16,6 @@ import com.xiyunmn.cwmhook.config.performance.PerformanceConfigStore
 import com.xiyunmn.cwmhook.config.popup.PopupConfigStore
 import com.xiyunmn.cwmhook.config.readerfont.ReaderFontConfigStore
 import com.xiyunmn.cwmhook.config.rewardad.RewardAdSkipConfigStore
-import com.xiyunmn.cwmhook.config.startupopt.StartupOptimizeConfigStore
 import com.xiyunmn.cwmhook.config.startuptab.StartupTabConfigStore
 import com.xiyunmn.cwmhook.config.statusbar.StatusBarConfigStore
 import com.xiyunmn.cwmhook.core.XposedCompat
@@ -188,10 +187,7 @@ internal object ModuleSettingsSaver {
         saved.performance = changed(
             "性能优化", old.performance, old.performance.version,
             PerformanceConfigStore::readLocal, PerformanceConfigStore::writeLocal,
-        ) { draft.performance.copy(version = it) }
-        saved.startupOptimize = changed(
-            "启动加速", old.startupOptimize, old.startupOptimize.version, StartupOptimizeConfigStore::readLocal, StartupOptimizeConfigStore::writeLocal,
-        ) { draft.startupOptimize.copy(version = it) }
+        ) { draft.performance.copy(startup = draft.performance.startup.copy(version = it)) }
         saved.startupTab = changed(
             "启动默认页", old.startupTab, old.startupTab.version, StartupTabConfigStore::readLocal, StartupTabConfigStore::writeLocal,
         ) { draft.startupTab.copy(version = it) }

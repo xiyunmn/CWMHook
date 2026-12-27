@@ -28,6 +28,7 @@ object StartupOptimizeConfigStore {
     private const val TAG = "CWMHook.StartupOptimizeConfig"
     private const val PREF = "cwmhook_startup_optimize"
     private const val KEY_ENABLED = "enabled"
+    private const val KEY_RUNTIME_RULES = "runtime_rules"
     private const val KEY_SKIP_SELF_SPLASH = "skip_self_splash"
     private const val KEY_SKIP_THIRD_PARTY_SPLASH = "skip_third_party_splash"
     private const val KEY_DISABLE_START_PAGE_PREFETCH = "disable_start_page_prefetch"
@@ -78,11 +79,15 @@ object StartupOptimizeConfigStore {
         )
     }
 
-    fun writeLocal(context: Context, config: StartupOptimizeConfig): Boolean {
+    internal fun runtimeRules(context: Context): Set<String>? =
+        appContext(context).getSharedPreferences(PREF, Context.MODE_PRIVATE).getStringSet(KEY_RUNTIME_RULES, null)
+
+    internal fun writeLocal(context: Context, config: StartupOptimizeConfig, runtimeRules: Set<String>): Boolean {
         val sanitized = sanitize(config)
         val saved = appContext(context).getSharedPreferences(PREF, Context.MODE_PRIVATE)
             .edit()
             .putBoolean(KEY_ENABLED, sanitized.enabled)
+            .putStringSet(KEY_RUNTIME_RULES, runtimeRules)
             .putBoolean(KEY_SKIP_SELF_SPLASH, sanitized.skipSelfSplash)
             .putBoolean(KEY_SKIP_THIRD_PARTY_SPLASH, sanitized.skipThirdPartySplash)
             .putBoolean(KEY_DISABLE_START_PAGE_PREFETCH, sanitized.disableStartPagePrefetch)

@@ -8,5 +8,5 @@ import io.github.libxposed.api.XposedModule
 internal class PerformanceHooks(module: XposedModule, loader: ClassLoader) : FeatureHooks(module, "CWMHook.Performance") {
     val host = PerformanceHost(loader)
 
-    fun enabled(rule: PerformanceRule): Boolean = rule in PerformanceFeature.config.enabled
+    fun enabled(rule: PerformanceRule): Boolean = rule in PerformanceFeature.config.activeRules
 }

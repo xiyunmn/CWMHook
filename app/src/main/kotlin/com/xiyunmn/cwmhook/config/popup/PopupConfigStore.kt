@@ -54,7 +54,10 @@ internal data class PopupConfig(
     val hidden: Set<PopupRule> = emptySet(),
     val continueCard: ContinueCard = ContinueCard.FOLLOW_HOST,
     val version: Int = 0,
+    val enabled: Boolean = false,
 ) {
+    fun effective() = if (enabled) this else copy(hidden = emptySet(), continueCard = ContinueCard.FOLLOW_HOST)
+
     fun withRule(rule: PopupRule, checked: Boolean): PopupConfig =
         copy(hidden = if (checked) hidden + rule else hidden - rule)
 }
@@ -65,6 +68,7 @@ internal object PopupConfigStore {
     private const val LEGACY_HIDE_CARD = "hide_continue_reading_card"
     private const val CONTINUE_CARD = "continue_card"
     private const val HIDDEN = "hidden_prompts"
+    private const val ENABLED = "popup_enabled"
     private const val VERSION = "version"
 
     fun readLocal(context: Context): PopupConfig {
@@ -73,15 +77,18 @@ internal object PopupConfigStore {
         val mode = prefs.getString(CONTINUE_CARD, null)
         val card = ContinueCard.entries.firstOrNull { it.name == mode }
             ?: if (prefs.getBoolean(LEGACY_HIDE_CARD, false)) ContinueCard.HIDE_ALL else ContinueCard.FOLLOW_HOST
+        val hidden = PopupRule.entries.filterTo(mutableSetOf()) { it.name in names }
         return PopupConfig(
-            hidden = PopupRule.entries.filterTo(mutableSetOf()) { it.name in names },
+            hidden = hidden,
             continueCard = card,
             version = prefs.getInt(VERSION, 0).coerceAtLeast(0),
+            enabled = prefs.getBoolean(ENABLED, hidden.isNotEmpty() || card != ContinueCard.FOLLOW_HOST),
         )
     }
 
     fun writeLocal(context: Context, config: PopupConfig): Boolean {
         return context.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit()
+            .putBoolean(ENABLED, config.enabled)
             .putStringSet(HIDDEN, config.hidden.mapTo(mutableSetOf()) { it.name })
             .putString(CONTINUE_CARD, config.continueCard.name)
             .remove(LEGACY_HIDE_CARD)

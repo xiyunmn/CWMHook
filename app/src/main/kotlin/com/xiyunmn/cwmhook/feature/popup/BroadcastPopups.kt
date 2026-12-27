@@ -43,5 +43,6 @@ internal object BroadcastPopups {
     }
 
     private fun suppress(hooks: PopupHooks, queue: BroadcastPopupHost.Queue, page: Context?): Boolean =
-        queue.enabled(page) == false || (hooks.enabled(PopupRule.READING_BROADCAST) && queue.reading(page))
+        PopupFeature.config.enabled &&
+            (queue.enabled(page) == false || (hooks.enabled(PopupRule.READING_BROADCAST) && queue.reading(page)))
 }

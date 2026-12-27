@@ -52,9 +52,13 @@ class SettingsBackupTest {
     @Test fun roundTripRestoresSettingsWithoutMovingPermissionsOrAccountState() {
         val source = original.copy(
             broadcastEnabled = true,
-            performance = original.performance.copy(enabled = setOf(PerformanceRule.SEARCH_PAGING)),
-            popups = original.popups.copy(hidden = setOf(PopupRule.CATALOG_UPDATED), continueCard = ContinueCard.HIDE_ALL),
-            startupOptimize = original.startupOptimize.copy(enabled = true, delayAuxiliaryStartupTasks = true),
+            performance = original.performance.copy(
+                startup = original.performance.startup.copy(enabled = true, delayAuxiliaryStartupTasks = true),
+                rules = setOf(PerformanceRule.SEARCH_PAGING),
+            ),
+            popups = original.popups.copy(
+                enabled = true, hidden = setOf(PopupRule.CATALOG_UPDATED), continueCard = ContinueCard.HIDE_ALL,
+            ),
             autoSignIn = original.autoSignIn.copy(enabled = true),
             bottomTab = original.bottomTab.copy(enabled = true, order = original.bottomTab.order.reversed(), hidden = setOf("mine")),
             glassBars = original.glassBars.copy(mainEnabled = true, main = GlassBarDimensions(52, 0, -1)),
@@ -72,6 +76,40 @@ class SettingsBackupTest {
         assertTrue(preview.restart)
         assertEquals(0, preview.skipped)
         assertTrue(read(bytes, preview.settings).changes.isEmpty())
+    }
+
+    @Test fun disabledGroupsKeepChoicesAndLegacyBackupsKeepOnlyPreviouslyActiveOptions() {
+        val disabled = original.copy(
+            performance = original.performance.copy(
+                startup = original.performance.startup.copy(skipSelfSplash = true),
+                rules = setOf(PerformanceRule.SEARCH_PAGING),
+            ),
+            popups = original.popups.copy(hidden = setOf(PopupRule.STORE_NOTICE), continueCard = ContinueCard.HIDE_ALL),
+        )
+        val bytes = SettingsBackup.export(disabled, access)
+        val restored = read(bytes)
+        assertEquals(disabled, restored.settings)
+        assertFalse(restored.restart)
+        assertTrue(restored.settings.performance.activeRules.isEmpty())
+        assertTrue(restored.settings.popups.effective().hidden.isEmpty())
+        assertEquals(ContinueCard.FOLLOW_HOST, restored.settings.popups.effective().continueCard)
+        val enabled = disabled.copy(performance = disabled.performance.withEnabled(true))
+        assertTrue(enabled.requiresRestartFrom(disabled))
+        assertTrue(enabled.performance.startup.skipSelfSplash)
+        assertEquals(disabled.performance.rules, enabled.performance.activeRules)
+
+        val legacy = JSONObject(bytes.decodeToString())
+        legacy.getJSONObject("settings").apply {
+            remove("performanceEnabled")
+            remove("popupsEnabled")
+            put("startup", false)
+        }
+        val migrated = read(legacy.toString().toByteArray())
+        assertFalse(migrated.restart)
+        assertTrue(migrated.settings.performance.enabled)
+        assertFalse(migrated.settings.performance.startup.skipSelfSplash)
+        assertEquals(disabled.performance.rules, migrated.settings.performance.activeRules)
+        assertEquals(disabled.popups.copy(enabled = true), migrated.settings.popups.effective())
     }
 
     @Test fun mergeColorsPreservesLocalImagesAndIndependentNightStyles() {
@@ -101,7 +139,7 @@ class SettingsBackupTest {
     @Test fun onlyAppliesPresentAndAvailableOptions() {
         val config = original.copy(
             autoSignIn = original.autoSignIn.copy(enabled = true),
-            performance = original.performance.copy(enabled = setOf(PerformanceRule.CATALOG)),
+            performance = original.performance.copy(rules = setOf(PerformanceRule.CATALOG)),
         )
         val file = JSONObject(SettingsBackup.export(original, access).decodeToString()).put(
             "settings", JSONObject().put("weeklyChest", true).put("chapterExport", true)
