@@ -56,7 +56,7 @@ class SettingsBackupTest {
             broadcastEnabled = true,
             performance = original.performance.copy(
                 startup = original.performance.startup.copy(enabled = true, delayAuxiliaryStartupTasks = true),
-                rules = setOf(PerformanceRule.SEARCH_PAGING),
+                rules = setOf(PerformanceRule.SEARCH_PAGING, PerformanceRule.CATALOG, PerformanceRule.PARAGRAPH_COUNTS),
             ),
             popups = original.popups.copy(
                 enabled = true, hidden = setOf(PopupRule.CATALOG_UPDATED), continueCard = ContinueCard.HIDE_ALL,
@@ -84,7 +84,7 @@ class SettingsBackupTest {
         val disabled = original.copy(
             performance = original.performance.copy(
                 startup = original.performance.startup.copy(skipSelfSplash = true),
-                rules = setOf(PerformanceRule.SEARCH_PAGING),
+                rules = setOf(PerformanceRule.SEARCH_PAGING, PerformanceRule.CATALOG, PerformanceRule.PARAGRAPH_COUNTS),
             ),
             popups = original.popups.copy(hidden = setOf(PopupRule.STORE_NOTICE), continueCard = ContinueCard.HIDE_ALL),
         )

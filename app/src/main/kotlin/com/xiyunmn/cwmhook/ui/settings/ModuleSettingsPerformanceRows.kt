@@ -123,6 +123,7 @@ internal fun PerformanceControls(
                 PerformanceTab.READER -> ModuleGroup(stringResource(R.string.performance_group_reader)) {
                     CardListGroup {
                         option(PerformanceRule.CATALOG, R.string.performance_catalog, R.string.performance_catalog_summary)
+                        option(PerformanceRule.PARAGRAPH_COUNTS, R.string.performance_paragraph, R.string.performance_paragraph_summary)
                         option(PerformanceRule.BOOKMARKS, R.string.performance_bookmarks)
                         option(PerformanceRule.PREFETCH, R.string.performance_prefetch)
                         option(PerformanceRule.SEARCH, R.string.performance_search, R.string.performance_search_summary)

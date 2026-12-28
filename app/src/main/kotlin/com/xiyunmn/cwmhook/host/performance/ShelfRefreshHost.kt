@@ -34,15 +34,11 @@ internal object ShelfRefreshHost {
             other != null && reader == other.reader && login.get()?.let { it === other.login.get() } == true
     }
 
-    class Shelf(host: PerformanceHost) {
+    class Account(host: PerformanceHost) {
         private val user = host.field(USER, "loginedUser")
         private val token = host.field(USER, "loginToken")
         private val reader = host.field(USER, "readerInfo")
         private val readerId = host.field(reader.type.name, "reader_id")
-        private val activity = host.field(SHELF, "act")
-        private val root = host.field(SHELF, "v")
-        private val resumed = host.method(FRAGMENT, "isResumed")
-        private val hidden = host.method(FRAGMENT, "isHidden")
 
         // getLoginedUser 和 getCurrentShelf 在缓存未命中时会读盘。回调只看内存中已确认的值。
         fun session(): Session? {
@@ -53,7 +49,15 @@ internal object ShelfRefreshHost {
             if (id.isBlank() || id == "0" || login.isBlank()) return null
             return Session(id, login)
         }
+    }
 
+    class Shelf(host: PerformanceHost) {
+        private val account = Account(host)
+        private val activity = host.field(SHELF, "act")
+        private val root = host.field(SHELF, "v")
+        private val resumed = host.method(FRAGMENT, "isResumed")
+        private val hidden = host.method(FRAGMENT, "isHidden")
+        fun session(): Session? = account.session()
         fun activity(fragment: Any) = activity.get(fragment) as? Activity
 
         fun inactive(fragment: Any): Boolean {

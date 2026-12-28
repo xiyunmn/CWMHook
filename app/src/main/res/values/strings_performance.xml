@@ -35,8 +35,10 @@
 
     <string name="performance_tab_reader">阅读</string>
     <string name="performance_group_reader">阅读与搜索</string>
-    <string name="performance_catalog">加快目录加载</string>
-    <string name="performance_catalog_summary">合并多卷目录的本地查询</string>
+    <string name="performance_catalog">加快目录加载与同步</string>
+    <string name="performance_catalog_summary">合并多卷目录查询，精简同步时的章节检查</string>
+    <string name="performance_paragraph">优化间帖加载</string>
+    <string name="performance_paragraph_summary">短时复用间帖计数，减少重复请求</string>
     <string name="performance_bookmarks">合并重复书签请求</string>
     <string name="performance_prefetch">减少相邻章节重复预取</string>
     <string name="performance_search">精简搜索联想</string>

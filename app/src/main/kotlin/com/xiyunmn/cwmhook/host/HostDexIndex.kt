@@ -24,7 +24,7 @@ import java.util.zip.ZipFile
 /** 一次构建本代的创建关系索引。跨代仅共享宿主私有目录下的描述符，不共享 JNI 对象。 */
 internal object HostDexIndex {
     private const val TAG = "CWMHook.DexKit"
-    private const val SCHEMA = 6
+    private const val SCHEMA = 8
     private class Index(val source: String, val entries: Map<String, List<String>>, val complete: Boolean = true)
     @Volatile private var index: Index? = null
     @Volatile private var loader: ClassLoader? = null

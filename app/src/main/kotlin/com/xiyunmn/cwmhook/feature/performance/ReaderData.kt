@@ -9,7 +9,11 @@ import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
 import com.xiyunmn.cwmhook.core.runtime.ModuleLifetime
 import com.xiyunmn.cwmhook.host.performance.ReaderDataHost.Bookmarks
 import com.xiyunmn.cwmhook.host.performance.ReaderDataHost.Catalog
+import com.xiyunmn.cwmhook.host.performance.ReaderDataHost.CatalogPage
+import com.xiyunmn.cwmhook.host.performance.ReaderDataHost.ChapterExists
+import com.xiyunmn.cwmhook.host.performance.ReaderDataHost.ReaderCatalog
 import io.github.libxposed.api.XposedInterface
+import java.lang.reflect.Method
 import java.util.IdentityHashMap
 
 internal object ReaderData {
@@ -21,55 +25,127 @@ internal object ReaderData {
 
     private val pending = IdentityHashMap<Activity, Read>()
 
-    fun install(hooks: PerformanceHooks) {
+    fun installCatalog(hooks: PerformanceHooks) {
         hooks.target("多卷目录读取") {
             val catalog = Catalog(hooks.host)
-            hooks.intercept(catalog.getList, "readerData.catalog") { chain ->
-                val reader = chain.thisObject
-                if (reader == null || !hooks.enabled(PerformanceRule.CATALOG)) return@intercept chain.proceed()
-                runCatching { catalog.read(reader) }.getOrNull() ?: chain.proceed()
+            hooks.target("阅读器目录") {
+                val source = ReaderCatalog(hooks.host)
+                check(hooks.intercept(source.getList, "readerData.catalog") { chain ->
+                    val reader = chain.thisObject
+                    if (reader == null || !hooks.enabled(PerformanceRule.CATALOG)) return@intercept chain.proceed()
+                    runCatching { catalog.read(source, reader) }.getOrNull() ?: chain.proceed()
+                })
+            }
+            hooks.target("独立目录正序与倒序") {
+                hooks.installCatalogPage(catalog, CatalogPage(hooks.host, catalog))
             }
         }
-        hooks.target("阅读页书签首页合并") {
-            hooks.installBookmarks(Bookmarks(hooks.host))
+        hooks.target("目录同步章节检查") {
+            val checkChapter = ChapterExists(hooks.host)
+            check(hooks.intercept(checkChapter.exists, "readerData.exists") { chain ->
+                val dao = chain.thisObject
+                val id = chain.getArg(0) as? String
+                if (dao == null || id.isNullOrBlank() || !hooks.enabled(PerformanceRule.CATALOG)) {
+                    return@intercept chain.proceed()
+                }
+                runCatching { checkChapter.read(dao, id) }.getOrNull() ?: chain.proceed()
+            })
         }
     }
+
+    fun installBookmarks(hooks: PerformanceHooks) = hooks.installBookmarks(Bookmarks(hooks.host))
 
     private class Volume {
         val chapters = ArrayList<Any>()
-        var lastIndex = Long.MIN_VALUE
+        var lastIndex = 0L
     }
 
-    // 顺序以本次 getDivisionInfo 返回值为准。按卷号归组，不把章节上的 division_index 当作卷序。
-    private fun Catalog.read(reader: Any): List<*>? {
-        val bookId = book(reader) ?: return null
+    private fun Catalog.read(source: ReaderCatalog, reader: Any): List<*>? {
+        val bookId = source.book(reader) ?: return null
         val volumes = divisions(bookId) ?: return null
         if (volumes.isEmpty()) return ArrayList<Any>()
         if (volumes.size == 1) {
             val volumeId = id(volumes.first()) ?: return null
             return ArrayList(singleVolume(bookId, volumeId) ?: return null)
         }
+        val ordered = group(bookId, volumes, descending = false) ?: return null
+        if (source.book(reader) != bookId) return null
+        val result = ArrayList<Any>(ordered.values.sumOf { it.chapters.size })
+        for (volume in ordered.values) result.addAll(volume.chapters)
+        return result
+    }
+
+    // 顺序以本次宿主返回的卷列表为准。完整遍历并校验后才允许使用任何一卷。
+    private fun Catalog.group(bookId: String, volumes: List<*>, descending: Boolean): LinkedHashMap<String, Volume>? {
         val ordered = linkedMapOf<String, Volume>()
         for (division in volumes) {
             val volumeId = id(division) ?: return null
             if (volumeId.isBlank() || ordered.put(volumeId, Volume()) != null) return null
         }
-        val chapters = readChapters(bookId) { cursor, divisionColumn, indexColumn ->
+        val expectedOrder = if (descending) -1 else 1
+        val complete = readChapters(bookId, descending) { cursor, divisionColumn, indexColumn ->
             val size = cursor.count
+            var mapped = 0
             do {
-                val volume = ordered[cursor.getString(divisionColumn)] ?: return@readChapters null
-                if (cursor.isNull(indexColumn)) return@readChapters null
+                val volume = ordered[cursor.getString(divisionColumn)] ?: return@readChapters false
+                if (cursor.isNull(indexColumn)) return@readChapters false
                 val index = cursor.getLong(indexColumn)
-                // 同卷同序号的行无法保证与逐卷查询的先后关系，交回宿主处理。
-                if (index <= volume.lastIndex) return@readChapters null
+                // 相同序号无法保证与逐卷查询的先后关系，交回宿主处理。
+                if (volume.chapters.isNotEmpty() && index.compareTo(volume.lastIndex) != expectedOrder) return@readChapters false
                 volume.lastIndex = index
                 volume.chapters.add(chapter(cursor))
+                mapped++
             } while (cursor.moveToNext())
-            val result = ArrayList<Any>(size)
-            for (volume in ordered.values) result.addAll(volume.chapters)
-            result.takeIf { it.size == size }
+            mapped == size
         }
-        return chapters?.takeIf { book(reader) == bookId }
+        return ordered.takeIf { complete }
+    }
+
+    private class PageRead {
+        var book: String? = null
+        var descending = false
+        var volumes: LinkedHashMap<String, Volume>? = null
+    }
+
+    private val pageRead = ThreadLocal<PageRead>()
+
+    // getList 的参数控制定位，排序方向由实际调用的 DAO 方法决定。宿主继续构建列表、选中与展开。
+    private fun PerformanceHooks.installCatalogPage(catalog: Catalog, page: CatalogPage) {
+        fun direction(volumes: Method, chapters: Method, descending: Boolean) {
+            check(intercept(volumes, "readerData.divisions") { chain ->
+                val read = pageRead.get() ?: return@intercept chain.proceed()
+                val result = chain.proceed()
+                val book = chain.getArg(0) as? String
+                read.book = book
+                read.descending = descending
+                read.volumes = if (book.isNullOrBlank() || result !is List<*> || result.size < 2) {
+                    null
+                } else {
+                    runCatching { catalog.group(book, result, descending) }.getOrNull()
+                }
+                result
+            })
+            check(intercept(chapters, "readerData.volume") { chain ->
+                val read = pageRead.get()
+                if (read == null || read.descending != descending || read.book != chain.getArg(0)) {
+                    return@intercept chain.proceed()
+                }
+                // 每卷仅交付一次。宿主会就地修改 ChapterInfo.selected。
+                read.volumes?.remove(chain.getArg(1) as? String)?.chapters ?: chain.proceed()
+            })
+        }
+        direction(catalog.volumes, catalog.byVolume, false)
+        direction(page.volumesDesc, page.byVolumeDesc, true)
+        check(intercept(page.load, "readerData.catalogPage") { chain ->
+            if (!enabled(PerformanceRule.CATALOG)) return@intercept chain.proceed()
+            val previous = pageRead.get()
+            pageRead.set(PageRead())
+            try {
+                chain.proceed()
+            } finally {
+                if (previous == null) pageRead.remove() else pageRead.set(previous)
+            }
+        })
     }
 
     private fun PerformanceHooks.installBookmarks(marks: Bookmarks) {

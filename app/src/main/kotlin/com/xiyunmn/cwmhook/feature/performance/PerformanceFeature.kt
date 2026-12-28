@@ -37,6 +37,7 @@ internal object PerformanceFeature {
         if (SHELF_PRIORITY in disabled) ShelfQueries.clear()
         if (DETAIL in disabled) DetailLoading.clear()
         if (BOOKMARKS in disabled) ReaderData.clear()
+        if (PARAGRAPH_COUNTS in disabled) ParagraphCounts.clear()
         if (READER_RECOVERY in disabled || PREFETCH in disabled) ReaderRecovery.clearDisabled()
         if (SEARCH in disabled) SearchSuggestions.clear()
         if (SEARCH_PAGING in disabled) SearchPaging.clear()
@@ -59,7 +60,9 @@ internal object PerformanceFeature {
         group("书架加载", SHELF_EMPTY, SHELF_PRIORITY, install = ShelfQueries::install)
         group("书籍详情", DETAIL, install = DetailLoading::install)
         group("阅读加载", READER_RECOVERY, PREFETCH, install = ReaderRecovery::install)
-        group("目录与书签", CATALOG, BOOKMARKS, install = ReaderData::install)
+        group("目录加载与同步", CATALOG, install = ReaderData::installCatalog)
+        group("阅读页书签首页合并", BOOKMARKS, install = ReaderData::installBookmarks)
+        group("间帖计数", PARAGRAPH_COUNTS, install = ParagraphCounts::install)
         group("搜索联想", SEARCH, install = SearchSuggestions::install)
         group("作品列表翻页", SEARCH_PAGING, install = SearchPaging::install)
     }
@@ -71,6 +74,7 @@ internal object PerformanceFeature {
         DetailLoading.clear()
         ReaderRecovery.clear()
         ReaderData.clear()
+        ParagraphCounts.clear()
         SearchSuggestions.clear()
         SearchPaging.clear()
     }

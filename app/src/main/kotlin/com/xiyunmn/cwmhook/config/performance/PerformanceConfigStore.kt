@@ -7,7 +7,7 @@ import com.xiyunmn.cwmhook.config.startupopt.StartupOptimizeConfigStore
 internal enum class PerformanceRule {
     REFRESH, STALE_ERRORS,
     SHELF_EMPTY, SHELF_PRIORITY, DETAIL,
-    READER_RECOVERY, CATALOG, PREFETCH, BOOKMARKS, SEARCH, SEARCH_PAGING,
+    READER_RECOVERY, CATALOG, PREFETCH, BOOKMARKS, PARAGRAPH_COUNTS, SEARCH, SEARCH_PAGING,
 }
 
 internal data class PerformanceConfig(

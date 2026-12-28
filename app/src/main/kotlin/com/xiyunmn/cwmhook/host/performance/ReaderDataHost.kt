@@ -4,9 +4,10 @@ import android.app.Activity
 import android.content.Context
 import android.database.Cursor
 import android.view.View
+import com.xiyunmn.cwmhook.core.runtime.HookDiagnostics.ResolutionFailure
 import com.xiyunmn.cwmhook.host.CiweiMaoClasses
 import com.xiyunmn.cwmhook.host.CiweiMaoPackages
-import java.lang.invoke.MethodHandles
+import com.xiyunmn.cwmhook.host.HostDexIndex
 import java.lang.ref.WeakReference
 import java.lang.reflect.Proxy
 
@@ -19,29 +20,55 @@ internal object ReaderDataHost {
     private const val USER = CiweiMaoClasses.LOGINED_USER
     private const val DB = "com.xuan.bigapple.lib.db"
 
-    class Catalog(host: PerformanceHost) {
-        val getList = host.method(READER, "getList").apply { check(returnType == List::class.java) }
-        private val bookId = host.field(READER, "book_id")
-        private val divisionDao = host.method(CiweiMaoClasses.DAO_FACTORY, "getDivisiondao")
-        private val catalogDao = host.method(CiweiMaoClasses.DAO_FACTORY, "getCatalogdao")
-        private val volumes = host.method(divisionDao.returnType.name, "getDivisionInfo", String::class.java)
-        private val divisionId = host.method("$NOVEL.task.data.common.DivisionInfo", "getDivision_id")
-        private val byVolume = host.method(
-            catalogDao.returnType.name, "getChapterInfo_division", String::class.java, String::class.java,
-        )
+    private fun verifyQuery(name: String) {
+        if (name !in HostDexIndex.special("catalog.verified")) throw ResolutionFailure("目录查询条件不匹配 · $name")
+    }
+
+    // 单行重载只在拿到首行时回调，异常返回 null。锁、游标与连接均由宿主负责。
+    private class CatalogQuery(host: PerformanceHost) {
         private val singleRow = host.type("$DB.callback.SingleRowMapper")
         private val mapCursor = host.method(singleRow.name, "mapRow", Cursor::class.java)
-        private val readCursor = host.method(
+        private val query = host.method(
             "$DB.BPBaseDao", "bpQuery", String::class.java, Array<String>::class.java, singleRow,
         )
-        private val mapChapter = MethodHandles.lookup().unreflect(
-            host.method("$DB.callback.MultiRowMapper", "mapRow", Cursor::class.java, Integer.TYPE),
-        ).bindTo(
-            host.type("$NOVEL.dao.CatalogDao\$ChapterInfoM").getDeclaredConstructor()
-                .apply { isAccessible = true }.newInstance(),
-        )
 
-        fun book(reader: Any): String? = (bookId.get(reader) as? String)?.takeIf { it.isNotBlank() }
+        fun mapper(read: (Cursor) -> Any?): Any =
+            Proxy.newProxyInstance(singleRow.classLoader, arrayOf(singleRow)) { _, method, args ->
+                check(method == mapCursor)
+                read(args!![0] as Cursor)
+            }
+
+        fun read(dao: Any, sql: String, args: Array<String>, mapper: Any): Any? =
+            query.invoke(dao, sql, args, mapper)
+    }
+
+    class ChapterExists(host: PerformanceHost) {
+        val exists = host.method("$NOVEL.dao.CatalogDao", "is_chapter_exists", String::class.java)
+            .apply {
+                verifyQuery(name)
+                check(returnType == java.lang.Boolean.TYPE)
+            }
+        private val query = CatalogQuery(host)
+        private val mapper = query.mapper { it.getInt(0) != 0 }
+
+        // 外层 SELECT 保证未命中也返回一行，避免把数据库异常误判成新增章节。
+        fun read(dao: Any, id: String): Boolean? = query.read(
+            dao, "SELECT EXISTS(SELECT 1 FROM catalog1 WHERE chapter_id = ? LIMIT 1)", arrayOf(id), mapper,
+        ) as? Boolean
+    }
+
+    class Catalog(host: PerformanceHost) {
+        private val divisionDao = host.method(CiweiMaoClasses.DAO_FACTORY, "getDivisiondao")
+        private val catalogDao = host.method(CiweiMaoClasses.DAO_FACTORY, "getCatalogdao")
+        val volumes = host.method(divisionDao.returnType.name, "getDivisionInfo", String::class.java)
+        private val divisionId = host.method("$NOVEL.task.data.common.DivisionInfo", "getDivision_id")
+        val byVolume = host.method(
+            catalogDao.returnType.name, "getChapterInfo_division", String::class.java, String::class.java,
+        ).apply { verifyQuery(name) }
+        private val query = CatalogQuery(host)
+        private val mapper = host.type("$NOVEL.dao.CatalogDao\$ChapterInfoM").getDeclaredConstructor()
+            .apply { isAccessible = true }.newInstance()
+        private val mapChapter = host.method(mapper.javaClass.name, "mapRow", Cursor::class.java, Integer.TYPE)
 
         fun divisions(book: String): List<*>? = volumes.invoke(divisionDao.invoke(null), book) as? List<*>
         fun id(volume: Any?): String? = divisionId.invoke(volume) as? String
@@ -49,19 +76,41 @@ internal object ReaderDataHost {
         fun singleVolume(book: String, id: String): List<*>? =
             byVolume.invoke(catalogDao.invoke(null), book, id) as? List<*>
 
-        // BPBaseDao 的多行重载遇到异常仍能返回部分行。单行重载把已定位首行的游标交给
-        // mapper，只有遍历完整后才返回结果；锁、游标与连接仍由宿主负责。
-        fun readChapters(book: String, read: (Cursor, Int, Int) -> List<Any>?): List<*>? {
-            val mapper = Proxy.newProxyInstance(singleRow.classLoader, arrayOf(singleRow)) { _, method, args ->
-                check(method == mapCursor)
-                val cursor = args!![0] as Cursor
+        // 371 倒序包含无效章节。多行重载遇到异常会返回部分行，改用单行重载校验完整游标。
+        fun readChapters(book: String, descending: Boolean, read: (Cursor, Int, Int) -> Boolean): Boolean {
+            val row = query.mapper { cursor ->
                 read(cursor, cursor.getColumnIndexOrThrow("division_id"), cursor.getColumnIndexOrThrow("chapter_index"))
             }
-            val sql = "SELECT * FROM catalog1 WHERE book_id = ? AND is_valid = ? ORDER BY chapter_index ASC"
-            return readCursor.invoke(catalogDao.invoke(null), sql, arrayOf(book, "1"), mapper) as? List<*>
+            val sql = if (descending) {
+                "SELECT * FROM catalog1 WHERE book_id = ? ORDER BY chapter_index DESC"
+            } else {
+                "SELECT * FROM catalog1 WHERE book_id = ? AND is_valid = ? ORDER BY chapter_index ASC"
+            }
+            val args = if (descending) arrayOf(book) else arrayOf(book, "1")
+            return query.read(catalogDao.invoke(null), sql, args, row) == true
         }
 
-        fun chapter(cursor: Cursor): Any = mapChapter.invokeExact(cursor, cursor.position)
+        fun chapter(cursor: Cursor): Any = checkNotNull(mapChapter.invoke(mapper, cursor, cursor.position))
+    }
+
+    class ReaderCatalog(host: PerformanceHost) {
+        val getList = host.method(READER, "getList").apply { check(returnType == List::class.java) }
+        private val bookId = host.field(READER, "book_id")
+        fun book(reader: Any): String? = (bookId.get(reader) as? String)?.takeIf { it.isNotBlank() }
+    }
+
+    class CatalogPage(host: PerformanceHost, catalog: Catalog) {
+        val load = host.method(CiweiMaoClasses.CATALOG_FRAGMENT, "getList", java.lang.Boolean.TYPE)
+        val volumesDesc = host.method(catalog.volumes.declaringClass.name, "getDivisionInfoDesc", String::class.java)
+        val byVolumeDesc = host.method(
+            catalog.byVolume.declaringClass.name, "getChapterInfo_divisionDesc", String::class.java, String::class.java,
+        )
+
+        init {
+            verifyQuery(byVolumeDesc.name)
+            check(load.returnType == Void.TYPE)
+            check(listOf(catalog.volumes, catalog.byVolume, volumesDesc, byVolumeDesc).all { it.returnType == List::class.java })
+        }
     }
 
     class Bookmarks(host: PerformanceHost) {

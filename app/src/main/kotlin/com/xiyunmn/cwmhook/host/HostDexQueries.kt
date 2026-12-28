@@ -40,6 +40,10 @@ internal class HostDexQueries(private val bridge: DexKitBridge) {
                 ModuleFileLogger.w("CWMHook.DexKit", "Failed to inspect $owner", it)
             }
         }
+        runCatching { catalogQueries() }.onFailure {
+            complete = false
+            ModuleFileLogger.w("CWMHook.DexKit", "Failed to inspect catalog queries", it)
+        }
         if (entries.isEmpty()) throw ResolutionFailure("未找到宿主业务方法体")
         if (workers.size == StartupHost.workers.size && StartupHost.workers.all { entries["worker.$it"]?.size == 1 }) {
             val shared = workers.map { method ->
@@ -49,6 +53,23 @@ internal class HostDexQueries(private val bridge: DexKitBridge) {
             if (shared.isNotEmpty()) entries["responseLog"] = shared.toList()
         }
         return Result(entries, complete && isComplete(entries))
+    }
+
+    // 具名 DAO 的签名无法体现筛选条件。宿主改变任一查询时，仅停用依赖该语义的路径。
+    private fun catalogQueries() {
+        val methods = bridge.getClassData("$NOVEL.dao.CatalogDao")?.methods ?: return
+        fun verify(name: String, strings: Set<String>, operations: List<String>) {
+            val query = methods.singleOrNull { it.name == name } ?: return
+            val calls = query.invokes.map { it.name }
+            if (query.usingStrings.toSet() == strings && calls == operations) record("catalog.verified", name)
+        }
+        val columns = setOf("catalog1", "book_id = ?", "division_id = ?", "chapter_index")
+        verify("getChapterInfo_division", columns + setOf("is_valid = ?", "1"),
+            listOf("from", "where", "and", "and", "orderByAsc", "<init>", "bpQuery"))
+        verify("getChapterInfo_divisionDesc", columns,
+            listOf("from", "where", "and", "orderByDesc", "<init>", "bpQuery"))
+        verify("is_chapter_exists", setOf("catalog1", "chapter_id = ?"),
+            listOf("from", "where", "<init>", "bpQuery", "isEmpty"))
     }
 
     companion object {
@@ -65,7 +86,7 @@ internal class HostDexQueries(private val bridge: DexKitBridge) {
                 "refreshShelfList", "updateShelfBookList", "showBookPop", "onDelete", "moveTo")
             add(BOOK_DETAIL_ACTIVITY, "getBookData", "getData", "getModuleView")
             add(READER_ACTIVITY, "<init>", "exit", "findView", "getmarkList", "onCreate",
-                "parserSpecificChapter", "setReadProgress", "setTypeFace")
+                "parserSpecificChapter", "setReadProgress", "setTypeFace", "updateParagraphJianTie", "reloadJiantie")
             add("$NOVEL.activity.bookshelf.reader.ReadCompleteActivity", "getActivity", "getModuleView")
             add("$NOVEL.activity.bookshelf.reader.catalog.FragmentBookmark", "getNetList")
             add("$NOVEL.activity.bookshelf.reader.comic.ComicReadActivity", "initView")
