@@ -9,6 +9,7 @@ import android.graphics.Color
 import android.graphics.Outline
 import android.graphics.Rect
 import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.text.Editable
 import android.text.InputType
@@ -116,6 +117,7 @@ internal class ShelfSearchPanel(
         addView(info, MATCH_PARENT, WRAP_CONTENT)
         addView(retry, MATCH_PARENT, WRAP_CONTENT)
     }
+    val imeBackground = ColorDrawable(colors.rowBackground)
     val root: LinearLayout = object : LinearLayout(activity) {
         override fun dispatchKeyEvent(event: KeyEvent): Boolean {
             if (event.keyCode != KeyEvent.KEYCODE_BACK) return super.dispatchKeyEvent(event)

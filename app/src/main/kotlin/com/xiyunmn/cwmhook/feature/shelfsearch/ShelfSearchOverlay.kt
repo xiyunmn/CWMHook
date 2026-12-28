@@ -24,6 +24,7 @@ internal class ShelfSearchOverlay(
 ) : ViewTreeObserver.OnGlobalLayoutListener, AutoCloseable {
     private val parent = title.contentParent
     private val window = title.activity.window
+    private val decor = window.decorView
     private val root = panel.root
     private val frame = Rect()
     private val position = IntArray(2)
@@ -75,6 +76,7 @@ internal class ShelfSearchOverlay(
     override fun onGlobalLayout() {
         if (closed) return
         if (!root.isShown) {
+            updateImeBackground(null)
             root.removeCallbacks(closeHidden)
             root.post(closeHidden)
             return
@@ -98,6 +100,7 @@ internal class ShelfSearchOverlay(
             val height = parent.resources.displayMetrics.heightPixels
             keyboard = frame.height() in 1 until (height * 0.75f).toInt()
         }
+        updateImeBackground(if (keyboard) visibleBottom else null)
         updateTabs(keyboard)
         // 标题栏下沿始终是布局原点。键盘开合时只移动绘制位置，避免逐帧重排列表。
         val topMargin = (title.bar.bottom - parent.paddingTop).coerceAtLeast(0)
@@ -118,6 +121,21 @@ internal class ShelfSearchOverlay(
             revealed = true
             panel.revealFrom(title.filterRow.findViewWithTag(SHELF_SEARCH_BUTTON_TAG))
         }
+    }
+
+    // adjustResize 会裁短书架容器。在窗口层延续列表底色，填满输入法圆角和半透明区域。
+    private fun updateImeBackground(topOnScreen: Int?) {
+        val fill = panel.imeBackground
+        if (topOnScreen != null) {
+            decor.getLocationOnScreen(position)
+            val top = topOnScreen - position[1]
+            if (top in 0 until decor.height) {
+                fill.setBounds(0, top, decor.width, decor.height)
+                if (fill.callback == null) decor.overlay.add(fill)
+                return
+            }
+        }
+        if (fill.callback != null) decor.overlay.remove(fill)
     }
 
     // 主窗口会随输入法缩短。隐藏原 Tab 组，玻璃背景和前景会同步跟随其可见性。
@@ -158,6 +176,7 @@ internal class ShelfSearchOverlay(
             tree.removeOnGlobalLayoutListener(this)
         }
         observer = null
+        updateImeBackground(null)
         updateTabs(keyboard = false)
         back?.close()
         back = null
