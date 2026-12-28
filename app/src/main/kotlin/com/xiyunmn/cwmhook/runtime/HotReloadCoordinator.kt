@@ -151,6 +151,11 @@ object HotReloadCoordinator {
                             HostProcessInspector.attachedFragment(activity, CiweiMaoClasses.CATALOG_FRAGMENT)
                                 ?.let(ChapterBackupFeature::restoreCatalogEntry)
                         }
+                        // 371 重建后 ViewPager 复用旧 Fragment，排序按钮却指向尚未创建视图的新 frg1。
+                        CiweiMaoClasses.CATALOG_ACTIVITY, CiweiMaoClasses.CATALOG_ACTIVITY_LANDSCAPE -> {
+                            HostProcessInspector.attachedFragment(activity, CiweiMaoClasses.CATALOG_FRAGMENT)
+                                ?.let(ChapterBackupFeature::restoreCatalogEntry)
+                        }
                         else -> if (activity === foreground) activity.recreate()
                     }
                 }.onFailure { ModuleFileLogger.w(TAG, "Failed to restore ${activity.javaClass.name}", it) }
