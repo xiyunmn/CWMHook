@@ -254,20 +254,14 @@ object StartupNetworkTaskProbe {
         val costMs = SystemClock.elapsedRealtime() - startMs
         val ageMs = startMs - baseElapsedMs
         val withinStartupWindow = ageMs <= STARTUP_WINDOW_MS && netLines.incrementAndGet() <= MAX_NET_LINES
+        if (!withinStartupWindow && (costMs < SLOW_NET_MS || !ModuleFileLogger.shouldLog("$TAG.slow.$call", 30_000L))) return
         val ok = throwable == null && !response.isNullOrBlank() && !response.startsWith("herror")
         val message = "native request +${ageMs}ms $call cost=${costMs}ms ok=$ok " +
             "uptime=${SystemClock.uptimeMillis() - startUptime}ms chars=${response?.length ?: 0} caller=${caller.ifBlank { "-" }}"
         if (withinStartupWindow) {
             ModuleFileLogger.i(TAG, message)
-        } else if (costMs >= SLOW_NET_MS) {
-            ModuleFileLogger.throttled(
-                key = "$TAG.slow.$call",
-                intervalMs = 30_000L,
-                priority = Log.INFO,
-                tag = TAG,
-                message = message,
-                throwable = throwable,
-            )
+        } else {
+            ModuleFileLogger.i(TAG, message, throwable)
         }
     }
 

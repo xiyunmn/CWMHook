@@ -3,7 +3,6 @@ package com.xiyunmn.cwmhook.ui.settings
 import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
-import android.content.res.Resources
 import android.os.Build
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
@@ -21,7 +20,10 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -34,7 +36,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.composables.icons.lucide.R as Lucide
-import com.xiyunmn.cwmhook.BuildConfig
 import com.xiyunmn.cwmhook.R
 import com.xiyunmn.cwmhook.core.compose.ModuleGroup
 import com.xiyunmn.cwmhook.core.compose.ModuleIcon
@@ -46,53 +47,40 @@ import io.github.suqi8.coui.kmp.basic.CardListGroup
 import io.github.suqi8.coui.kmp.basic.IconButton
 import io.github.suqi8.coui.kmp.basic.Text
 import io.github.suqi8.coui.kmp.theme.COUITheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
-private enum class Group(val title: Int) {
-    ATTENTION(R.string.diagnostics_attention),
-    PENDING(R.string.diagnostics_pending),
-    RECEIVED(R.string.diagnostics_received),
-    INACTIVE(R.string.diagnostics_inactive),
-}
-
-private val Feature.group: Group
-    get() = when {
-        missing.isNotEmpty() -> Group.ATTENTION
-        installed == 0 -> Group.INACTIVE
-        receivedCallback -> Group.RECEIVED
-        else -> Group.PENDING
-    }
-
-private fun Snapshot.environment(strings: Resources) = buildString {
-    appendLine(strings.getString(R.string.diagnostics_host, hostVersion))
-    appendLine("CWMHook ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) · Android ${Build.VERSION.RELEASE}")
-    append(strings.getString(R.string.diagnostics_environment, process, application))
-    append("\n").append(dexStatus)
-    if (reload.isNotBlank()) append("\n").append(reload)
-}
-
-// 复制本页显示的快照，保留完整目标签名和原始异常，方便定位同名类和重载方法。
-private fun Snapshot.report(strings: Resources) = buildString {
-    appendLine(environment(strings))
-    val called = strings.getString(R.string.diagnostics_called)
-    val pending = strings.getString(R.string.diagnostics_pending)
-    for (feature in features) {
-        appendLine()
-        append(feature.label).append(" · ").append(strings.getString(feature.group.title))
-        append(" · ").append(strings.getString(R.string.diagnostics_entries, feature.installed))
-        if (feature.group == Group.ATTENTION && feature.receivedCallback) {
-            append(" · ").append(strings.getString(R.string.diagnostics_received))
-        }
-        for ((target, reason) in feature.missing) append("\n  $target · $reason")
-        for ((target, source) in feature.resolutions) append("\n  $target · $source")
-        for (entry in feature.entries) {
-            append("\n  ").append(if (entry.receivedCallback) called else pending).append(" · ").append(entry.id)
-        }
+@Composable
+internal fun diagnosticEnvironment(
+    activity: Activity,
+    generation: Int,
+    snapshot: Snapshot,
+    saved: ModuleSettingsDraft,
+): DiagnosticEnvironment? {
+    val strings = LocalResources.current
+    val app = activity.applicationContext
+    val config = remember(generation) { saved.copy() }
+    // 刷新时先清除上次的环境信息，避免新旧数据混在同一份报告中。
+    return key(generation) {
+        produceState<DiagnosticEnvironment?>(null, snapshot) {
+            value = withContext(Dispatchers.IO) {
+                snapshot.environment(app, strings, config.diagnosticOptions(strings))
+            }
+        }.value
     }
 }
 
 @Composable
-internal fun DiagnosticActions(activity: Activity, snapshot: Snapshot, refresh: () -> Unit, toast: (String) -> Unit) {
+internal fun DiagnosticActions(
+    activity: Activity,
+    snapshot: Snapshot,
+    device: DiagnosticEnvironment?,
+    refresh: () -> Unit,
+    toast: (String) -> Unit,
+) {
     val strings = LocalResources.current
+    val scope = key(snapshot) { rememberCoroutineScope() }
     IconButton(
         modifier = Modifier.size(44.dp).cancelMovedTaps(), material = false,
         onClick = {
@@ -104,13 +92,20 @@ internal fun DiagnosticActions(activity: Activity, snapshot: Snapshot, refresh: 
     }
     IconButton(
         modifier = Modifier.size(44.dp).cancelMovedTaps(), material = false,
+        enabled = device != null,
         onClick = {
-            runCatching {
-                val clipboard = checkNotNull(activity.getSystemService(ClipboardManager::class.java))
-                val title = strings.getString(R.string.settings_diagnostics)
-                clipboard.setPrimaryClip(ClipData.newPlainText(title, snapshot.report(strings)))
-            }.onFailure { toast(strings.getString(R.string.diagnostics_copy_failed)) }
-                .onSuccess { if (Build.VERSION.SDK_INT < 33) toast(strings.getString(R.string.diagnostics_copied)) }
+            if (device == null) return@IconButton
+            scope.launch {
+                runCatching {
+                    val text = withContext(Dispatchers.Default) { snapshot.report(strings, device) }
+                    val clipboard = checkNotNull(activity.getSystemService(ClipboardManager::class.java))
+                    clipboard.setPrimaryClip(ClipData.newPlainText(strings.getString(R.string.settings_diagnostics), text))
+                }.onFailure {
+                    if (it is kotlinx.coroutines.CancellationException) throw it
+                    toast(strings.getString(R.string.diagnostics_copy_failed))
+                }
+                    .onSuccess { if (Build.VERSION.SDK_INT < 33) toast(strings.getString(R.string.diagnostics_copied)) }
+            }
         },
     ) {
         ModuleIcon(Lucide.drawable.lucide_ic_copy, Modifier.size(21.dp), stringResource(R.string.diagnostics_copy))
@@ -118,19 +113,19 @@ internal fun DiagnosticActions(activity: Activity, snapshot: Snapshot, refresh: 
 }
 
 @Composable
-internal fun DiagnosticResults(snapshot: Snapshot, scroll: ScrollState) {
+internal fun DiagnosticResults(snapshot: Snapshot, device: DiagnosticEnvironment?, scroll: ScrollState) {
     val groups = remember(snapshot) { snapshot.features.groupBy { it.group } }
     // 刷新时功能可能从待触发移到已收到回调，展开状态跟随功能。
     val expanded = remember { mutableStateMapOf<String, Boolean>() }
     Column(Modifier.fillMaxWidth().verticalScroll(scroll).padding(top = 8.dp)) {
-        Dashboard(snapshot, groups)
+        Dashboard(snapshot, device, groups)
         for (group in Group.entries) {
             val features = groups[group] ?: continue
             ModuleGroup(stringResource(R.string.diagnostics_group, stringResource(group.title), features.size)) {
                 CardListGroup {
                     for (feature in features) item {
                         val open = expanded[feature.label] == true
-                        DiagnosticRow(feature, open) { expanded[feature.label] = !open }
+                        DiagnosticRow(feature, device?.options?.get(feature.id), open) { expanded[feature.label] = !open }
                     }
                 }
             }
@@ -139,7 +134,7 @@ internal fun DiagnosticResults(snapshot: Snapshot, scroll: ScrollState) {
 }
 
 @Composable
-private fun Dashboard(snapshot: Snapshot, groups: Map<Group, List<Feature>>) {
+private fun Dashboard(snapshot: Snapshot, device: DiagnosticEnvironment?, groups: Map<Group, List<Feature>>) {
     val colors = COUITheme.colorScheme
     val styles = COUITheme.textStyles
     ModuleGroup {
@@ -169,9 +164,14 @@ private fun Dashboard(snapshot: Snapshot, groups: Map<Group, List<Feature>>) {
             }
             SelectionContainer {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    EnvironmentLine(R.string.diagnostics_module, "CWMHook ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
-                    EnvironmentLine(R.string.diagnostics_system, "Android ${Build.VERSION.RELEASE}")
-                    EnvironmentLine(R.string.diagnostics_process, snapshot.process)
+                    EnvironmentLine(R.string.diagnostics_module, MODULE)
+                    EnvironmentLine(R.string.diagnostics_framework, device?.framework ?: stringResource(R.string.diagnostics_reading))
+                    EnvironmentLine(R.string.diagnostics_system, device?.system ?: "Android ${Build.VERSION.RELEASE}")
+                    if (device != null) {
+                        EnvironmentLine(R.string.diagnostics_device, device.device)
+                        EnvironmentLine(R.string.diagnostics_collected, device.collected)
+                    }
+                    EnvironmentLine(R.string.diagnostics_process, device?.process ?: snapshot.process)
                     EnvironmentLine(R.string.diagnostics_application, snapshot.application)
                     EnvironmentLine(R.string.diagnostics_resolution, snapshot.dexStatus)
                     if (snapshot.reload.isNotBlank()) {
@@ -226,7 +226,7 @@ private fun EnvironmentLine(label: Int, value: String) {
 }
 
 @Composable
-private fun DiagnosticRow(feature: Feature, expanded: Boolean, onClick: () -> Unit) {
+private fun DiagnosticRow(feature: Feature, option: String?, expanded: Boolean, onClick: () -> Unit) {
     val colors = COUITheme.colorScheme
     val hasIssues = feature.missing.isNotEmpty()
     Column {
@@ -256,13 +256,13 @@ private fun DiagnosticRow(feature: Feature, expanded: Boolean, onClick: () -> Un
             enter = expandVertically(tween(180), expandFrom = Alignment.Top),
             exit = shrinkVertically(tween(150), shrinkTowards = Alignment.Top),
         ) {
-            EntryDetails(feature)
+            EntryDetails(feature, option)
         }
     }
 }
 
 @Composable
-private fun EntryDetails(feature: Feature) {
+private fun EntryDetails(feature: Feature, option: String?) {
     val colors = COUITheme.colorScheme
     val style = COUITheme.textStyles.bodyS
     val called = stringResource(R.string.diagnostics_called)
@@ -272,6 +272,12 @@ private fun EntryDetails(feature: Feature) {
             Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            option?.let {
+                Text(stringResource(R.string.diagnostics_saved, it), color = colors.labelSecondary, style = style)
+            }
+            feature.lastOperation()?.let {
+                Text(stringResource(R.string.diagnostics_last, it), color = colors.labelPrimary, style = style)
+            }
             if (feature.group == Group.INACTIVE) {
                 Text(stringResource(R.string.diagnostics_no_entries), color = colors.labelSecondary, style = style)
             }

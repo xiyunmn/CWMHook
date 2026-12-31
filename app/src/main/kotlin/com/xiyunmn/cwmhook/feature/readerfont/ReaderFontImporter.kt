@@ -7,6 +7,7 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import com.xiyunmn.cwmhook.config.readerfont.ReaderFontConfigStore
 import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
+import com.xiyunmn.cwmhook.core.runtime.HookDiagnostics
 import com.xiyunmn.cwmhook.core.runtime.ModuleFilePicker
 import java.io.File
 import java.util.Locale
@@ -32,7 +33,10 @@ internal class ReaderFontImporter(
                     .onSuccess { imported += it.absolutePath }
                     .onFailure { ModuleFileLogger.e(logTag, "Cannot import reader font", it) }
             }
-            if (imported.isEmpty()) return ModuleFilePicker.Result("字体文件无法加载")
+            if (imported.isEmpty()) {
+                HookDiagnostics.recordResult("readerfont", "字体导入失败 · 无法加载")
+                return ModuleFilePicker.Result("字体文件无法加载")
+            }
             if (!typefaceProvider.isEnabled(context)) return ModuleFilePicker.Result("阅读字体未启用")
 
             val previous = ReaderFontConfigStore.readFonts(context)
@@ -44,10 +48,12 @@ internal class ReaderFontImporter(
                     ReaderFontConfigStore.writeFonts(context, previous)
                 }
                 ModuleFileLogger.w(logTag, "Failed to save imported fonts")
+                HookDiagnostics.recordResult("readerfont", "字体导入失败 · 列表保存失败")
                 return ModuleFilePicker.Result("字体列表保存失败")
             }
             val failed = uris.size - imported.size
             val message = "已导入 ${imported.size} 个字体" + if (failed > 0) "，$failed 个失败" else ""
+            HookDiagnostics.recordResult("readerfont", message)
             val first = imported.first()
             return ModuleFilePicker.Result(message) { activity -> onImported(activity, first) }
         } finally {

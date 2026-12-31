@@ -9,7 +9,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import com.xiyunmn.cwmhook.core.XposedCompat
-import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
+import com.xiyunmn.cwmhook.core.runtime.HookDiagnostics
 import com.xiyunmn.cwmhook.core.runtime.ModuleLifetime
 import com.xiyunmn.cwmhook.feature.listening.audio.SpeechWindow
 import com.xiyunmn.cwmhook.feature.listening.playback.ListeningPlayback
@@ -18,6 +18,7 @@ import com.xiyunmn.cwmhook.feature.listening.reader.ListeningReader
 import com.xiyunmn.cwmhook.feature.listening.reader.ReaderAnchor
 import com.xiyunmn.cwmhook.feature.listening.reader.ReaderChapter
 import com.xiyunmn.cwmhook.feature.listening.voice.ListeningVoice
+import com.xiyunmn.cwmhook.feature.listening.voice.ProviderFailure
 import com.xiyunmn.cwmhook.feature.listening.voice.ListeningVoices
 import com.xiyunmn.cwmhook.feature.listening.voice.ProviderHttp
 import com.xiyunmn.cwmhook.feature.listening.voice.VoiceStore
@@ -191,6 +192,7 @@ internal class ListeningSession(
     }
 
     private fun load(target: ReaderChapter, offset: Int) {
+        val startedAt = SystemClock.elapsedRealtime()
         if (!sameAccount()) return
         val request = ++generation
         cancelLoad?.invoke()
@@ -219,16 +221,18 @@ internal class ListeningSession(
             if (request != generation || !sameAccount()) return@callback
             cancelLoad = null
             val content = response.getOrElse {
-                fail(it.message ?: "无法读取章节，请在阅读页重试")
+                fail(it.message ?: "无法读取章节，请在阅读页重试", "章节读取失败 · ${it.javaClass.simpleName}")
                 return@callback
             }
             background({ ReadingTrack(content.text) }) { result ->
                 if (request != generation) return@background
                 val loaded = result.getOrNull()
-                if (loaded == null || loaded.parts.isEmpty()) return@background fail("本章没有可朗读的文字")
+                if (loaded == null || loaded.parts.isEmpty()) return@background fail("本章没有可朗读的文字", "章节解析失败或无正文")
                 chapter = ReaderChapter(target.id, content.title.ifBlank { target.title })
                 original = ListeningReader.notificationIntent(context, book, target.id, returnToken)
                 playback.setOriginal(original)
+                val elapsed = SystemClock.elapsedRealtime() - startedAt
+                HookDiagnostics.recordResult("listening", "章节准备完成 · ${loaded.parts.size} 段 · $elapsed ms")
                 track = loaded
                 loading = false
                 select(loaded.indexAt(desiredOffset), desiredOffset)
@@ -240,7 +244,7 @@ internal class ListeningSession(
     private fun prepareChapter(): Boolean {
         main.removeCallbacks(discardIdleAudio)
         if (!playback.start()) {
-            fail(playback.startError)
+            fail(playback.startError, "播放初始化失败")
             return false
         }
         playback.setArtwork(artwork, artworkAccent)
@@ -278,8 +282,8 @@ internal class ListeningSession(
         main.removeCallbacks(discardIdleAudio)
         pauseClock()
         val selected = if (voice.sampleUrl == null) voice else voice.copy(sampleUrl = null)
-        if (selected.remote && !store.allowed(selected)) return fail("请在音色库重新确认朗读服务")
-        if (!playback.start()) return fail(playback.startError)
+        if (selected.remote && !store.allowed(selected)) return fail("请在音色库重新确认朗读服务", "待确认朗读服务")
+        if (!playback.start()) return fail(playback.startError, "播放初始化失败")
         playback.setOriginal(original)
         playback.setArtwork(artwork, artworkAccent)
         val text = captionAt(index)
@@ -341,8 +345,17 @@ internal class ListeningSession(
         ) {
             // 本次会话临时切换，保留本书原来的音色设置。试听和认证失败始终显示真实错误。
             android.widget.Toast.makeText(context, "语音服务连接失败，已改用系统语音", android.widget.Toast.LENGTH_SHORT).show()
+            HookDiagnostics.recordResult("listening", "语音服务连接失败 · 已切换系统语音")
             switchOutput(systemVoice)
-        } else fail(reason)
+        } else {
+            val category = when (reason) {
+                ProviderHttp.TIMEOUT -> "语音服务超时"
+                ProviderHttp.UNREACHABLE -> "语音服务连接失败"
+                else -> ProviderFailure.entries.firstOrNull { it.hint == reason }?.hint
+                    ?: if (selected.remote) "在线朗读失败" else "本机朗读失败"
+            }
+            fail(reason, category)
+        }
     }
 
     private fun nextChapter(natural: Boolean) {
@@ -514,11 +527,11 @@ internal class ListeningSession(
         }
     }
 
-    private fun fail(reason: String) {
+    private fun fail(reason: String, category: String = "书籍读取失败") {
         loading = false
         error = reason
         pause()
-        ModuleFileLogger.w("CWMHook.Listening", "Playback suspended")
+        HookDiagnostics.recordResult("listening", "朗读暂停 · $category")
     }
 
     private fun timeLeft(): Long = (remainingMs - if (timerStarted != 0L) {

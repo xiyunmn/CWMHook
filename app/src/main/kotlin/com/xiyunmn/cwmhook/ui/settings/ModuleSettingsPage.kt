@@ -65,7 +65,6 @@ import com.xiyunmn.cwmhook.core.compose.ModuleIcon
 import com.xiyunmn.cwmhook.core.compose.PageBackPreview
 import com.xiyunmn.cwmhook.core.compose.moduleComposeView
 import com.xiyunmn.cwmhook.core.compose.moduleSafeDrawing
-import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
 import com.xiyunmn.cwmhook.core.runtime.HookDiagnostics
 import com.xiyunmn.cwmhook.core.runtime.ModuleViewTaskRegistry
 import com.xiyunmn.cwmhook.feature.chapterbackup.ChapterBackupDestination
@@ -92,8 +91,6 @@ internal class ModuleSettingsPage(
     private val overlay: FrameLayout,
     theme: PanelTheme,
     private val session: ModuleSettingsSession,
-    hiddenFeaturesUnlocked: Boolean,
-    private val chapterBackupUnlockAllowed: StateFlow<Boolean>,
     restoreState: RestoreState? = null,
     private val manualSignInRunning: StateFlow<Boolean>,
     private val readBroadcastEnabled: () -> Boolean?,
@@ -101,7 +98,6 @@ internal class ModuleSettingsPage(
     private val onManualAutoSignIn: () -> Unit,
     private val onImportReaderFonts: () -> Unit,
     private val onChooseChapterBackupDirectory: () -> Unit,
-    private val onUnlockHiddenFeatures: () -> Boolean,
     private val onSave: (SettingsAction, ModuleSettingsDraft, ModuleSettingsDraft, (SettingsSaveResult) -> Unit) -> Unit,
     private val onApply: (ModuleSettingsDraft, ModuleSettingsDraft) -> Unit,
     private val onRestartHost: () -> Unit,
@@ -112,7 +108,6 @@ internal class ModuleSettingsPage(
     private var voiceHost by mutableStateOf<VoiceHost?>(null)
     private val draft get() = session.draft
     private var closing = false
-    private var hiddenFeaturesUnlocked by mutableStateOf(hiddenFeaturesUnlocked)
     private var bottomTabState = BottomTabPanelState.from(draft.bottomTab)
     private val entryPage = restoreState?.entryPage ?: Page.Overview
     private var currentPage by mutableStateOf(restoreState?.page ?: entryPage)
@@ -126,7 +121,6 @@ internal class ModuleSettingsPage(
     private val menu = SettingsMenu()
     private var editor: ReaderBackgroundEditor? = null
     private val hostVersion by lazy { hostVersionName() }
-    private var versionTapCount = 0
     private var revision by mutableIntStateOf(0)
     private var library: ReaderBackgroundLibrary? = null
     private var diagnosticSnapshot: HookDiagnostics.Snapshot? = null
@@ -366,6 +360,7 @@ internal class ModuleSettingsPage(
         val diagnostics = if (page == Page.Diagnostics) {
             diagnosticSnapshot ?: remember { HookDiagnostics.snapshot() }
         } else null
+        val device = diagnostics?.let { diagnosticEnvironment(activity, generation, it, session.saved) }
         val saving = remember(generation) { session.saving }
         val title = if (saving) "正在保存…" else stringResource(page.titleRes)
         Column(Modifier.fillMaxSize().moduleSafeDrawing(includeIme = false)) {
@@ -375,11 +370,11 @@ internal class ModuleSettingsPage(
                 modifier = Modifier.cancelMovedTaps(),
                 actions = {
                     if (diagnostics != null) DiagnosticActions(
-                        activity, diagnostics, { render(Page.Diagnostics) }, ::toast,
+                        activity, diagnostics, device, { render(Page.Diagnostics) }, ::toast,
                     )
                     if (overview) menu.MoreAction(
-                        onImport = { SettingsFiles.importConfig(activity, session, backupAccess()) },
-                        onExport = { SettingsFiles.exportConfig(activity, session.saved.copy(), backupAccess()) },
+                        onImport = { SettingsFiles.importConfig(activity, session) },
+                        onExport = { SettingsFiles.exportConfig(activity, session.saved.copy()) },
                         onReset = ::confirmResetDrafts,
                     )
                 },
@@ -388,7 +383,7 @@ internal class ModuleSettingsPage(
                 if (overview) {
                     Overview(generation, remember(generation) { draft.copy() })
                 } else if (diagnostics != null) {
-                    DiagnosticResults(diagnostics, scrollState)
+                    DiagnosticResults(diagnostics, device, scrollState)
                 } else if (page == Page.ReaderBackground) {
                     ReaderBackground(remember(generation) { session.saved.readerBackground })
                 } else if (page == Page.GlassBars) {
@@ -512,7 +507,6 @@ internal class ModuleSettingsPage(
     private fun Overview(generation: Int, settings: ModuleSettingsDraft) {
         val strings = LocalResources.current
         val scope = rememberCoroutineScope()
-        val showHidden = hiddenFeaturesUnlocked
         // 首页与底栏编辑共用标题栏、保存栏和安全区。预先确定预览能否固定，免去子页二次组合。
         val pinnedHeight = with(LocalDensity.current) { 320.dp.roundToPx() + 8.dp.roundToPx() }
         LazyColumn(
@@ -625,7 +619,6 @@ internal class ModuleSettingsPage(
                 } else {
                     stringResource(R.string.settings_font_count, fontCount)
                 }
-                val showExport = showHidden && chapterBackupUnlockAllowed.collectAsState().value
                 ModuleGroup(stringResource(R.string.settings_group_reader)) {
                     CardListGroup {
                         toggle(
@@ -657,15 +650,13 @@ internal class ModuleSettingsPage(
                         ) {
                             draft.libraryTools = draft.libraryTools.copy(saveReaderImage = it)
                         }
-                        if (showExport) {
-                            toggle(
-                                strings.getString(Page.ChapterBackup.titleRes),
-                                strings.getString(R.string.settings_export_summary),
-                                settings.chapterBackup.enabled,
-                                icon = Lucide.drawable.lucide_ic_file_down,
-                                onOpen = { render(Page.ChapterBackup) },
-                            ) { draft.chapterBackup = draft.chapterBackup.copy(enabled = it) }
-                        }
+                        toggle(
+                            strings.getString(Page.ChapterBackup.titleRes),
+                            strings.getString(R.string.settings_export_summary),
+                            settings.chapterBackup.enabled,
+                            icon = Lucide.drawable.lucide_ic_file_down,
+                            onOpen = { render(Page.ChapterBackup) },
+                        ) { draft.chapterBackup = draft.chapterBackup.copy(enabled = it) }
                     }
                 }
             }
@@ -718,15 +709,13 @@ internal class ModuleSettingsPage(
                                 },
                             )
                         }
-                        if (showHidden) {
-                            toggle(
-                                strings.getString(R.string.settings_weekly_box),
-                                strings.getString(R.string.settings_restart_required),
-                                settings.rewardAdSkip.enabled,
-                                icon = Lucide.drawable.lucide_ic_gift,
-                            ) {
-                                draft.rewardAdSkip = draft.rewardAdSkip.copy(enabled = it)
-                            }
+                        toggle(
+                            strings.getString(R.string.settings_weekly_box),
+                            strings.getString(R.string.settings_restart_required),
+                            settings.rewardAdSkip.enabled,
+                            icon = Lucide.drawable.lucide_ic_gift,
+                        ) {
+                            draft.rewardAdSkip = draft.rewardAdSkip.copy(enabled = it)
                         }
                     }
                 }
@@ -765,9 +754,11 @@ internal class ModuleSettingsPage(
                             val confirm = stringResource(R.string.settings_clear)
                             ModuleActionRow(title, Lucide.drawable.lucide_ic_file_text, RowAction.DELETE) {
                                 menu.confirm(title, message, confirm) {
-                                    val cleared = ModuleFileLogger.clear(activity)
-                                    val result = if (cleared) R.string.settings_logs_cleared else R.string.settings_clear_logs_failed
-                                    toast(strings.getString(result))
+                                    scope.launch {
+                                        val cleared = SettingsFiles.clearLogs()
+                                        val result = if (cleared) R.string.settings_logs_cleared else R.string.settings_clear_logs_failed
+                                        toast(strings.getString(result))
+                                    }
                                 }
                             }
                         }
@@ -779,10 +770,10 @@ internal class ModuleSettingsPage(
                     CardListGroup {
                         item {
                             BasicComponent(
-                                modifier = Modifier.cancelMovedTaps(), title = stringResource(R.string.settings_version),
+                                title = stringResource(R.string.settings_version),
                                 startAction = settingsIcon(Lucide.drawable.lucide_ic_info),
                                 insideMargin = settingsRowInsets,
-                                summary = versionSummary().replace("\n", " · "), onClick = ::handleVersionTap,
+                                summary = stringResource(R.string.settings_version_summary, hostVersion, BuildConfig.VERSION_NAME),
                             )
                         }
                         item {
@@ -1093,15 +1084,12 @@ internal class ModuleSettingsPage(
         bottomTabState = BottomTabPanelState.from(draft.bottomTab)
     }
 
-    private fun backupAccess() = SettingsBackup.Access(hiddenFeaturesUnlocked, chapterBackupUnlockAllowed.value)
-
     internal fun previewImport(
         original: ModuleSettingsDraft,
-        access: SettingsBackup.Access,
         preview: SettingsBackup.Preview,
     ): Boolean {
         fun valid() = !closing && !session.saving && session.page === this && currentPage == Page.Overview &&
-            !editing && voiceHost?.showing != true && session.saved == original && backupAccess() == access
+            !editing && voiceHost?.showing != true && session.saved == original
         if (!valid() || menu.showing) return false
         if (preview.changes.isEmpty()) {
             toast(if (preview.skipped == 0) "配置与已保存的设置相同" else "没有可更新的设置，已跳过 ${preview.skipped} 项")
@@ -1264,29 +1252,6 @@ internal class ModuleSettingsPage(
         }
     }
 
-    private fun versionSummary(): String {
-        return "刺猬猫阅读 $hostVersion\nCWMHook ${BuildConfig.VERSION_NAME}"
-    }
-
-    private fun handleVersionTap() {
-        if (hiddenFeaturesUnlocked) {
-            toast(versionSummary().replace('\n', ' '))
-            return
-        }
-        versionTapCount += 1
-        if (versionTapCount < HIDDEN_FEATURE_UNLOCK_TAPS) {
-            return
-        }
-        versionTapCount = 0
-        if (!onUnlockHiddenFeatures()) {
-            toast("隐藏功能解锁失败，请稍后重试")
-            return
-        }
-        hiddenFeaturesUnlocked = true
-        toast("隐藏功能已解锁")
-        render(Page.Overview)
-    }
-
     private fun hostVersionName(): String {
         return runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -1338,7 +1303,6 @@ internal class ModuleSettingsPage(
 
         private const val PREFETCH_SLICE_NS = 3_000_000L
         private const val CHAPTER_EXPORT_LOG_TAG = "CWMHook.ChapterExport"
-        private const val HIDDEN_FEATURE_UNLOCK_TAPS = 5
         private const val UNKNOWN_VERSION = "未知"
         private const val AUTHOR_URL = "https://github.com/xiyunmn"
         private const val REPOSITORY_URL = "https://github.com/xiyunmn/CWMHook"

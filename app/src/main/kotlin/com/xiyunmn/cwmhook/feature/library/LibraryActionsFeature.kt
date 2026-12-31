@@ -131,10 +131,7 @@ object LibraryActionsFeature {
             val rawParams = chain.args.getOrNull(0) as? Array<*>
             if (rawParams != null && rawParams.size == 10 && shouldEnforceTagAnd(chain.thisObject, rawParams)) {
                 val expanded = Array<Any?>(11) { idx -> if (idx < 10) rawParams[idx] else 1 }
-                ModuleFileLogger.i(
-                    TAG,
-                    "Enforced tag_and=1 for key=${rawParams[2]} tags=${rawParams[4]}",
-                )
+                ModuleFileLogger.i(TAG, "Applied tag intersection")
                 return@interceptProtective chain.proceed(arrayOf(expanded))
             }
             chain.proceed()

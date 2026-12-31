@@ -40,11 +40,11 @@ internal class ReaderFontTypefaceProvider(
             }
         }.getOrElse { throwable ->
             ModuleFileLogger.throttled(
-                key = "font-load-failed:$path",
+                key = "font-load-failed",
                 intervalMs = 2000L,
                 priority = Log.WARN,
                 tag = logTag,
-                message = "Failed to load custom font: $path",
+                message = "Failed to load custom font",
                 throwable = throwable,
             )
             null

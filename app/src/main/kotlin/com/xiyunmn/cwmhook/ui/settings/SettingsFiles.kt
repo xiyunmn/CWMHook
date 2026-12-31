@@ -4,7 +4,9 @@ import android.app.Activity
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
+import com.xiyunmn.cwmhook.core.compose.ModuleComposeEnvironment
 import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
+import com.xiyunmn.cwmhook.core.runtime.HookDiagnostics
 import com.xiyunmn.cwmhook.core.runtime.ModuleFilePicker
 import com.xiyunmn.cwmhook.core.runtime.ModuleFilePicker.Request
 import com.xiyunmn.cwmhook.core.runtime.ModuleFilePicker.Result
@@ -35,17 +37,18 @@ internal object SettingsFiles {
         return uri?.takeIf { it.scheme == "content" && !it.authority.isNullOrBlank() }
     }
 
-    fun exportConfig(activity: Activity, saved: ModuleSettingsDraft, access: SettingsBackup.Access) {
+    fun exportConfig(activity: Activity, saved: ModuleSettingsDraft) {
         val picker = destination("application/json", "settings", "json")
         ModuleFilePicker.launch(activity, Request.EXPORT_SETTINGS, picker) { context, data ->
             val uri = data.document() ?: return@launch Result("请选择可写入的文件")
-            val bytes = SettingsBackup.export(saved, access)
+            val bytes = SettingsBackup.export(saved)
             checkNotNull(context.contentResolver.openOutputStream(uri, "wt")).use { it.write(bytes) }
+            HookDiagnostics.recordResult("settings", "配置导出完成")
             Result("配置已导出")
         }
     }
 
-    fun importConfig(activity: Activity, session: ModuleSettingsSession, access: SettingsBackup.Access) {
+    fun importConfig(activity: Activity, session: ModuleSettingsSession) {
         val target = WeakReference(session)
         val original = session.saved.copy()
         val picker = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
@@ -58,18 +61,31 @@ internal object SettingsFiles {
             val uri = data.document() ?: return@launch Result("请选择配置文件")
             val preview = try {
                 val input = context.contentResolver.openInputStream(uri) ?: return@launch Result("无法读取配置文件")
-                input.use { SettingsBackup.read(it, original, access) }
-            } catch (_: IOException) {
+                input.use { SettingsBackup.read(it, original) }
+            } catch (failure: IOException) {
+                ModuleFileLogger.w("CWMHook.Settings", "Cannot read settings backup", failure)
+                HookDiagnostics.recordResult("settings", "配置导入失败 · 无法读取文件")
                 return@launch Result("无法读取配置文件")
-            } catch (_: Exception) {
+            } catch (failure: Exception) {
+                ModuleFileLogger.w("CWMHook.Settings", "Invalid settings backup", failure)
+                HookDiagnostics.recordResult("settings", "配置导入失败 · 文件校验未通过")
                 return@launch Result("请选择有效的 CWMHook 配置文件（JSON，最大 1 MiB）")
             }
             Result { owner ->
                 val page = target.get()?.page
-                if (page == null || !page.previewImport(original, access, preview)) {
+                if (page == null || !page.previewImport(original, preview)) {
                     Toast.makeText(owner, "设置已变化，请重新导入", Toast.LENGTH_SHORT).show()
                 }
             }
+        }
+    }
+
+    suspend fun clearLogs(): Boolean {
+        if (!ModuleLifetime.beginTask()) return false
+        return try {
+            withContext(Dispatchers.IO) { runCatching { ModuleFileLogger.clear() }.getOrDefault(false) }
+        } finally {
+            ModuleLifetime.finishTask()
         }
     }
 
@@ -89,10 +105,16 @@ internal object SettingsFiles {
             val picker = destination("application/zip", "logs", "zip")
             ModuleFilePicker.launch(activity, Request.EXPORT_LOGS, picker) { context, data ->
                 val uri = data.document() ?: return@launch Result("请选择可写入的文件")
-                val count = ModuleFileLogger.export {
+                val strings = ModuleComposeEnvironment.resources(context)
+                val snapshot = HookDiagnostics.snapshot()
+                val options = runCatching { ModuleSettingsDraft.readLocal(context).diagnosticOptions(strings) }
+                    .onFailure { ModuleFileLogger.w("CWMHook.Settings", "Cannot read diagnostic settings", it) }
+                    .getOrDefault(emptyMap())
+                val device = snapshot.environment(context, strings, options)
+                val count = ModuleFileLogger.export(snapshot.report(strings, device)) {
                     checkNotNull(context.contentResolver.openOutputStream(uri, "wt"))
                 }
-                Result(if (count == 0) NO_LOGS else "已导出 $count 个日志文件")
+                Result(if (count == 0) NO_LOGS else "已导出诊断报告和 $count 个日志文件")
             }
         } finally {
             ModuleLifetime.finishTask()

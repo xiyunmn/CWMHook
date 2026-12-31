@@ -303,13 +303,13 @@ internal class ChapterExportSelectionWindow(
                 setCandidates(candidates, null)
                 ModuleFileLogger.i(
                     TAG,
-                    "Chapter export candidates loaded: book=${book.bookId}, total=${candidates.size}, available=${availableIds.size}",
+                    "Chapter export candidates loaded: total=${candidates.size}, available=${availableIds.size}",
                 )
             }
 
             override fun onFailure(message: String) {
                 if (!isShowing()) return
-                ModuleFileLogger.w(TAG, "Chapter export candidates load failed: $message")
+                ModuleFileLogger.w(TAG, "Chapter export candidates load failed")
                 Toast.makeText(activity, message.ifBlank { "读取目录失败" }, Toast.LENGTH_LONG).show()
                 dismiss()
             }
@@ -805,7 +805,6 @@ internal class ChapterExportSelectionWindow(
                 override fun onStarted() {
                     if (!isShowing()) return
                     exporting = true
-                    ModuleFileLogger.i(TAG, "Selected chapter export started: format=${exportFormat.displayName}, selected=${selected.size}")
                     status = Status("正在准备导出 ${selected.size} 章…")
                 }
 
@@ -823,7 +822,6 @@ internal class ChapterExportSelectionWindow(
                 override fun onSuccess(result: ChapterBackupResult) {
                     exporting = false
                     if (!isShowing()) return
-                    ModuleFileLogger.i(TAG, "Selected chapter export success: chapters=${result.chapterCount}, output=${result.outputLabel}")
                     val strings = ModuleComposeEnvironment.resources(activity)
                     val message = if (result.missingIllustrations > 0) {
                         strings.getString(R.string.chapter_export_missing_images, result.chapterCount, result.missingIllustrations)
@@ -837,7 +835,6 @@ internal class ChapterExportSelectionWindow(
                 override fun onFailure(message: String) {
                     exporting = false
                     if (!isShowing()) return
-                    ModuleFileLogger.w(TAG, "Selected chapter export failed: $message")
                     val text = message.ifBlank { "导出失败" }
                     Toast.makeText(activity, text, Toast.LENGTH_LONG).show()
                     status = Status(text, error = true)
@@ -859,7 +856,7 @@ internal class ChapterExportSelectionWindow(
         }
         ModuleFileLogger.i(
             TAG,
-            "Chapter export selector pending restore captured: reason=$reason activity=${state.activityClassName} book=${state.book.bookId}, loaded=${state.hasCandidates}",
+            "Chapter export selector pending restore captured: reason=$reason activity=${state.activityClassName}, loaded=${state.hasCandidates}",
         )
     }
 
@@ -997,7 +994,7 @@ internal class ChapterExportSelectionWindow(
                         ChapterExportSelectionWindow(activity, exporter, bookInfo, downloadType ?: state.downloadType, state).show()
                         ModuleFileLogger.i(
                             TAG,
-                            "Chapter export selector restored after host recreate: reason=$reason activity=${activity.javaClass.name} book=${state.book.bookId}, loaded=${state.hasCandidates}",
+                            "Chapter export selector restored after host recreate: reason=$reason activity=${activity.javaClass.name}, loaded=${state.hasCandidates}",
                         )
                     }
                 }

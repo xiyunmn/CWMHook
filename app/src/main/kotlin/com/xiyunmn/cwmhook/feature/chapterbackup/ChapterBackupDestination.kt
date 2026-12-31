@@ -164,8 +164,10 @@ internal class ChapterBackupDestination(
         }
         addTextEntry(zip, "OEBPS/styles/style.css", epubCss())
         val illustrations = linkedMapOf<String, EpubImage?>()
+        var references = 0
         for (chapter in chapterItems) {
             val xhtml = epubChapterXhtml(book, chapter) { source ->
+                references++
                 if (source !in illustrations) {
                     verifyReader()
                     val id = "illustration_${illustrations.size + 1}"
@@ -176,6 +178,9 @@ internal class ChapterBackupDestination(
             addTextEntry(zip, "OEBPS/${chapter.href}", xhtml)
         }
         val images = illustrations.values.filterNotNull()
+        if (includeIllustrations) {
+            ModuleFileLogger.i(logTag, "EPUB 插图 $references 处，去重后 ${illustrations.size} 张，写入 ${images.size} 张，缺失 ${illustrations.size - images.size} 张")
+        }
         addTextEntry(zip, "OEBPS/content.opf", epubPackageOpf(book, chapterItems, cover, images))
         return illustrations.size - images.size
     }
@@ -676,10 +681,17 @@ body.cover-page {
 
     private fun addImage(zip: ZipOutputStream, id: String, read: () -> ByteArray?): EpubImage? {
         val (mime, bytes) = try {
-            val data = read() ?: return null
-            normalizeImage(data) ?: return null
+            val data = read() ?: run {
+                ModuleFileLogger.w(logTag, "EPUB $id 图片来源不可用")
+                return null
+            }
+            normalizeImage(data) ?: run {
+                ModuleFileLogger.w(logTag, "EPUB $id 图片解码或转换失败")
+                return null
+            }
         } catch (failure: Exception) {
-            ModuleFileLogger.w(logTag, "Failed to load EPUB $id: ${failure.javaClass.simpleName}")
+            val reason = if (failure is ImageHttpError) "HTTP ${failure.status}" else failure.javaClass.simpleName
+            ModuleFileLogger.w(logTag, "EPUB $id 图片读取失败 · $reason")
             return null
         }
         val image = EpubImage(id, "images/$id.${extensionForMime(mime)}", mime)
@@ -712,6 +724,8 @@ body.cover-page {
         return readNetworkImage(uri.toURL(), illustration = true)
     }
 
+    private class ImageHttpError(val status: Int) : java.io.IOException()
+
     private fun readNetworkImage(source: URL, illustration: Boolean): ByteArray? {
         var url = source
         repeat(5) {
@@ -731,10 +745,10 @@ body.cover-page {
                 connection.readTimeout = 12_000
                 connection.instanceFollowRedirects = !illustration
                 connection.setRequestProperty("User-Agent", "CWMHook")
-                when (connection.responseCode) {
+                when (val status = connection.responseCode) {
                     in 200..299 -> return connection.inputStream.use { it.readLimited(IMAGE_MAX_BYTES) }
                     301, 302, 303, 307, 308 -> url = URL(url, connection.getHeaderField("Location") ?: return null)
-                    else -> return null
+                    else -> throw ImageHttpError(status)
                 }
             } finally {
                 connection.disconnect()

@@ -9,12 +9,13 @@ import android.util.Log
 import com.xiyunmn.cwmhook.config.debug.DebugConfigStore
 import java.io.File
 import java.io.OutputStream
+import java.util.concurrent.FutureTask
 
 object ModuleFileLogger {
     private const val TAG = "CWMHook.FileLogger"
     private const val LOG_DIR = "cwmhook/logs"
     private const val LOG_FILE = "cwmhook.log"
-    private const val MAX_LOG_BYTES = 768 * 1024L
+    private const val MAX_LOG_BYTES = 1024 * 1024L
     private const val MAX_BACKUP_COUNT = 4
     private const val MAX_EARLY_LINES = 240
     private const val MAX_THROTTLE_KEYS = 256
@@ -27,56 +28,44 @@ object ModuleFileLogger {
     private var handlerThread: HandlerThread? = null
     private var handler: Handler? = null
     private var writer: ModuleLogFileWriter? = null
-    private var initialized = false
-    private var fileLoggingEnabled = false
+    @Volatile private var initialized = false
+    @Volatile private var fileLoggingEnabled = false
+    internal val recording get() = !initialized || fileLoggingEnabled
     private var droppedEarlyLines = 0
 
     fun init(context: Context, processName: String) {
         val appContext = context.applicationContext ?: context
         val dir = File(appContext.filesDir, LOG_DIR)
         val enabled = DebugConfigStore.readLocal(appContext).detailedFileLogEnabled
-        val linesToFlush: List<String>
         synchronized(lock) {
-            if (initialized) {
-                fileLoggingEnabled = enabled
-                return
+            if (!initialized) {
+                writer = ModuleLogFileWriter(dir, LOG_FILE, MAX_LOG_BYTES, MAX_BACKUP_COUNT)
+                if (enabled) {
+                    val lines = buildList {
+                        add(ModuleLogLineFormatter.format(Log.INFO, TAG, "Logger initialized process=$processName"))
+                        if (droppedEarlyLines > 0) {
+                            add(ModuleLogLineFormatter.format(Log.WARN, TAG, "Dropped $droppedEarlyLines early lines"))
+                        }
+                        addAll(earlyLines)
+                    }
+                    enqueueLocked(lines)
+                }
+                earlyLines.clear()
+                droppedEarlyLines = 0
             }
-            initialized = true
             fileLoggingEnabled = enabled
-            writer = ModuleLogFileWriter(
-                dir = dir,
-                logFileName = LOG_FILE,
-                maxLogBytes = MAX_LOG_BYTES,
-                maxBackupCount = MAX_BACKUP_COUNT,
-            )
-            val thread = HandlerThread("CWMHookFileLogger", Process.THREAD_PRIORITY_BACKGROUND)
-            thread.start()
-            handlerThread = thread
-            handler = Handler(thread.looper)
-            linesToFlush = buildList {
-                add(ModuleLogLineFormatter.format(Log.INFO, TAG, "Logger initialized"))
-                add(ModuleLogLineFormatter.format(Log.INFO, TAG, "process=$processName"))
-                add(ModuleLogLineFormatter.format(Log.INFO, TAG, "path=${File(dir, LOG_FILE).absolutePath}"))
-                if (droppedEarlyLines > 0) {
-                    add(ModuleLogLineFormatter.format(Log.WARN, TAG, "Dropped $droppedEarlyLines early log lines before initialization"))
-                }
-                while (earlyLines.isNotEmpty()) {
-                    add(earlyLines.removeFirst())
-                }
-            }
+            initialized = true
         }
-        enqueue(linesToFlush)
     }
 
     fun setDetailedFileLoggingEnabled(enabled: Boolean) {
-        if (!enabled) {
-            log(Log.INFO, TAG, "Detailed file logging disabled")
-        }
         synchronized(lock) {
+            if (fileLoggingEnabled == enabled) return
+            if (initialized) {
+                val state = if (enabled) "enabled" else "disabled"
+                enqueueLocked(listOf(ModuleLogLineFormatter.format(Log.INFO, TAG, "Detailed file logging $state")))
+            }
             fileLoggingEnabled = enabled
-        }
-        if (enabled) {
-            log(Log.INFO, TAG, "Detailed file logging enabled")
         }
     }
 
@@ -97,31 +86,27 @@ object ModuleFileLogger {
             .onFailure { throwable -> Log.w(TAG, "Failed waiting for logger shutdown", throwable) }
     }
 
-    internal fun hasLogs(): Boolean = synchronized(lock) { writer }?.hasLogs() == true
-
-    internal fun export(openOutput: () -> OutputStream): Int =
-        checkNotNull(synchronized(lock) { writer }).export(openOutput)
-
-    fun clear(context: Context): Boolean {
-        val appContext = context.applicationContext ?: context
-        val dir = File(appContext.filesDir, LOG_DIR)
-        val currentWriter = synchronized(lock) {
-            handler?.removeCallbacksAndMessages(null)
-            writer
+    // 只从文件选择器或 IO 协程调用。等待队列中更早的写入，压缩、SAF 写入均留在调用线程。
+    private fun <T> afterPending(action: (ModuleLogFileWriter) -> T): T {
+        val task = synchronized(lock) {
+            val target = checkNotNull(writer)
+            val queue = handler
+            val pending = FutureTask { action(target) }
+            if (queue != null && Thread.currentThread() !== handlerThread) check(queue.post(pending))
+            else pending.run()
+            pending
         }
-        return try {
-            currentWriter?.clear()
-                ?: ModuleLogFileWriter(
-                    dir = dir,
-                    logFileName = LOG_FILE,
-                    maxLogBytes = MAX_LOG_BYTES,
-                    maxBackupCount = MAX_BACKUP_COUNT,
-                ).clear()
-        } catch (throwable: Throwable) {
-            Log.e(TAG, "Failed to clear module log files", throwable)
-            false
-        }
+        return task.get()
     }
+
+    internal fun hasLogs(): Boolean = afterPending { it.hasLogs() }
+
+    internal fun export(diagnostics: String, openOutput: () -> OutputStream): Int {
+        val files = afterPending { it.snapshot() }
+        return files.export(diagnostics, openOutput)
+    }
+
+    internal fun clear(): Boolean = afterPending { it.clear() }
 
     fun i(tag: String, message: String, throwable: Throwable? = null) {
         log(Log.INFO, tag, message, throwable)
@@ -143,50 +128,48 @@ object ModuleFileLogger {
         message: String,
         throwable: Throwable? = null,
     ) {
-        val now = SystemClock.uptimeMillis()
-        if (!throttler.shouldLog(key, intervalMs, now)) {
-            return
-        }
+        if (!shouldLog(key, intervalMs)) return
         log(priority, tag, message, throwable)
     }
 
+    internal fun shouldLog(key: String, intervalMs: Long) =
+        recording && throttler.shouldLog(key, intervalMs, SystemClock.uptimeMillis())
+
+    internal inline fun throttledDebug(tag: String, owner: Any, intervalMs: Long, message: () -> String) {
+        if (!recording) return
+        if (shouldLog("$tag:${System.identityHashCode(owner)}", intervalMs)) log(Log.DEBUG, tag, message())
+    }
+
     fun log(priority: Int, tag: String, message: String, throwable: Throwable? = null) {
+        if (!recording) return
         val line = trimLine(ModuleLogLineFormatter.format(priority, tag, message, throwable))
-        val currentHandler = synchronized(lock) {
-            val current = handler
-            when {
-                current == null -> {
-                    if (earlyLines.size >= MAX_EARLY_LINES) {
-                        earlyLines.removeFirst()
-                        droppedEarlyLines += 1
-                    }
-                    earlyLines.addLast(line)
-                    null
+        synchronized(lock) {
+            if (!initialized) {
+                if (earlyLines.size >= MAX_EARLY_LINES) {
+                    earlyLines.removeFirst()
+                    droppedEarlyLines++
                 }
-                fileLoggingEnabled -> current
-                else -> null
+                earlyLines.addLast(line)
+            } else if (fileLoggingEnabled) {
+                enqueueLocked(listOf(line))
             }
         }
-        currentHandler?.post {
-            writeLines(listOf(line))
-        }
     }
 
-    private fun enqueue(lines: List<String>) {
-        val currentHandler = synchronized(lock) { handler }
-        currentHandler?.post {
-            writeLines(lines)
+    // 停止记录后仍让已接收的事件按顺序落盘，包括关闭开关的最后一条。
+    private fun enqueueLocked(lines: List<String>) {
+        val target = writer ?: return
+        val queue = handler ?: HandlerThread("CWMHookFileLogger", Process.THREAD_PRIORITY_BACKGROUND).let { thread ->
+            thread.start()
+            handlerThread = thread
+            Handler(thread.looper).also { handler = it }
         }
-    }
-
-    private fun writeLines(lines: List<String>) {
-        val currentWriter = synchronized(lock) {
-            if (fileLoggingEnabled) writer else null
-        } ?: return
-        try {
-            currentWriter.write(lines)
-        } catch (throwable: Throwable) {
-            Log.e(TAG, "Failed to write module log", throwable)
+        queue.post {
+            try {
+                target.write(lines)
+            } catch (failure: Throwable) {
+                Log.e(TAG, "Failed to write module log: ${failure.javaClass.simpleName}")
+            }
         }
     }
 

@@ -1,5 +1,6 @@
 ﻿package com.xiyunmn.cwmhook.plan
 
+import android.util.Log
 import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
 import com.xiyunmn.cwmhook.core.runtime.HookDiagnostics
 import io.github.libxposed.api.XposedModule
@@ -35,6 +36,9 @@ internal class HookInstaller(private val module: XposedModule) {
                 }
             } catch (failure: Throwable) {
                 HookDiagnostics.unavailable("安装过程", HookDiagnostics.failure(failure))
+                runCatching {
+                    module.log(Log.ERROR, "CWMHook.HookInstaller", "Install failed: ${entry.id} phase=$phase · ${failure.javaClass.name}")
+                }
                 ModuleFileLogger.e("CWMHook.HookInstaller", "Install failed: ${entry.id} phase=$phase", failure)
             } finally {
                 HookDiagnostics.end()

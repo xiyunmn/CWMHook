@@ -6,7 +6,6 @@ import android.widget.FrameLayout
 import android.widget.Toast
 import com.xiyunmn.cwmhook.R
 import com.xiyunmn.cwmhook.config.disclaimer.ModuleDisclaimerStore
-import com.xiyunmn.cwmhook.config.hidden.HiddenFeatureUnlockStore
 import com.xiyunmn.cwmhook.core.compose.ModuleComposeEnvironment
 import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
 import com.xiyunmn.cwmhook.core.runtime.ModuleLifetime
@@ -31,7 +30,6 @@ import com.xiyunmn.cwmhook.feature.shelfsearch.ShelfSearchFeature
 import com.xiyunmn.cwmhook.feature.startupprobe.StartupNetworkTaskProbe
 import com.xiyunmn.cwmhook.feature.statusbar.ImmersiveStatusBarFeature
 import com.xiyunmn.cwmhook.host.popup.BroadcastPopupHost
-import com.xiyunmn.cwmhook.runtime.XposedRuntimeGate
 import com.xiyunmn.cwmhook.ui.common.PanelTheme
 import com.xiyunmn.cwmhook.ui.restart.SettingsHostRestarter
 import com.xiyunmn.cwmhook.ui.settings.ModuleRiskDisclaimerDialog
@@ -41,7 +39,6 @@ import com.xiyunmn.cwmhook.ui.settings.ModuleSettingsPageWindow
 import com.xiyunmn.cwmhook.ui.settings.ModuleSettingsSession
 import io.github.libxposed.api.XposedModule
 import java.util.WeakHashMap
-import kotlinx.coroutines.flow.MutableStateFlow
 
 object ModuleSettingsFeature {
     private const val TAG = "CWMHook.ModuleSettings"
@@ -68,7 +65,6 @@ object ModuleSettingsFeature {
     )
     private val attachedEntries = WeakHashMap<View, String>()
     private val profileEntries = WeakHashMap<ProfileSettingsRow, Unit>()
-    private val chapterBackupAllowed by lazy { MutableStateFlow(false) }
     private var prepared = false
 
     private fun prepareSettings(activity: Activity) {
@@ -80,18 +76,13 @@ object ModuleSettingsFeature {
                 try {
                     android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
                     // 预热资源、偏好和文字排版。真正打开时仍按最新配置创建草稿。
-                    runCatching {
-                        val resources = ModuleComposeEnvironment.resources(app)
-                        if (ModuleDisclaimerStore.isAccepted(app)) {
-                            HiddenFeatureUnlockStore.isUnlocked(app)
-                            ModuleSettingsDraft.readLocal(app)
-                            ModuleSettingsPage.prepareText(app, resources.getString(R.string.settings_title))
-                        }
-                    }.onFailure { ModuleFileLogger.w(TAG, "Cannot prepare settings resources", it) }
-                    // 框架检查会读取包元数据和 APK 目录，结果只在本代模块中复用。
-                    chapterBackupAllowed.value = XposedRuntimeGate.isRootFramework(app)
+                    val resources = ModuleComposeEnvironment.resources(app)
+                    if (ModuleDisclaimerStore.isAccepted(app)) {
+                        ModuleSettingsDraft.readLocal(app)
+                        ModuleSettingsPage.prepareText(app, resources.getString(R.string.settings_title))
+                    }
                 } catch (error: Throwable) {
-                    ModuleFileLogger.w(TAG, "Cannot resolve framework capabilities", error)
+                    ModuleFileLogger.w(TAG, "Cannot prepare settings resources", error)
                 } finally {
                     ModuleLifetime.finishTask()
                 }
@@ -246,8 +237,6 @@ object ModuleSettingsFeature {
             overlay = overlay,
             theme = theme,
             session = session,
-            hiddenFeaturesUnlocked = HiddenFeatureUnlockStore.isUnlocked(activity),
-            chapterBackupUnlockAllowed = chapterBackupAllowed,
             restoreState = restored,
             manualSignInRunning = AutoSignInFeature.manualInProgress,
             readBroadcastEnabled = { BroadcastPopupHost.readEnabled(activity.applicationContext) },
@@ -260,9 +249,6 @@ object ModuleSettingsFeature {
             },
             onChooseChapterBackupDirectory = {
                 ChapterBackupFeature.launchDirectoryPicker(activity)
-            },
-            onUnlockHiddenFeatures = {
-                HiddenFeatureUnlockStore.setUnlocked(activity)
             },
             onSave = { action, original, draft, complete ->
                 ModuleSettingsSaver.save(activity.applicationContext, action, original, draft, complete)

@@ -409,9 +409,9 @@ internal class StatusBarRuntime(
             val visible = StatusBarComposition.over(probe.visibleMask, dim)
             if (session.overlays.update(requireNotNull(token), color, visible)) {
                 session.composeOverlays()
-                ModuleFileLogger.throttled("status-overlay:${System.identityHashCode(source)}", 500L,
-                    android.util.Log.DEBUG, "CWMHook.StatusBar",
-                    "Overlay ${source.javaClass.simpleName}: mask=#%08X visible=#%08X count=${session.overlays.size}".format(color, visible))
+                ModuleFileLogger.throttledDebug("CWMHook.StatusBar", source, 500L) {
+                    "Overlay ${source.javaClass.simpleName}: mask=#%08X visible=#%08X count=${session.overlays.size}".format(color, visible)
+                }
             }
             syncWindowAppearance(session)
         }

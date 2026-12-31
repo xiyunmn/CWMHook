@@ -234,6 +234,7 @@ internal object ParagraphCounts {
     }
 
     private fun log(event: String) {
+        if (!ModuleFileLogger.recording) return
         ModuleFileLogger.throttled("paragraph.$event", 30_000L, Log.INFO, "CWMHook.Performance", "间帖计数 · $event")
     }
 }

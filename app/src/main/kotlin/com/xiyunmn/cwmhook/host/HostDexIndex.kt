@@ -8,8 +8,6 @@ import android.os.Looper
 import android.os.Process
 import android.os.SystemClock
 import android.util.AtomicFile
-import android.util.Log
-import com.xiyunmn.cwmhook.BuildConfig
 import com.xiyunmn.cwmhook.core.XposedCompat
 import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
 import com.xiyunmn.cwmhook.core.runtime.HookDiagnostics
@@ -79,7 +77,6 @@ internal object HostDexIndex {
                     val start = SystemClock.elapsedRealtime()
                     val attempt = runCatching { prepare(app, host, module) }.getOrElse {
                         ModuleFileLogger.w(TAG, "DexKit unavailable", it)
-                        if (BuildConfig.DEBUG) Log.w(TAG, "DexKit unavailable", it)
                         Index("DexKit 未就绪 · ${HookDiagnostics.failure(it)}", emptyMap(), false)
                     }
                     // 同一加载器的补扫异常时继续使用此前已确认的结果，不写入残缺缓存。
@@ -88,7 +85,6 @@ internal object HostDexIndex {
                     } else attempt
                     val message = "${result.source} · ${result.entries.size} 组 · ${SystemClock.elapsedRealtime() - start} ms"
                     ModuleFileLogger.i(TAG, message)
-                    if (BuildConfig.DEBUG) Log.i(TAG, message)
                     posted = main.post {
                         try {
                             synchronized(this) {

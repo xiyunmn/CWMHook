@@ -19,6 +19,7 @@ object StartupTimelineProbe {
     private var baseElapsedMs = 0L
 
     fun mark(name: String, detail: String? = null) {
+        if (!ModuleFileLogger.recording) return
         val event = Event(nowMs(), name, detail)
         synchronized(lock) {
             if (baseElapsedMs == 0L) {

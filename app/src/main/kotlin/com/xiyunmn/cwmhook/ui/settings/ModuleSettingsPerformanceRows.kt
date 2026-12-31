@@ -35,6 +35,22 @@ internal class PerformancePageState {
     val scroll = PerformanceTab.entries.associateWith { ScrollState(0) }
 }
 
+internal val PerformanceRule.titleRes: Int
+    get() = when (this) {
+        PerformanceRule.REFRESH -> R.string.performance_refresh
+        PerformanceRule.STALE_ERRORS -> R.string.performance_stale_errors
+        PerformanceRule.READER_RECOVERY -> R.string.performance_reader_recovery
+        PerformanceRule.SHELF_EMPTY -> R.string.performance_shelf_empty
+        PerformanceRule.SHELF_PRIORITY -> R.string.performance_shelf_priority
+        PerformanceRule.DETAIL -> R.string.performance_detail
+        PerformanceRule.CATALOG -> R.string.performance_catalog
+        PerformanceRule.PARAGRAPH_COUNTS -> R.string.performance_paragraph
+        PerformanceRule.BOOKMARKS -> R.string.performance_bookmarks
+        PerformanceRule.PREFETCH -> R.string.performance_prefetch
+        PerformanceRule.SEARCH -> R.string.performance_search
+        PerformanceRule.SEARCH_PAGING -> R.string.performance_search_paging
+    }
+
 internal fun performanceSummary(strings: Resources, config: PerformanceConfig): String {
     val count = config.startup.enabledCount + config.rules.size
     return if (!config.enabled || count == 0) strings.getString(R.string.performance_description)
@@ -64,10 +80,10 @@ internal fun PerformanceControls(
         }
     }
 
-    fun CardListGroupScope.option(rule: PerformanceRule, title: Int, summary: Int? = null) {
+    fun CardListGroupScope.option(rule: PerformanceRule, summary: Int? = null) {
         item {
             SettingsSwitchRow(
-                title = stringResource(title),
+                title = stringResource(rule.titleRes),
                 summary = summary?.let { stringResource(it) },
                 checked = rule in settings.performance.rules,
                 onCheckedChange = { value -> edit { performance = performance.withRule(rule, value) } },
@@ -108,30 +124,26 @@ internal fun PerformanceControls(
                 }
                 PerformanceTab.NETWORK -> ModuleGroup(stringResource(R.string.performance_group_network)) {
                     CardListGroup {
-                        option(PerformanceRule.REFRESH, R.string.performance_refresh, R.string.performance_refresh_summary)
-                        option(PerformanceRule.STALE_ERRORS, R.string.performance_stale_errors, R.string.performance_stale_errors_summary)
-                        option(PerformanceRule.READER_RECOVERY, R.string.performance_reader_recovery, R.string.performance_reader_recovery_summary)
+                        option(PerformanceRule.REFRESH, R.string.performance_refresh_summary)
+                        option(PerformanceRule.STALE_ERRORS, R.string.performance_stale_errors_summary)
+                        option(PerformanceRule.READER_RECOVERY, R.string.performance_reader_recovery_summary)
                     }
                 }
                 PerformanceTab.SHELF -> ModuleGroup(stringResource(R.string.performance_group_shelf)) {
                     CardListGroup {
-                        option(PerformanceRule.SHELF_EMPTY, R.string.performance_shelf_empty, R.string.performance_shelf_empty_summary)
-                        option(PerformanceRule.SHELF_PRIORITY, R.string.performance_shelf_priority, R.string.performance_shelf_priority_summary)
-                        option(PerformanceRule.DETAIL, R.string.performance_detail, R.string.performance_detail_summary)
+                        option(PerformanceRule.SHELF_EMPTY, R.string.performance_shelf_empty_summary)
+                        option(PerformanceRule.SHELF_PRIORITY, R.string.performance_shelf_priority_summary)
+                        option(PerformanceRule.DETAIL, R.string.performance_detail_summary)
                     }
                 }
                 PerformanceTab.READER -> ModuleGroup(stringResource(R.string.performance_group_reader)) {
                     CardListGroup {
-                        option(PerformanceRule.CATALOG, R.string.performance_catalog, R.string.performance_catalog_summary)
-                        option(PerformanceRule.PARAGRAPH_COUNTS, R.string.performance_paragraph, R.string.performance_paragraph_summary)
-                        option(PerformanceRule.BOOKMARKS, R.string.performance_bookmarks)
-                        option(PerformanceRule.PREFETCH, R.string.performance_prefetch)
-                        option(PerformanceRule.SEARCH, R.string.performance_search, R.string.performance_search_summary)
-                        option(
-                            PerformanceRule.SEARCH_PAGING,
-                            R.string.performance_search_paging,
-                            R.string.performance_search_paging_summary,
-                        )
+                        option(PerformanceRule.CATALOG, R.string.performance_catalog_summary)
+                        option(PerformanceRule.PARAGRAPH_COUNTS, R.string.performance_paragraph_summary)
+                        option(PerformanceRule.BOOKMARKS)
+                        option(PerformanceRule.PREFETCH)
+                        option(PerformanceRule.SEARCH, R.string.performance_search_summary)
+                        option(PerformanceRule.SEARCH_PAGING, R.string.performance_search_paging_summary)
                     }
                 }
             }

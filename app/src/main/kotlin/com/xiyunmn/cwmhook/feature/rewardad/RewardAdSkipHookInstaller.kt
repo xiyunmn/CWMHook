@@ -54,8 +54,7 @@ internal object RewardAdSkipHookInstaller {
                 // Temporary CTF compare switch:
                 // create file /data/local/tmp/cwmhook_force_real_ad to force real ad playback.
                 if (RewardAdProbe.forceRealAd()) {
-                    RewardAdProbe.logSynthetic("show.forceReal", activity)
-                    RewardAdProbe.markMode("REAL")
+                    RewardAdProbe.logStage("show.forceReal")
                     return@interceptProtective chain.proceed()
                 }
                 val rewardAd = chain.thisObject
@@ -64,23 +63,15 @@ internal object RewardAdSkipHookInstaller {
                     preloadState.rewardAd = rewardAd
                 }
                 if (preloadState != null && !preloadState.claimRequested) {
-                    RewardAdProbe.logSynthetic(
-                        "preload.ready",
-                        activity,
-                        "chestType=${preloadState.chestType}",
-                    )
+                    RewardAdProbe.logStage("preload.ready")
                     return@interceptProtective true
                 }
 
-                RewardAdProbe.markMode("FORGED")
-                RewardNetworkCapture.arm(
-                    reason = "show-forged",
-                    classLoader = activity.classLoader ?: activity.javaClass.classLoader,
-                )
+
                 val alreadyHandled = synchronized(syntheticAds) { syntheticAds.contains(rewardAd) }
                 if (alreadyHandled) {
                     ModuleFileLogger.w(TAG, "Duplicate show suppressed: activity=${activity.javaClass.name}")
-                    RewardAdProbe.logSynthetic("show.duplicate", activity)
+                    RewardAdProbe.logStage("show.duplicate")
                     return@interceptProtective true
                 }
                 val adInfo = runCatching { methods.getAdInfo.invoke(rewardAd) }
@@ -88,7 +79,7 @@ internal object RewardAdSkipHookInstaller {
                     .getOrNull()
                 if (adInfo == null) {
                     ModuleFileLogger.w(TAG, "Loaded AdInfo unavailable, falling back to real ad")
-                    RewardAdProbe.logSynthetic("show.fallback.noAdInfo", activity)
+                    RewardAdProbe.logStage("show.fallback.noAdInfo")
                     return@interceptProtective chain.proceed()
                 }
 
@@ -100,27 +91,19 @@ internal object RewardAdSkipHookInstaller {
                     missionPreloads.remove(activity)
                     ModuleFileLogger.i(
                         TAG,
-                        "Reward ad skipped via SDK controller path: activity=${activity.javaClass.name} network=${networkName(adInfo)}",
+                        "Reward ad skipped via SDK controller path: activity=${activity.javaClass.name}",
                     )
-                    RewardAdProbe.logSynthetic(
-                        "show.skipped.sdkPath",
-                        activity,
-                        "network=${networkName(adInfo)} adInfo=${RewardAdProbe.describeAdInfo(adInfo)}",
-                    )
+                    RewardAdProbe.logStage("show.skipped.sdkPath")
                     return@interceptProtective true
                 }
 
                 // Fallback: host-listener-only forge (no S2S).
                 val rewardInfo = forgeRewardInfo(rewardInfoConstructor, adInfo)
                 if (rewardInfo == null) {
-                    RewardAdProbe.logSynthetic("show.fallback.rewardInfo", activity)
+                    RewardAdProbe.logStage("show.fallback.rewardInfo")
                     return@interceptProtective chain.proceed()
                 }
-                RewardAdProbe.logSynthetic(
-                    "rewardInfo.forged",
-                    activity,
-                    RewardAdProbe.describeRewardInfo(rewardInfo),
-                )
+                RewardAdProbe.logStage("rewardInfo.forged")
 
                 val started = runCatching {
                     methods.onPlayStart.invoke(rewardAd, adInfo, false)
@@ -128,14 +111,10 @@ internal object RewardAdSkipHookInstaller {
                     ModuleFileLogger.e(TAG, "Failed to dispatch synthetic play start", throwable)
                 }.isSuccess
                 if (!started) {
-                    RewardAdProbe.logSynthetic("show.fallback.playStart", activity, "network=${networkName(adInfo)}")
+                    RewardAdProbe.logStage("show.fallback.playStart")
                     return@interceptProtective chain.proceed()
                 }
-                RewardAdProbe.logSynthetic(
-                    "playStart.dispatched.listenerOnly",
-                    activity,
-                    "network=${networkName(adInfo)} adInfo=${RewardAdProbe.describeAdInfo(adInfo)}",
-                )
+                RewardAdProbe.logStage("playStart.dispatched.listenerOnly")
 
                 synchronized(syntheticAds) { syntheticAds.add(rewardAd) }
                 missionPreloads.remove(activity)
@@ -151,9 +130,9 @@ internal object RewardAdSkipHookInstaller {
                 }
                 ModuleFileLogger.i(
                     TAG,
-                    "Reward ad display skipped (listener-only): activity=${activity.javaClass.name} network=${networkName(adInfo)}",
+                    "Reward ad display skipped (listener-only): activity=${activity.javaClass.name}",
                 )
-                RewardAdProbe.logSynthetic("show.skipped.listenerOnly", activity, "network=${networkName(adInfo)}")
+                RewardAdProbe.logStage("show.skipped.listenerOnly")
                 true
             }
             if (hooked) {
@@ -196,12 +175,7 @@ internal object RewardAdSkipHookInstaller {
             writeField(activity, "cacheMissionBoxData", missionBoxData)
             writeBooleanField(activity, "isGetAdvBouns", false)
             writeBooleanField(activity, "isCreateAdvBouns", false)
-            RewardAdProbe.markMode("FORGED")
-            RewardNetworkCapture.arm(
-                reason = "playAdv-fast",
-                classLoader = activity.classLoader ?: activity.javaClass.classLoader,
-            )
-            RewardAdProbe.snapshotAssetsBeforePlay(activity)
+
 
             if (tryUsePreloaded(activity, missionBoxData, methods)) {
                 return@interceptProtective null
@@ -252,11 +226,11 @@ internal object RewardAdSkipHookInstaller {
         preloadState.claimRequested = true
         val rewardAd = preloadState.rewardAd ?: readField(activity, "rewardVideoAd")
         if (rewardAd == null) {
-            RewardAdProbe.logSynthetic("preload.awaitLoad", activity, "chestType=$chestType")
+            RewardAdProbe.logStage("preload.awaitLoad")
             return true
         }
         if (!isRewardAdReady(rewardAd)) {
-            RewardAdProbe.logSynthetic("preload.awaitReady", activity, "chestType=$chestType")
+            RewardAdProbe.logStage("preload.awaitReady")
             return true
         }
         preloadState.rewardAd = rewardAd
@@ -267,21 +241,21 @@ internal object RewardAdSkipHookInstaller {
         }.getOrDefault(false) == true
         if (!shown) {
             missionPreloads.remove(activity)
-            RewardAdProbe.logSynthetic("preload.showFailed", activity, "chestType=$chestType")
+            RewardAdProbe.logStage("preload.showFailed")
             return false
         }
-        RewardAdProbe.logSynthetic("preload.claimed", activity, "chestType=$chestType")
+        RewardAdProbe.logStage("preload.claimed")
         return true
     }
 
     private fun startFreshMissionLoad(activity: Activity, missionBoxData: Any): Boolean {
         if (readField(activity, "adT")?.toString().isNullOrBlank()) {
-            RewardAdProbe.logSynthetic("fastLoad.noAdType", activity)
+            RewardAdProbe.logStage("fastLoad.noAdType")
             return true
         }
         missionPreloads.remove(activity)
         writeField(activity, "cacheMissionBoxData", missionBoxData)
-        return invokeLoadTobid(activity, reason = "fresh")
+        return invokeLoadTobid(activity)
     }
 
     private fun startPreload(activity: Activity, missionBoxData: Any): Boolean {
@@ -298,28 +272,28 @@ internal object RewardAdSkipHookInstaller {
         val state = PreloadState(chestType = chestType)
         missionPreloads[activity] = state
         writeField(activity, "cacheMissionBoxData", missionBoxData)
-        RewardAdProbe.logSynthetic("preload.start", activity, "chestType=$chestType")
-        val started = invokeLoadTobid(activity, reason = "preload")
+        RewardAdProbe.logStage("preload.start")
+        val started = invokeLoadTobid(activity)
         if (!started) {
             missionPreloads.remove(activity)
         }
         return started
     }
 
-    private fun invokeLoadTobid(activity: Activity, reason: String): Boolean {
+    private fun invokeLoadTobid(activity: Activity): Boolean {
         ensureTobidInitialized(activity)
         val loadTobid = findMethod(activity.javaClass, "loadTobid") ?: run {
             ModuleFileLogger.e(TAG, "MissionActivity.loadTobid not found")
-            RewardAdProbe.logSynthetic("fastLoad.missingLoadTobid", activity, reason)
+            RewardAdProbe.logStage("fastLoad.missingLoadTobid")
             return false
         }
         return runCatching {
             loadTobid.invoke(activity)
         }.onSuccess {
-            RewardAdProbe.logSynthetic("fastLoad.loadTobid", activity, reason)
+            RewardAdProbe.logStage("fastLoad.loadTobid")
         }.onFailure { throwable ->
             ModuleFileLogger.e(TAG, "Failed to invoke MissionActivity.loadTobid", throwable)
-            RewardAdProbe.logSynthetic("fastLoad.failed", activity, "$reason ${throwable.message.orEmpty()}")
+            RewardAdProbe.logStage("fastLoad.failed")
         }.isSuccess
     }
 
@@ -402,15 +376,11 @@ internal object RewardAdSkipHookInstaller {
             ModuleFileLogger.e(TAG, "Failed to dispatch synthetic reward completion", throwable)
         }.isSuccess
         if (!completed) {
-            RewardAdProbe.logSynthetic("completion.failed", activity)
+            RewardAdProbe.logStage("completion.failed")
             return
         }
         ModuleFileLogger.i(TAG, "Synthetic reward callbacks completed: activity=${activity.javaClass.name}")
-        RewardAdProbe.logSynthetic(
-            "completion.ok",
-            activity,
-            "network=${networkName(adInfo)} adInfo=${RewardAdProbe.describeAdInfo(adInfo)} rewardInfo=${RewardAdProbe.describeRewardInfo(rewardInfo)}",
-        )
+        RewardAdProbe.logStage("completion.ok")
         if (activity.javaClass.name == CiweiMaoClasses.MISSION_ACTIVITY) {
             scheduleMissionSettlement(activity)
         }
@@ -440,34 +410,24 @@ internal object RewardAdSkipHookInstaller {
             val getBouns = findMethod(activity.javaClass, "getBouns")
             if (getBouns == null) {
                 ModuleFileLogger.e(TAG, "MissionActivity.getBouns not found")
-                RewardAdProbe.logSynthetic("settlement.missingGetBouns", activity)
+                RewardAdProbe.logStage("settlement.missingGetBouns")
                 return
             }
             runCatching { getBouns.invoke(activity) }
                 .onSuccess {
                     ModuleFileLogger.i(TAG, "Mission UI settled via getBouns after CreateAd")
-                    RewardAdProbe.logSynthetic("settlement.invokedGetBouns", activity)
-                    RewardAdProbe.refreshAssetsAfterGrant(activity)
+                    RewardAdProbe.logStage("settlement.invokedGetBouns")
                 }
                 .onFailure { throwable ->
                     if (isBenignMissionSettlementFailure(throwable)) {
                         ModuleFileLogger.w(TAG, "Mission reward settlement completed with host analytics failure")
-                        RewardAdProbe.logSynthetic(
-                            "settlement.hostAnalyticsFailed",
-                            activity,
-                            throwable.cause?.message.orEmpty(),
-                        )
+                        RewardAdProbe.logStage("settlement.hostAnalyticsFailed")
                         writeBooleanField(activity, "isGetAdvBouns", false)
                         writeBooleanField(activity, "isCreateAdvBouns", false)
-                        RewardAdProbe.refreshAssetsAfterGrant(activity)
                         return
                     }
                     ModuleFileLogger.e(TAG, "Mission reward settlement failed", throwable)
-                    RewardAdProbe.logSynthetic(
-                        "settlement.getBounsFailed",
-                        activity,
-                        throwable.message.orEmpty(),
-                    )
+                    RewardAdProbe.logStage("settlement.getBounsFailed")
                 }
             return
         }
@@ -478,11 +438,7 @@ internal object RewardAdSkipHookInstaller {
                 TAG,
                 "Mission reward settlement timed out: rewardReady=$rewardReady recordReady=$recordReady",
             )
-            RewardAdProbe.logSynthetic(
-                "settlement.timeout",
-                activity,
-                "rewardReady=$rewardReady recordReady=$recordReady elapsedMs=$elapsed",
-            )
+            RewardAdProbe.logStage("settlement.timeout")
             return
         }
         val posted = ModuleViewTaskRegistry.post(
@@ -533,13 +489,13 @@ internal object RewardAdSkipHookInstaller {
         return runCatching {
             val controller = findControllerForAdInfo(rewardAd, adInfo)
             if (controller == null) {
-                RewardAdProbe.logSynthetic("sdkPath.noController", activity)
+                RewardAdProbe.logStage("sdkPath.noController")
                 return false
             }
             val request = readField(rewardAd, "mRequest")
-            val ready = findReadyStrategyAndAdapter(controller, adInfo, activity)
+            val ready = findReadyStrategyAndAdapter(controller, adInfo)
             if (ready == null) {
-                RewardAdProbe.logSynthetic("sdkPath.noReadyAdapter", activity)
+                RewardAdProbe.logStage("sdkPath.noReadyAdapter")
                 return false
             }
             val (strategy, adapter) = ready
@@ -576,21 +532,13 @@ internal object RewardAdSkipHookInstaller {
             }?.also { it.isAccessible = true }
 
             if (startMethod == null || rewardMethod == null) {
-                RewardAdProbe.logSynthetic(
-                    "sdkPath.missingMethods",
-                    activity,
-                    "start=${startMethod != null} reward=${rewardMethod != null}",
-                )
+                RewardAdProbe.logStage("sdkPath.missingMethods")
                 return false
             }
 
             // 1) start playing -> host createAd via onVideoAdPlayStart
             startMethod.invoke(controller, adapter, strategy, emptyMap<String, String>())
-            RewardAdProbe.logSynthetic(
-                "sdkPath.startPlaying",
-                activity,
-                "adapter=${adapter.javaClass.simpleName} strategy=${strategy.javaClass.simpleName} loadId=$loadId",
-            )
+            RewardAdProbe.logStage("sdkPath.startPlaying")
 
             // 2) Give CreateAd and WindMill reporting a short head start, then finish
             // with the same reward -> playEnd -> close order observed on real playback.
@@ -600,7 +548,7 @@ internal object RewardAdSkipHookInstaller {
                 }
                 runCatching {
                     rewardMethod.invoke(controller, adapter, strategy, true)
-                    RewardAdProbe.logSynthetic("sdkPath.rewarded", activity, "loadId=$loadId")
+                    RewardAdProbe.logStage("sdkPath.rewarded")
                     ModuleViewTaskRegistry.post(activity.window.decorView, PLAY_END_AFTER_REWARD_MS) {
                         if (!activity.isFinishing && !activity.isDestroyed) {
                             runCatching { endMethod?.invoke(controller, adapter, strategy) }
@@ -623,14 +571,14 @@ internal object RewardAdSkipHookInstaller {
                     }
                 }.onFailure { throwable ->
                     ModuleFileLogger.e(TAG, "SDK controller reward dispatch failed", throwable)
-                    RewardAdProbe.logSynthetic("sdkPath.rewardFailed", activity, throwable.message.orEmpty())
+                    RewardAdProbe.logStage("sdkPath.rewardFailed")
                 }
             }
             if (!posted) {
                 rewardMethod.invoke(controller, adapter, strategy, true)
                 endMethod?.invoke(controller, adapter, strategy)
                 closeMethod?.invoke(controller, adapter, strategy)
-                RewardAdProbe.logSynthetic("sdkPath.rewarded.immediate", activity, "loadId=$loadId")
+                RewardAdProbe.logStage("sdkPath.rewarded.immediate")
                 if (activity.javaClass.name == CiweiMaoClasses.MISSION_ACTIVITY) {
                     scheduleMissionSettlement(activity)
                 }
@@ -638,7 +586,7 @@ internal object RewardAdSkipHookInstaller {
             true
         }.onFailure { throwable ->
             ModuleFileLogger.e(TAG, "SDK controller path failed", throwable)
-            RewardAdProbe.logSynthetic("sdkPath.exception", activity, throwable.message.orEmpty())
+            RewardAdProbe.logStage("sdkPath.exception")
         }.getOrDefault(false)
     }
 
@@ -679,11 +627,7 @@ internal object RewardAdSkipHookInstaller {
             .firstOrNull { it.isNotBlank() }
             .orEmpty()
 
-        RewardAdProbe.logSynthetic(
-            "sdkPath.align.before",
-            activity,
-            "B=$controllerLoadId request=$requestLoadId strategy=$strategyLoadId adInfo=$adInfoLoadId chosen=$loadId",
-        )
+        RewardAdProbe.logStage("sdkPath.align.before")
 
         if (loadId.isNotBlank()) {
             writeField(controller, "B", loadId)
@@ -724,18 +668,11 @@ internal object RewardAdSkipHookInstaller {
             writeField(controller, "q", adInfo)
         }
 
-        val alignedControllerLoadId = readField(controller, "B")?.toString().orEmpty()
-        val alignedRequestLoadId = request?.let { invokeNoArg(it, "getLoadId")?.toString().orEmpty() }.orEmpty()
-        val alignedStrategyLoadId = invokeNoArg(strategy, "aC")?.toString().orEmpty()
-        RewardAdProbe.logSynthetic(
-            "sdkPath.align.after",
-            activity,
-            "B=$alignedControllerLoadId request=$alignedRequestLoadId strategy=$alignedStrategyLoadId",
-        )
+        RewardAdProbe.logStage("sdkPath.align.after")
         return loadId
     }
 
-    private fun findReadyStrategyAndAdapter(controller: Any, adInfo: Any, activity: Activity): Pair<Any, Any>? {
+    private fun findReadyStrategyAndAdapter(controller: Any, adInfo: Any): Pair<Any, Any>? {
         // These maps live on common.k, the controller superclass. Scanning only
         // controller.declaredFields misses both and always falls back to listener-only.
         // JADX displays the colliding field as f22496e, while its runtime name is e.
@@ -785,12 +722,7 @@ internal object RewardAdSkipHookInstaller {
                 } else {
                     fallbacks.add(pair)
                 }
-                RewardAdProbe.logSynthetic(
-                    "sdkPath.readyCandidate",
-                    activity,
-                    "adapter=${adapter.javaClass.simpleName} networkId=$networkId placement=$networkPlacement loadId=$loadId " +
-                        "targetNetworkId=$targetNetworkId targetPlacement=$targetNetworkPlacement targetLoadId=$targetLoadId match=${pair in matches}",
-                )
+                RewardAdProbe.logStage("sdkPath.readyCandidate")
             }
         }
         return matches.firstOrNull() ?: fallbacks.firstOrNull()
@@ -845,12 +777,6 @@ internal object RewardAdSkipHookInstaller {
                     ModuleFileLogger.e(TAG, "Failed to write field: $name", throwable)
                 }
         }
-    }
-
-    private fun networkName(adInfo: Any): String {
-        return runCatching {
-            adInfo.javaClass.getMethod("getNetworkName").invoke(adInfo)?.toString().orEmpty()
-        }.getOrDefault("")
     }
 
     private fun isSupportedActivity(activity: Activity): Boolean {

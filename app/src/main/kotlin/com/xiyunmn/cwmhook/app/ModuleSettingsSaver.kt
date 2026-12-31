@@ -20,6 +20,7 @@ import com.xiyunmn.cwmhook.config.startuptab.StartupTabConfigStore
 import com.xiyunmn.cwmhook.config.statusbar.StatusBarConfigStore
 import com.xiyunmn.cwmhook.core.XposedCompat
 import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
+import com.xiyunmn.cwmhook.core.runtime.HookDiagnostics
 import com.xiyunmn.cwmhook.core.runtime.ModuleLifetime
 import com.xiyunmn.cwmhook.feature.readerbg.ReaderBackgroundImporter
 import com.xiyunmn.cwmhook.host.popup.BroadcastPopupHost
@@ -50,12 +51,25 @@ internal object ModuleSettingsSaver {
             complete(SettingsSaveResult(original, listOf("模块正在重载")))
             return
         }
+        val startedAt = android.os.SystemClock.elapsedRealtime()
         fun finish() {
             busy.set(false)
             ModuleLifetime.finishTask()
         }
         fun deliver(result: SettingsSaveResult) {
             try {
+                val operation = when (action) {
+                    is SettingsAction.ImportConfig -> "导入配置"
+                    SettingsAction.ClearDirectory -> "清除导出路径"
+                    SettingsAction.ImportFonts -> "保存字体设置"
+                    is SettingsAction.ReorderFonts -> "调整字体顺序"
+                    is SettingsAction.DeleteFont -> "删除字体"
+                    is SettingsAction.SaveBackground -> "保存背景"
+                    else -> "保存设置"
+                }
+                val outcome = if (result.failures.isEmpty()) "完成" else "失败项 · ${result.failures.joinToString("、")}"
+                val elapsed = android.os.SystemClock.elapsedRealtime() - startedAt
+                HookDiagnostics.recordResult("settings", "$operation · $outcome · $elapsed ms")
                 if (original.shield != result.saved.shield) BookShieldFeature.apply(result.saved.shield)
                 if (!XposedCompat.isRetiring()) complete(result)
             } finally {

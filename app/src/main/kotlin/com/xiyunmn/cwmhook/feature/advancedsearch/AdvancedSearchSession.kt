@@ -7,6 +7,7 @@ import android.os.SystemClock
 import android.widget.ImageView
 import com.xiyunmn.cwmhook.core.XposedCompat
 import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
+import com.xiyunmn.cwmhook.core.runtime.HookDiagnostics
 import com.xiyunmn.cwmhook.core.runtime.ModuleLifetime
 import com.xiyunmn.cwmhook.host.advancedsearch.AdvancedSearchHost
 import com.xiyunmn.cwmhook.host.advancedsearch.SearchAccount
@@ -445,7 +446,8 @@ internal class AdvancedSearchSession(
                 onSuccess = { commit(it) },
                 onFailure = { error ->
                     stopPages()
-                    ModuleFileLogger.w(TAG, "failure=${error.javaClass.simpleName}")
+                    ModuleFileLogger.w(TAG, "Search merge failed", error)
+                    if (state.loading) logProgress("failure", error)
                     if (query != null) {
                         plan = AdvancedSearchPlan()
                         state = emptyResults(query)
@@ -469,7 +471,7 @@ internal class AdvancedSearchSession(
         }
         val failure = result.failure
         if (failure != null) {
-            ModuleFileLogger.w(TAG, "page=${plan.page} failure=${failure.javaClass.simpleName}")
+            ModuleFileLogger.w(TAG, "Search page=${plan.page} failed", failure)
             stopPages()
         }
         val previous = state
@@ -489,7 +491,7 @@ internal class AdvancedSearchSession(
                 failure != null -> "failure"
                 !state.hasMore -> "end"
                 else -> "batch"
-            })
+            }, failure)
         } else if (loading && result.consumed > 0 && SystemClock.uptimeMillis() >= nextProgressLog) {
             logProgress("running")
             nextProgressLog = SystemClock.uptimeMillis() + 10_000L
@@ -506,8 +508,18 @@ internal class AdvancedSearchSession(
         requestCount = 0
     }
 
-    private fun logProgress(reason: String) {
+    private fun logProgress(reason: String, failure: Throwable? = null) {
         val elapsed = SystemClock.uptimeMillis() - roundStart
+        if (reason != "running") {
+            val outcome = when (reason) {
+                "failure" -> "查询失败 · ${failure?.javaClass?.simpleName ?: "未知异常"}"
+                "cancelled" -> "已取消"
+                "end" -> "已查完"
+                else -> "本批完成"
+            }
+            HookDiagnostics.recordResult("advancedsearch", "$outcome · 累计 ${state.pages} 页 · 匹配 ${state.books.size} 本 · $elapsed ms")
+        }
+        if (!ModuleFileLogger.recording) return
         ModuleFileLogger.i(TAG, "pages=${state.pages} candidates=${state.candidates} " +
             "matches=${state.books.size} pending=${state.pending.size} " +
             "mode=$roundMode finish=$reason requests=$requestCount elapsedMs=$elapsed paths=${plan.pathSummary()}")

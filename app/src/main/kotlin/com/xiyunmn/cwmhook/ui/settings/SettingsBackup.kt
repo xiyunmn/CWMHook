@@ -27,8 +27,6 @@ internal object SettingsBackup {
     private const val VERSION = 1
     private const val MAX_BYTES = 1024 * 1024
 
-    data class Access(val hidden: Boolean, val chapters: Boolean)
-
     data class Preview(
         val settings: ModuleSettingsDraft,
         val changes: List<String>,
@@ -38,12 +36,12 @@ internal object SettingsBackup {
 
     // 屏蔽规则与纯色背景共用整份备份的空间，按全部可迁移项的实际编码结果校验。
     fun checkShieldSize(settings: ModuleSettingsDraft, shield: BookShieldConfig) {
-        export(settings.copy(shield = shield), Access(hidden = true, chapters = true))
+        export(settings.copy(shield = shield))
     }
 
-    fun export(saved: ModuleSettingsDraft, access: Access): ByteArray {
+    fun export(saved: ModuleSettingsDraft): ByteArray {
         val settings = JSONObject()
-        transfer(saved, Fields(settings, reading = false), access)
+        transfer(saved, Fields(settings, reading = false))
         val document = JSONObject()
             .put("format", FORMAT)
             .put("version", VERSION)
@@ -56,7 +54,7 @@ internal object SettingsBackup {
         return bytes
     }
 
-    fun read(input: InputStream, current: ModuleSettingsDraft, access: Access): Preview {
+    fun read(input: InputStream, current: ModuleSettingsDraft): Preview {
         val bytes = ByteArrayOutputStream()
         val buffer = ByteArray(8192)
         while (true) {
@@ -72,7 +70,7 @@ internal object SettingsBackup {
         require(parser.nextClean() == '\u0000' && document.get("format") == FORMAT && document.get("version") == VERSION)
         val settings = document.getJSONObject("settings")
         val fields = Fields(settings, reading = true)
-        val next = transfer(current, fields, access)
+        val next = transfer(current, fields)
         require(fields.recognized > 0)
         if (current.shield != next.shield) checkShieldSize(next, next.shield)
         val changes = buildList {
@@ -105,7 +103,7 @@ internal object SettingsBackup {
     }
 
     // 读写共用字段表。文件缺少的选项沿用本机值，完整的规则集合允许用空数组清空。
-    private fun transfer(current: ModuleSettingsDraft, fields: Fields, access: Access) = current.copy().apply {
+    private fun transfer(current: ModuleSettingsDraft, fields: Fields) = current.copy().apply {
         statusBar = statusBar.copy(enabled = fields.flag("statusBar", statusBar.enabled))
         val localRules = shield.toJson()
         val incomingRules = fields.value("bookShield", localRules)
@@ -115,15 +113,11 @@ internal object SettingsBackup {
         readerFont = readerFont.copy(enabled = fields.flag("readerFont", readerFont.enabled))
         autoSignIn = autoSignIn.copy(enabled = fields.flag("autoSignIn", autoSignIn.enabled))
         debug = debug.copy(detailedFileLogEnabled = fields.flag("detailedLog", debug.detailedFileLogEnabled))
-        if (access.hidden) {
-            rewardAdSkip = rewardAdSkip.copy(enabled = fields.flag("weeklyChest", rewardAdSkip.enabled))
-            if (access.chapters) {
-                chapterBackup = chapterBackup.copy(
-                    enabled = fields.flag("chapterExport", chapterBackup.enabled),
-                    includeIllustrations = fields.flag("chapterExportIllustrations", chapterBackup.includeIllustrations),
-                )
-            }
-        }
+        rewardAdSkip = rewardAdSkip.copy(enabled = fields.flag("weeklyChest", rewardAdSkip.enabled))
+        chapterBackup = chapterBackup.copy(
+            enabled = fields.flag("chapterExport", chapterBackup.enabled),
+            includeIllustrations = fields.flag("chapterExportIllustrations", chapterBackup.includeIllustrations),
+        )
 
         val tabs = BottomTabConfigStore.DEFAULT_ORDER
         bottomTab = bottomTab.copy(

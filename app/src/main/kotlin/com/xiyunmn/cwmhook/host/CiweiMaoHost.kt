@@ -43,7 +43,6 @@ object CiweiMaoClasses {
     const val CREATE_AD_TASK = "com.kuangxiangciweimao.novel.task.task.my.CreateAdTask"
     const val GET_WEEKBOX_TASK = "com.kuangxiangciweimao.novel.task.task.my.GetWeekboxTask"
     const val ALL_MISSION_LIST_TASK = "com.kuangxiangciweimao.novel.task.task.my.AllMissionListTask"
-    const val PSON_HOME_PROP_TASK = "com.kuangxiangciweimao.novel.task.task.my.PsonHomePropTask"
     const val SETTINGS_MY = "com.kuangxiangciweimao.novel.common.Settings_My"
     const val MISSION_ACTIVITY = "com.kuangxiangciweimao.novel.activity.my.mission.MissionActivity"
     const val MISSION_DIALOG = "com.kuangxiangciweimao.novel.activity.my.mission.MissionDialog"

@@ -15,13 +15,11 @@ object RewardAdSkipFeature {
         if (context == null) {
             ModuleFileLogger.w(TAG, "Reward ad skip config unavailable; defaulting to disabled")
             RewardAdProbe.configure(false)
-            RewardNetworkCapture.configure(false)
             return
         }
         val rewardAdSkipEnabled = RewardAdSkipConfigStore.readLocal(context).enabled
         val probeEnabled = DebugConfigStore.readLocal(context).detailedFileLogEnabled
         RewardAdProbe.configure(probeEnabled)
-        RewardNetworkCapture.configure(probeEnabled)
         if (!rewardAdSkipEnabled) {
             ModuleFileLogger.i(TAG, "Reward ad skip disabled by config")
             return
@@ -30,7 +28,6 @@ object RewardAdSkipFeature {
         RewardAdSkipHookInstaller.install(module, classLoader)
         if (probeEnabled) {
             RewardAdProbe.install(module, classLoader)
-            RewardNetworkCapture.install(module, classLoader)
         }
         ModuleFileLogger.i(TAG, "Reward ad skip feature install requested")
     }
@@ -40,13 +37,11 @@ object RewardAdSkipFeature {
         if (context == null) {
             ModuleFileLogger.w(TAG, "Reward ad skip config unavailable; retry skipped: $reason")
             RewardAdProbe.configure(false)
-            RewardNetworkCapture.configure(false)
             return
         }
         val rewardAdSkipEnabled = RewardAdSkipConfigStore.readLocal(context).enabled
         val probeEnabled = DebugConfigStore.readLocal(context).detailedFileLogEnabled
         RewardAdProbe.configure(probeEnabled)
-        RewardNetworkCapture.configure(probeEnabled)
         if (!rewardAdSkipEnabled) {
             ModuleFileLogger.i(TAG, "Reward ad skip retry skipped by config: $reason")
             return
@@ -58,7 +53,6 @@ object RewardAdSkipFeature {
         RewardAdSkipHookInstaller.install(module, classLoader)
         if (probeEnabled) {
             RewardAdProbe.install(module, classLoader)
-            RewardNetworkCapture.install(module, classLoader)
         }
     }
 

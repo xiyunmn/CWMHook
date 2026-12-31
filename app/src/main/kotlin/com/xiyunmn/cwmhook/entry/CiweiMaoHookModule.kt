@@ -5,6 +5,7 @@ import android.app.Application
 import android.content.Context
 import android.os.Bundle
 import android.util.Log
+import com.xiyunmn.cwmhook.BuildConfig
 import com.xiyunmn.cwmhook.core.XposedCompat
 import com.xiyunmn.cwmhook.core.compose.ModuleComposeEnvironment
 import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
@@ -36,9 +37,9 @@ class CiweiMaoHookModule : XposedModule() {
         XposedCompat.attach(this)
         ModuleComposeEnvironment.configure(moduleApplicationInfo)
         StartupTimelineProbe.mark("moduleLoaded", processName)
-        log(Log.INFO, TAG, "Module loaded in process $processName")
-        log(Log.INFO, TAG, "Framework $frameworkName $frameworkVersionCode, API $apiVersion")
-        ModuleFileLogger.i(TAG, "Module loaded in process $processName")
+        val loaded = "CWMHook ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) loaded in $processName"
+        runCatching { log(Log.INFO, TAG, "$loaded · $frameworkName $frameworkVersionCode · API $apiVersion") }
+        ModuleFileLogger.i(TAG, loaded)
     }
 
     override fun onPackageReady(param: PackageReadyParam) {
@@ -46,17 +47,7 @@ class CiweiMaoHookModule : XposedModule() {
             return
         }
 
-        log(
-            Log.INFO,
-            TAG,
-            "Target package ready: package=${param.packageName}, " +
-                "process=$processName, classLoader=${param.classLoader}"
-        )
-        ModuleFileLogger.i(
-            TAG,
-            "Target package ready: package=${param.packageName}, " +
-                "process=$processName, classLoader=${param.classLoader}"
-        )
+        ModuleFileLogger.i(TAG, "Target package ready: ${param.packageName}, loader=${param.classLoader.javaClass.name}")
         StartupTaskPolicy.onColdStart()
         StartupTimelineProbe.mark("packageReady", processName)
         installStartupProbe()
@@ -99,7 +90,7 @@ class CiweiMaoHookModule : XposedModule() {
             val counts = XposedCompat.finishHookReplacement()
             HookDiagnostics.recordReload(counts)
             val message = "Hot reload: process=$processName oldHooks=${param.oldHookHandles.size} $counts"
-            log(Log.INFO, TAG, message)
+            runCatching { log(Log.INFO, TAG, message) }
             ModuleFileLogger.i(TAG, message)
         }
         if (application != null && loader != null) resolveHost(application, loader, activityReady = true)
@@ -125,7 +116,7 @@ class CiweiMaoHookModule : XposedModule() {
         val attach = runCatching {
             Application::class.java.getDeclaredMethod("attach", Context::class.java).also { it.isAccessible = true }
         }.getOrElse { throwable ->
-            log(Log.ERROR, TAG, "Failed to install Application.attach probe", throwable)
+            log(Log.ERROR, TAG, "Failed to install Application.attach probe · ${throwable.javaClass.name}")
             ModuleFileLogger.e(TAG, "Failed to install Application.attach probe", throwable)
             return
         }
@@ -150,7 +141,7 @@ class CiweiMaoHookModule : XposedModule() {
 
     private fun installApplicationOnCreateProbe() {
         val onCreate = runCatching { Application::class.java.getDeclaredMethod("onCreate") }.getOrElse { throwable ->
-            log(Log.ERROR, TAG, "Failed to install startup probe", throwable)
+            log(Log.ERROR, TAG, "Failed to install startup probe · ${throwable.javaClass.name}")
             ModuleFileLogger.e(TAG, "Failed to install startup probe", throwable)
             return
         }
@@ -163,11 +154,6 @@ class CiweiMaoHookModule : XposedModule() {
                 StartupNetworkTaskProbe.configure(application)
             }
             StartupTimelineProbe.mark("Application.onCreate.begin", startupClassLabel(applicationName))
-            log(
-                Log.INFO,
-                TAG,
-                "Application.onCreate: $applicationName"
-            )
             ModuleFileLogger.i(TAG, "Application.onCreate begin: $applicationName")
             try {
                 val result = chain.proceed()
@@ -186,10 +172,12 @@ class CiweiMaoHookModule : XposedModule() {
                 ModuleFileLogger.i(TAG, "Application.onCreate end: $applicationName")
                 StartupTimelineProbe.mark("Application.onCreate.end", startupClassLabel(applicationName))
                 if (applicationName == CiweiMaoClasses.APP) {
+                    runCatching { log(Log.INFO, TAG, "Host initialized: $processName ${HookDiagnostics.hostVersion}") }
                     StartupTimelineProbe.dumpOnce("realApplication.onCreate")
                 }
                 result
             } catch (throwable: Throwable) {
+                runCatching { log(Log.ERROR, TAG, "Application.onCreate failed: $applicationName · ${throwable.javaClass.name}") }
                 ModuleFileLogger.e(TAG, "Application.onCreate failed: $applicationName", throwable)
                 throw throwable
             }

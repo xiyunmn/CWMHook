@@ -20,11 +20,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SettingsBackupTest {
-    private val access = SettingsBackup.Access(hidden = true, chapters = true)
     private val original = ModuleSettingsDraft()
 
     private fun read(bytes: ByteArray, local: ModuleSettingsDraft = original) =
-        SettingsBackup.read(bytes.inputStream(), local, access)
+        SettingsBackup.read(bytes.inputStream(), local)
 
     @Test fun oldBackupsKeepLocalShieldRulesAndOnlyExplicitArraysReplaceThem() {
         val shield = BookShieldConfig(
@@ -35,7 +34,7 @@ class SettingsBackupTest {
             prefetch = PrefetchBudget.LOW,
         )
         val local = original.copy(shield = shield)
-        val backup = SettingsBackup.export(local, access)
+        val backup = SettingsBackup.export(local)
         assertEquals(local, read(backup).settings)
         val document = JSONObject(backup.decodeToString())
         val settings = document.getJSONObject("settings")
@@ -64,17 +63,20 @@ class SettingsBackupTest {
             autoSignIn = original.autoSignIn.copy(enabled = true),
             bottomTab = original.bottomTab.copy(enabled = true, order = original.bottomTab.order.reversed(), hidden = setOf("mine")),
             glassBars = original.glassBars.copy(mainEnabled = true, main = GlassBarDimensions(52, 0, -1)),
-            chapterBackup = original.chapterBackup.copy(enabled = true, exportTreeUri = "content://source/private"),
+            chapterBackup = original.chapterBackup.copy(
+                enabled = true, includeIllustrations = false, exportTreeUri = "content://source/private",
+            ),
             libraryTools = original.libraryTools.copy(advancedSearch = true, listening = true),
         )
         val target = original.copy(
             broadcastEnabled = false,
             chapterBackup = original.chapterBackup.copy(version = 7, exportTreeUri = "content://target/local"),
         )
-        val bytes = SettingsBackup.export(source, access)
+        val bytes = SettingsBackup.export(source)
         assertFalse(bytes.decodeToString().contains("content://"))
         val preview = read(bytes, target)
-        assertEquals(source.copy(broadcastEnabled = false, chapterBackup = target.chapterBackup.copy(enabled = true)), preview.settings)
+        val chapters = target.chapterBackup.copy(enabled = true, includeIllustrations = false)
+        assertEquals(source.copy(broadcastEnabled = false, chapterBackup = chapters), preview.settings)
         assertTrue(preview.restart)
         assertEquals(0, preview.skipped)
         assertTrue(read(bytes, preview.settings).changes.isEmpty())
@@ -88,7 +90,7 @@ class SettingsBackupTest {
             ),
             popups = original.popups.copy(hidden = setOf(PopupRule.STORE_NOTICE), continueCard = ContinueCard.HIDE_ALL),
         )
-        val bytes = SettingsBackup.export(disabled, access)
+        val bytes = SettingsBackup.export(disabled)
         val restored = read(bytes)
         assertEquals(disabled, restored.settings)
         assertFalse(restored.restart)
@@ -125,7 +127,7 @@ class SettingsBackupTest {
         val target = original.copy(readerBackground = original.readerBackground.copy(
             customItems = listOf(image), dayActiveId = image.id, nightStyles = mapOf(image.id to image.style().copy(zoom = 180)),
         ))
-        val bytes = SettingsBackup.export(source, access)
+        val bytes = SettingsBackup.export(source)
         assertFalse(bytes.decodeToString().contains("cover.jpg"))
         assertFalse(bytes.decodeToString().contains(image.id))
         val restored = read(bytes, target).settings
@@ -141,15 +143,24 @@ class SettingsBackupTest {
     @Test fun onlyAppliesPresentAndAvailableOptions() {
         val config = original.copy(
             autoSignIn = original.autoSignIn.copy(enabled = true),
+            chapterBackup = original.chapterBackup.copy(includeIllustrations = false),
             performance = original.performance.copy(rules = setOf(PerformanceRule.CATALOG)),
         )
-        val file = JSONObject(SettingsBackup.export(original, access).decodeToString()).put(
+        val file = JSONObject(SettingsBackup.export(original).decodeToString()).put(
             "settings", JSONObject().put("weeklyChest", true).put("chapterExport", true)
                 .put("future", "unknown").put("performance", org.json.JSONArray()),
         )
-        val preview = SettingsBackup.read(file.toString().byteInputStream(), config, SettingsBackup.Access(false, false))
-        assertEquals(config.copy(performance = original.performance), preview.settings)
-        assertEquals(3, preview.skipped)
+        val preview = read(file.toString().toByteArray(), config)
+        assertEquals(
+            config.copy(
+                performance = original.performance,
+                rewardAdSkip = config.rewardAdSkip.copy(enabled = true),
+                chapterBackup = config.chapterBackup.copy(enabled = true),
+            ),
+            preview.settings,
+        )
+        assertTrue(preview.restart)
+        assertEquals(1, preview.skipped)
     }
 
     @Test fun bottomTabsKeepOneSettingsEntryAcrossEditingAndLegacyImport() {
@@ -166,13 +177,13 @@ class SettingsBackupTest {
         val invalid = tabs.copy(enabled = true, hidden = setOf("mine", "shelf", "find"))
         val start = original.startupTab.copy(enabled = true, tabKey = "shelf")
         assertEquals("shelf", StartupTabConfigStore.effectiveTabKey(start, invalid))
-        val file = JSONObject(SettingsBackup.export(original, access).decodeToString())
+        val file = JSONObject(SettingsBackup.export(original).decodeToString())
         file.getJSONObject("settings").put("hiddenTabs", org.json.JSONArray(invalid.hidden)).put("bottomTab", true)
         assertEquals(setOf("mine", "find"), read(file.toString().toByteArray()).settings.bottomTab.hidden)
     }
 
     @Test fun malformedOrUnrelatedInputCannotResetSettings() {
-        val file = JSONObject(SettingsBackup.export(original, access).decodeToString())
+        val file = JSONObject(SettingsBackup.export(original).decodeToString())
         val invalid = listOf(
             file.toString() + "trailing",
             file.put("settings", JSONObject().put("autoSignIn", "true")).toString(),

@@ -169,9 +169,9 @@ internal class StatusBarSession(
         val color = sampled ?: memory[key] ?: if (presentedBase) return else StatusBarSceneResolver.fallback(activity, skin)
         renderer.render(StatusBarSurface.Solid(color))
         if (sampled != null || memory.containsKey(key)) presentedBase = true
-        ModuleFileLogger.throttled("status-scene:${System.identityHashCode(window)}", 500L,
-            android.util.Log.DEBUG, "CWMHook.StatusBar",
-            "Page scene=${current.key} skin=$skin generation=$generation sampled=${sampled != null} color=#%08X".format(color))
+        ModuleFileLogger.throttledDebug("CWMHook.StatusBar", window, 500L) {
+            "Page scene=${current.key} skin=$skin generation=$generation sampled=${sampled != null} color=#%08X".format(color)
+        }
     }
 
     private fun recordObservation() {

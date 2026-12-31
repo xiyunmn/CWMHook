@@ -76,7 +76,10 @@ object HotReloadCoordinator {
         val message = "Hot reload cleanup incomplete; old hooks are passing through. Restart the host manually."
         ModuleFileLogger.e(TAG, message, failure)
         // 文件日志可能未启用或已关闭。
-        XposedCompat.module?.log(Log.ERROR, TAG, message, failure)
+        runCatching {
+            val detail = failure?.let { " · ${it.javaClass.name}" }.orEmpty()
+            XposedCompat.module?.log(Log.ERROR, TAG, message + detail)
+        }
     }
 
     private fun cleanupFeatures(): Boolean {

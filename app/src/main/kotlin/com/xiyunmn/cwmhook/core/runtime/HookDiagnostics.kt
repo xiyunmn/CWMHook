@@ -9,11 +9,11 @@ internal object HookDiagnostics {
     private val entries = linkedMapOf<String, FeatureStatus>()
     private val installing = ThreadLocal<FeatureStatus>()
     private var process = ""
-    private var hostVersion = ""
+    @Volatile var hostVersion = ""
+        private set
     private var application = ""
     private var reload = ""
     @Volatile var dexStatus = "等待宿主加载"
-
 
     data class Snapshot(
         val hostVersion: String,
@@ -25,16 +25,28 @@ internal object HookDiagnostics {
     )
 
     data class Feature(
+        val id: String,
         val label: String,
         val entries: List<Entry>,
         val missing: Map<String, String>,
         val resolutions: Map<String, String>,
+        val lastResult: OperationResult?,
     ) {
         val installed get() = entries.size
         val receivedCallback = entries.any { it.receivedCallback }
     }
 
     data class Entry(val id: String, val receivedCallback: Boolean)
+
+    data class OperationResult(val time: Long, val summary: String)
+
+    /** 每项只保留最近一次已结束的操作。调用方只传固定分类与计数，避免保存宿主返回的原文。 */
+    fun recordResult(id: String, summary: String) {
+        synchronized(entries) {
+            entries[id]?.lastResult = OperationResult(System.currentTimeMillis(), summary)
+        }
+        if (ModuleFileLogger.recording) ModuleFileLogger.i(TAG, "$id · $summary")
+    }
 
     // 同一方法和角色重用已安装的回调。首次触发后，热路径只读一个标志。
     internal class EntryStatus(val id: String) {
@@ -51,6 +63,7 @@ internal object HookDiagnostics {
     }
 
     private class FeatureStatus(val label: String) {
+        var lastResult: OperationResult? = null
         val methods = linkedMapOf<String, EntryStatus>()
         val missing = linkedMapOf<String, String>()
         val resolutions = linkedMapOf<String, String>()
@@ -141,8 +154,9 @@ internal object HookDiagnostics {
     }
 
     fun snapshot(): Snapshot = synchronized(entries) {
-        Snapshot(hostVersion, process, application, reload, dexStatus, entries.values.map { status ->
-            Feature(status.label, status.methods.values.map { it.snapshot() }, status.missing.toMap(), status.resolutions.toMap())
+        Snapshot(hostVersion, process, application, reload, dexStatus, entries.map { (id, status) ->
+            Feature(id, status.label, status.methods.values.map { it.snapshot() },
+                status.missing.toMap(), status.resolutions.toMap(), status.lastResult)
         })
     }
 }

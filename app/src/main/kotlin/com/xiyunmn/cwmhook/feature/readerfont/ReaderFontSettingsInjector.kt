@@ -397,7 +397,7 @@ internal class ReaderFontSettingsInjector(
                 if (file.delete()) typefaceProvider.forget(path)
             }
         }.onFailure { throwable ->
-            ModuleFileLogger.e(logTag, "Failed to delete private font copy: $path", throwable)
+            ModuleFileLogger.e(logTag, "Failed to delete private font copy", throwable)
         }
     }
 

@@ -3,10 +3,12 @@ package com.xiyunmn.cwmhook.feature.chapterbackup
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Base64
 import com.xiyunmn.cwmhook.config.chapterbackup.ChapterBackupConfig
 import com.xiyunmn.cwmhook.config.chapterbackup.ChapterBackupConfigStore
 import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
+import com.xiyunmn.cwmhook.core.runtime.HookDiagnostics
 import com.xiyunmn.cwmhook.host.CiweiMaoClasses
 import java.io.File
 import java.lang.reflect.InvocationTargetException
@@ -101,7 +103,7 @@ internal class ChapterBackupExporter(
                 val posted = mainHandler.post {
                     operations.finish()
                     result.onSuccess { callback.onSuccess(book, it) }.onFailure { failure ->
-                        ModuleFileLogger.e(logTag, "Load chapter export candidates failed: ${book.bookId}", failure)
+                        ModuleFileLogger.e(logTag, "Load chapter export candidates failed", failure)
                         callback.onFailure(failure.message ?: "读取目录失败")
                     }
                 }
@@ -127,7 +129,7 @@ internal class ChapterBackupExporter(
             return
         }
         val appContext = context.applicationContext ?: context
-        startExport(callback) { tracked ->
+        startExport(callback, format, selected.size) { tracked ->
             writeOnWorker(tracked) { exportSelectedChaptersOnWorker(appContext, book, selected, naming, format) }
         }
     }
@@ -147,7 +149,7 @@ internal class ChapterBackupExporter(
             callback.onFailure("请先选择章节")
             return
         }
-        startExport(callback) { tracked ->
+        startExport(callback, format, distinct.size) { tracked ->
             val readerId = checkedReader(distinct)
             val blocked = currentBlockedCount(appContext, book, distinct, readerId)
             if (blocked > 0) {
@@ -181,11 +183,18 @@ internal class ChapterBackupExporter(
     fun isIdle(): Boolean = operations.isIdle()
 
     // 目录读取只参与热重载计数。实际导出从预检到写入完成始终独占同一个导出器。
-    private fun startExport(callback: Callback, start: (DownloadCallback) -> Unit) {
+    private fun startExport(
+        callback: Callback,
+        format: ChapterBackupFormat,
+        count: Int,
+        start: (DownloadCallback) -> Unit,
+    ) {
+        val startedAt = SystemClock.elapsedRealtime()
         val tracked = object : DownloadCallback {
             override fun onStarted() = callback.onStarted()
 
             override fun onDownloadStarted(chapterCount: Int) {
+                ModuleFileLogger.i(logTag, "开始下载 $chapterCount 章")
                 (callback as? DownloadCallback)?.onDownloadStarted(chapterCount)
             }
 
@@ -201,14 +210,39 @@ internal class ChapterBackupExporter(
                 }
             }
 
-            override fun onSuccess(result: ChapterBackupResult) = finish { callback.onSuccess(result) }
-            override fun onFailure(message: String) = finish { callback.onFailure(message) }
+            private fun record(summary: String) {
+                val elapsed = SystemClock.elapsedRealtime() - startedAt
+                HookDiagnostics.recordResult("chapterbackup", "${format.displayName} · $summary · $elapsed ms")
+            }
+
+            override fun onSuccess(result: ChapterBackupResult) = finish {
+                record(buildString {
+                    append("已导出 ${result.chapterCount} 章")
+                    if (result.skippedCount > 0) append(" · 跳过 ${result.skippedCount} 章")
+                    if (result.missingIllustrations > 0) append(" · 缺图 ${result.missingIllustrations} 张")
+                })
+                callback.onSuccess(result)
+            }
+
+            override fun onFailure(message: String) = finish {
+                val reason = when {
+                    message == ACCOUNT_CHANGED -> "登录状态变化"
+                    message.contains("超时") -> "请求超时"
+                    message.contains("不可导出") -> "章节不可导出"
+                    message.contains("缓存") -> "缓存不可用"
+                    message.contains("下载") -> "下载失败"
+                    else -> "导出失败"
+                }
+                record(reason)
+                callback.onFailure(message)
+            }
         }
         if (!operations.begin(tracked)) {
             callback.onFailure("已有导出任务正在进行，请稍后再试")
             return
         }
         try {
+            ModuleFileLogger.i(logTag, "开始导出 ${format.displayName}，已选 $count 章")
             tracked.onStarted()
             start(tracked)
         } catch (failure: Throwable) {
@@ -253,7 +287,7 @@ internal class ChapterBackupExporter(
                 !isChapterCached(context, book.bookId, candidate.chapterId, readerId) && !candidate.authorized
             }
         }.getOrElse { throwable ->
-            ModuleFileLogger.w(logTag, "Failed to recheck blocked chapters before export: book=${book.bookId}", throwable)
+            ModuleFileLogger.w(logTag, "Failed to recheck blocked chapters before export", throwable)
             selected.count { !it.cached && !it.authorized }
         }
     }
@@ -271,7 +305,7 @@ internal class ChapterBackupExporter(
                 }
                 .map { it.chapterId }
         }.getOrElse { throwable ->
-            ModuleFileLogger.w(logTag, "Failed to recheck chapter cache before export: book=${book.bookId}", throwable)
+            ModuleFileLogger.w(logTag, "Failed to recheck chapter cache before export", throwable)
             selected
                 .filter { !it.cached && it.authorized }
                 .map { it.chapterId }
@@ -353,7 +387,7 @@ internal class ChapterBackupExporter(
             if (error != null) {
                 callback.onFailure(error)
             } else if (timedOut) {
-                ModuleFileLogger.w(logTag, "Host chapter download timeout: book=$bookId")
+                ModuleFileLogger.w(logTag, "Host chapter download timed out, using cached chapters")
                 writeCached()
             } else if (!mainHandler.postDelayed(writeCached, EXPORT_AFTER_DOWNLOAD_DELAY_MS)) {
                 callback.onFailure("无法提交导出任务")
@@ -475,22 +509,18 @@ internal class ChapterBackupExporter(
             error("没有可导出的已缓存章节")
         }
         checkReader(readerId)
+        ModuleFileLogger.i(logTag, "已读取 ${chapters.size} 章，跳过 $skipped 章，开始写入 ${format.displayName}")
         val missingIllustrations = destination.writeBookBackup(
             book, chapters, effectiveNaming, format, config.includeIllustrations,
         ) {
             checkReader(readerId)
         }
-        val result = ChapterBackupResult(
+        return ChapterBackupResult(
             chapterCount = chapters.size,
             skippedCount = skipped,
             outputLabel = destination.pathLabel(listOf(effectiveNaming.directoryName)),
             missingIllustrations = missingIllustrations,
         )
-        ModuleFileLogger.i(
-            logTag,
-            "Selected chapter export finished: book=${book.bookId}, format=${format.displayName}, chapters=${result.chapterCount}, skipped=${result.skippedCount}, output=${result.outputLabel}",
-        )
-        return result
     }
 
     /** 调用方在工作线程按当前目录核实授权。付费章仅接受与当前账号配对的缓存。 */
@@ -563,7 +593,7 @@ internal class ChapterBackupExporter(
                 id to name
             }.toMap()
         }.getOrElse { throwable ->
-            ModuleFileLogger.w(logTag, "Failed to read division names: book=$bookId", throwable)
+            ModuleFileLogger.w(logTag, "Failed to read division names", throwable)
             emptyMap()
         }
     }
@@ -576,7 +606,7 @@ internal class ChapterBackupExporter(
                 .invoke(catalogDao, bookId, chapterId) as? Int
             auth == 1
         }.getOrElse { throwable ->
-            ModuleFileLogger.w(logTag, "Failed to read chapter auth: book=$bookId chapter=$chapterId", throwable)
+            ModuleFileLogger.w(logTag, "Failed to read chapter auth", throwable)
             false
         }
     }

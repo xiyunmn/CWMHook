@@ -337,17 +337,19 @@ internal class GlassBarSession(
     }
 
     private fun reportGeometry(viewportBottom: Int, navigation: Int) {
-        if (bar.width <= 0 || bar.height <= 0) return
+        if (!ModuleFileLogger.recording || bar.width <= 0 || bar.height <= 0) return
         val x = barLocation[0]
         val y = barLocation[1]
         if (reportedBounds.left == x && reportedBounds.top == y && reportedBounds.width() == bar.width &&
             reportedBounds.height() == bar.height && reportedViewport == viewportBottom) return
         reportedBounds.set(x, y, x + bar.width, y + bar.height)
         reportedViewport = viewportBottom
-        ModuleFileLogger.i(TAG, "Glass geometry: kind=${binding.kind}, bar=$reportedBounds, " +
-            "viewportBottom=$viewportBottom, nav=$navigation, parent=${parent.width}x${parent.height}, " +
-            "bottomMargin=${(bar.layoutParams as ViewGroup.MarginLayoutParams).bottomMargin}, " +
-            "translationY=${bar.translationY}, glass=${glass.width}x${glass.height}")
+        ModuleFileLogger.throttledDebug(TAG, bar, 500L) {
+            "Glass geometry: kind=${binding.kind}, bar=$reportedBounds, " +
+                "viewportBottom=$viewportBottom, nav=$navigation, parent=${parent.width}x${parent.height}, " +
+                "bottomMargin=${(bar.layoutParams as ViewGroup.MarginLayoutParams).bottomMargin}, " +
+                "translationY=${bar.translationY}, glass=${glass.width}x${glass.height}"
+        }
     }
 
     override fun close() {

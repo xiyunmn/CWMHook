@@ -32,7 +32,7 @@ internal object ShelfSearchFeature {
         val fragment = XposedCompat.findClassOrNull(CiweiMaoClasses.BOOK_SHELF_FRAGMENT, classLoader) ?: return
         val target = "书架筛选栏与本地分组读取"
         val host = runCatching { ShelfHost(fragment, classLoader) }.getOrElse {
-            HookDiagnostics.unavailable(target, "${it.javaClass.simpleName}: ${it.message}")
+            HookDiagnostics.unavailable(target, HookDiagnostics.failure(it))
             ModuleFileLogger.w(TAG, "Shelf binding deferred ($reason)", it)
             return
         }
@@ -65,7 +65,7 @@ internal object ShelfSearchFeature {
             val method = try {
                 resolve()
             } catch (failure: Throwable) {
-                HookDiagnostics.unavailable(label, "${failure.javaClass.simpleName}: ${failure.message}")
+                HookDiagnostics.unavailable(label, HookDiagnostics.failure(failure))
                 continue
             }
             HookDiagnostics.resolved(label)

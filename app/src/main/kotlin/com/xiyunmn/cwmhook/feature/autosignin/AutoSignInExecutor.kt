@@ -4,9 +4,11 @@ import android.app.Activity
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.widget.Toast
 import com.xiyunmn.cwmhook.config.autosignin.AutoSignInConfigStore
 import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
+import com.xiyunmn.cwmhook.core.runtime.HookDiagnostics
 import com.xiyunmn.cwmhook.core.runtime.ModuleViewTaskRegistry
 import com.xiyunmn.cwmhook.core.runtime.HostLoadActivityTracker
 import java.lang.ref.WeakReference
@@ -92,6 +94,7 @@ internal class AutoSignInExecutor(
             var submitted = false
             try {
                 val user = bridge.currentUser() ?: run {
+                    HookDiagnostics.recordResult("autosignin", "手动签到未执行 · 未登录")
                     toast(activityRef, appContext, "请先登录刺猬猫账号")
                     return@executeOnWorker
                 }
@@ -125,6 +128,8 @@ internal class AutoSignInExecutor(
         onManualFinished: (() -> Unit)? = null,
     ) {
         if (trigger == Trigger.AUTO && !beginRequest()) return
+        val startedAt = SystemClock.elapsedRealtime()
+        val actionName = if (trigger == Trigger.AUTO) "自动签到" else "手动签到"
         val callback = object : AutoSignInHostBridge.Callback, Runnable {
             // Each request owns its completion flag, including after a timeout and a new request.
             private val completed = AtomicBoolean()
@@ -132,6 +137,8 @@ internal class AutoSignInExecutor(
             private fun finish(label: String, action: () -> Unit) {
                 if (!completed.compareAndSet(false, true)) return
                 mainHandler.removeCallbacks(this)
+                val elapsed = SystemClock.elapsedRealtime() - startedAt
+                HookDiagnostics.recordResult("autosignin", "$actionName · $label · $elapsed ms")
                 val accepted = executeOnWorker("result $label") {
                     try {
                         action()
@@ -145,24 +152,28 @@ internal class AutoSignInExecutor(
             override fun run() = onFailure("请求超时，请稍后手动重试")
 
             override fun onSuccess(result: AutoSignInHostBridge.HostResult) {
-                finish("success") {
+                finish("宿主返回成功") {
                     bridge.applyResultToHost(user, result)
                     val message = successMessage(trigger, result)
                     AutoSignInConfigStore.recordResult(appContext, user.readerId, date, true, message)
                     if (bridge.currentUser() == user) toast(activityRef, appContext, message)
-                    ModuleFileLogger.i(TAG, "Sign-in success: trigger=$trigger, reader=${user.readerId.masked()}")
                 }
             }
 
             override fun onFailure(message: String) {
-                finish("failure") {
+                val cause = when (message) {
+                    "请求超时，请稍后手动重试" -> "请求超时"
+                    "网络异常，请稍后手动重试" -> "网络异常"
+                    "无法提交签到请求" -> "请求提交失败"
+                    else -> "宿主返回失败"
+                }
+                finish(cause) {
                     val cleanMessage = message.ifBlank { "服务端未返回失败原因" }
                     val toastMessage = failureMessage(trigger, cleanMessage)
                     if (trigger == Trigger.AUTO) {
                         AutoSignInConfigStore.recordResult(appContext, user.readerId, date, false, toastMessage)
                     }
                     if (bridge.currentUser() == user) toast(activityRef, appContext, toastMessage)
-                    ModuleFileLogger.w(TAG, "Sign-in failed: trigger=$trigger, reader=${user.readerId.masked()}, message=$cleanMessage")
                 }
             }
 
@@ -172,15 +183,14 @@ internal class AutoSignInExecutor(
 
             override fun onSessionChanged() {
                 // No request was sent, so this does not count as today's attempt.
-                finish("session changed") {
+                finish("登录状态变化，已跳过") {
                     if (trigger == Trigger.MANUAL) toast(activityRef, appContext, "登录状态已变化，请重新签到")
-                    ModuleFileLogger.i(TAG, "Sign-in skipped: login changed before dispatch")
                 }
             }
         }
         try {
             check(mainHandler.postDelayed(callback, REQUEST_TIMEOUT_MS))
-            ModuleFileLogger.i(TAG, "Sign-in requested: trigger=$trigger, reason=$reason, reader=${user.readerId.masked()}")
+            ModuleFileLogger.i(TAG, "Sign-in requested: trigger=$trigger, reason=$reason")
             bridge.signIn(appContext, user, callback)
         } catch (throwable: Throwable) {
             callback.onFailure("无法提交签到请求")
@@ -289,10 +299,6 @@ internal class AutoSignInExecutor(
 
     private fun appContext(context: Context): Context {
         return context.applicationContext ?: context
-    }
-
-    private fun String.masked(): String {
-        return if (length <= 4) "****" else "****" + takeLast(4)
     }
 
     private companion object {
