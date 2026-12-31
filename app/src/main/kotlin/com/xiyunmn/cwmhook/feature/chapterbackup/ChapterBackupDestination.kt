@@ -5,11 +5,15 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.DocumentsContract
+import android.text.Html
 import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
+import java.io.OutputStream
 import java.net.HttpURLConnection
+import java.net.InetAddress
+import java.net.URI
 import java.net.URL
 import java.nio.charset.StandardCharsets
 import java.text.SimpleDateFormat
@@ -33,18 +37,32 @@ internal class ChapterBackupDestination(
         chapters: List<ChapterBackupChapter>,
         naming: ChapterBackupNaming,
         format: ChapterBackupFormat,
-    ): String {
+        includeIllustrations: Boolean,
+        verifyReader: () -> Unit,
+    ): Int {
         val fileName = ensureExtension(naming.fileName, format)
-        val bytes = when (format) {
-            ChapterBackupFormat.TXT -> buildStandardTxt(book, chapters).toByteArray(StandardCharsets.UTF_8)
-            ChapterBackupFormat.EPUB -> buildEpub(book, chapters)
+        val directories = listOf(naming.directoryName)
+        if (format == ChapterBackupFormat.TXT) {
+            val bytes = buildStandardTxt(book, chapters).toByteArray(StandardCharsets.UTF_8)
+            verifyReader()
+            openOutput(directories, fileName, format.mimeType).use { it.write(bytes) }
+            return 0
         }
-        return writeBytes(
-            directories = listOf(naming.directoryName),
-            fileName = fileName,
-            bytes = bytes,
-            mimeType = format.mimeType,
-        )
+
+        // 逐图写入临时包，完成后才打开同名目标，避免整本插图常驻堆内存。
+        val temp = File.createTempFile("chapter-", ".epub", context.cacheDir)
+        try {
+            val missing = ZipOutputStream(temp.outputStream().buffered()).use { zip ->
+                buildEpub(book, chapters, zip, includeIllustrations, verifyReader)
+            }
+            verifyReader()
+            temp.inputStream().use { input ->
+                openOutput(directories, fileName, format.mimeType).use { input.copyTo(it) }
+            }
+            return missing
+        } finally {
+            temp.delete()
+        }
     }
 
     fun pathLabel(directories: List<String>): String {
@@ -63,18 +81,23 @@ internal class ChapterBackupDestination(
         }
     }
 
-    private fun writeBytes(
+    private fun openOutput(
         directories: List<String>,
         fileName: String,
-        bytes: ByteArray,
         mimeType: String,
-    ): String {
+    ): OutputStream {
         val tree = exportTreeUri?.takeIf { it.isNotBlank() }?.let(Uri::parse)
-        return if (tree == null) {
-            writePrivate(directories, fileName, bytes)
-        } else {
-            writeSaf(tree, directories, fileName, bytes, mimeType)
+        val name = safeFileName(fileName)
+        if (tree == null) {
+            val dir = directories.fold(privateRoot()) { parent, part -> File(parent, safeName(part)) }
+            dir.mkdirs()
+            return File(dir, name).outputStream()
         }
+        val parent = directories.fold(rootDocumentUri(tree)) { current, part ->
+            findOrCreateDirectory(tree, current, safeName(part))
+        }
+        val file = findOrCreateFile(tree, parent, name, mimeType)
+        return resolver.openOutputStream(file, "wt") ?: error("Cannot open SAF output stream")
     }
 
     private fun buildStandardTxt(
@@ -104,7 +127,7 @@ internal class ChapterBackupDestination(
                 val chapterHeading = formatChapterHeading(chapter, index + 1)
                 append(chapterHeading)
                 append("\n\n")
-                append(formatChapterContent(chapter, chapterHeading))
+                append(formatChapterContent(chapter, chapterHeading, includeIllustrations = false))
                 append("\n\n")
             }
         }.trimEnd() + "\n"
@@ -113,9 +136,16 @@ internal class ChapterBackupDestination(
     private fun buildEpub(
         book: ChapterBackupBook,
         chapters: List<ChapterBackupChapter>,
-    ): ByteArray {
+        zip: ZipOutputStream,
+        includeIllustrations: Boolean,
+        verifyReader: () -> Unit,
+    ): Int {
         val sortedChapters = sortedChapters(chapters)
-        val cover = loadCover(book.coverUrl)
+        addStoredEntry(zip, "mimetype", "application/epub+zip".toByteArray(StandardCharsets.US_ASCII))
+        addTextEntry(zip, "META-INF/container.xml", epubContainerXml())
+        val cover = book.coverUrl?.trim()?.takeIf { it.isNotEmpty() }?.let {
+            addImage(zip, "cover") { readCoverBytes(it) }
+        }
         val chapterItems = sortedChapters.mapIndexed { index, chapter ->
             val heading = formatChapterHeading(chapter, index + 1)
             EpubChapter(
@@ -123,27 +153,31 @@ internal class ChapterBackupDestination(
                 href = "text/chapter_${(index + 1).toString().padStart(4, '0')}.xhtml",
                 title = heading,
                 divisionTitle = chapter.divisionTitle.trim().ifBlank { DEFAULT_DIVISION_TITLE },
-                content = formatChapterContent(chapter, heading),
+                content = formatChapterContent(chapter, heading, includeIllustrations),
             )
         }
-        val output = ByteArrayOutputStream()
-        ZipOutputStream(output).use { zip ->
-            addStoredEntry(zip, "mimetype", "application/epub+zip".toByteArray(StandardCharsets.US_ASCII))
-            addTextEntry(zip, "META-INF/container.xml", epubContainerXml())
-            addTextEntry(zip, "OEBPS/content.opf", epubPackageOpf(book, chapterItems, cover))
-            addTextEntry(zip, "OEBPS/toc.ncx", epubTocNcx(book, chapterItems))
-            addTextEntry(zip, "OEBPS/nav.xhtml", epubNavXhtml(book, chapterItems))
-            addTextEntry(zip, "OEBPS/book-info.xhtml", epubBookInfoXhtml(book, cover))
-            if (cover != null) {
-                addTextEntry(zip, "OEBPS/cover.xhtml", epubCoverXhtml(book, cover))
-                addBytesEntry(zip, "OEBPS/${cover.href}", cover.bytes)
-            }
-            addTextEntry(zip, "OEBPS/styles/style.css", epubCss())
-            chapterItems.forEach { chapter ->
-                addTextEntry(zip, "OEBPS/${chapter.href}", epubChapterXhtml(book, chapter))
-            }
+        addTextEntry(zip, "OEBPS/toc.ncx", epubTocNcx(book, chapterItems))
+        addTextEntry(zip, "OEBPS/nav.xhtml", epubNavXhtml(book, chapterItems))
+        addTextEntry(zip, "OEBPS/book-info.xhtml", epubBookInfoXhtml(book, cover))
+        if (cover != null) {
+            addTextEntry(zip, "OEBPS/cover.xhtml", epubCoverXhtml(book, cover))
         }
-        return output.toByteArray()
+        addTextEntry(zip, "OEBPS/styles/style.css", epubCss())
+        val illustrations = linkedMapOf<String, EpubImage?>()
+        for (chapter in chapterItems) {
+            val xhtml = epubChapterXhtml(book, chapter) { source ->
+                if (source !in illustrations) {
+                    verifyReader()
+                    val id = "illustration_${illustrations.size + 1}"
+                    illustrations[source] = addImage(zip, id) { readIllustrationBytes(source) }
+                }
+                illustrations[source]
+            }
+            addTextEntry(zip, "OEBPS/${chapter.href}", xhtml)
+        }
+        val images = illustrations.values.filterNotNull()
+        addTextEntry(zip, "OEBPS/content.opf", epubPackageOpf(book, chapterItems, cover, images))
+        return illustrations.size - images.size
     }
 
     private fun sortedChapters(chapters: List<ChapterBackupChapter>): List<ChapterBackupChapter> {
@@ -214,7 +248,11 @@ internal class ChapterBackupDestination(
         return if (tail.isBlank()) "第${fallbackNumber}章" else "第${fallbackNumber}章 $tail"
     }
 
-    private fun formatChapterContent(chapter: ChapterBackupChapter, generatedHeading: String): String {
+    private fun formatChapterContent(
+        chapter: ChapterBackupChapter,
+        generatedHeading: String,
+        includeIllustrations: Boolean,
+    ): String {
         val knownTitleLines = listOf(
             chapter.title,
             stripHeadingPrefix(chapter.title),
@@ -234,6 +272,12 @@ internal class ChapterBackupDestination(
             } else {
                 return@repeat
             }
+        }
+        if (!includeIllustrations && text.contains("<img", ignoreCase = true)) {
+            text = text.lineSequence().mapNotNull { line ->
+                if (!line.contains("<img", ignoreCase = true)) return@mapNotNull line
+                IMAGE_TAG.replace(line, "").takeUnless { it.isBlank() }
+            }.joinToString("\n")
         }
         return text.trimEnd()
     }
@@ -261,7 +305,12 @@ internal class ChapterBackupDestination(
 """
     }
 
-    private fun epubPackageOpf(book: ChapterBackupBook, chapters: List<EpubChapter>, cover: EpubCover?): String {
+    private fun epubPackageOpf(
+        book: ChapterBackupBook,
+        chapters: List<EpubChapter>,
+        cover: EpubImage?,
+        illustrations: List<EpubImage>,
+    ): String {
         val modified = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
             timeZone = TimeZone.getTimeZone("UTC")
         }.format(Date())
@@ -293,6 +342,10 @@ internal class ChapterBackupDestination(
             if (cover != null) {
                 append("    <item id=\"cover\" href=\"cover.xhtml\" media-type=\"application/xhtml+xml\"/>\n")
                 append("    <item id=\"cover-image\" href=\"").append(cover.href).append("\" media-type=\"").append(cover.mimeType).append("\" properties=\"cover-image\"/>\n")
+            }
+            illustrations.forEach {
+                append("    <item id=\"").append(it.id).append("\" href=\"").append(it.href)
+                    .append("\" media-type=\"").append(it.mimeType).append("\"/>\n")
             }
             chapters.forEach {
                 append("    <item id=\"").append(it.id).append("\" href=\"").append(it.href).append("\" media-type=\"application/xhtml+xml\"/>\n")
@@ -383,7 +436,7 @@ internal class ChapterBackupDestination(
         }
     }
 
-    private fun epubCoverXhtml(book: ChapterBackupBook, cover: EpubCover): String {
+    private fun epubCoverXhtml(book: ChapterBackupBook, cover: EpubImage): String {
         return buildString {
             append("""<?xml version="1.0" encoding="UTF-8"?>""").append('\n')
             append("""<!DOCTYPE html>""").append('\n')
@@ -397,7 +450,7 @@ internal class ChapterBackupDestination(
         }
     }
 
-    private fun epubBookInfoXhtml(book: ChapterBackupBook, cover: EpubCover?): String {
+    private fun epubBookInfoXhtml(book: ChapterBackupBook, cover: EpubImage?): String {
         val title = book.title.ifBlank { book.bookId }
         val author = cleanMetadataText(book.author)
         val description = cleanMetadataText(book.description)
@@ -447,7 +500,11 @@ internal class ChapterBackupDestination(
         }
     }
 
-    private fun epubChapterXhtml(book: ChapterBackupBook, chapter: EpubChapter): String {
+    private fun epubChapterXhtml(
+        book: ChapterBackupBook,
+        chapter: EpubChapter,
+        resolveImage: (String) -> EpubImage?,
+    ): String {
         return buildString {
             append("""<?xml version="1.0" encoding="UTF-8"?>""").append('\n')
             append("""<!DOCTYPE html>""").append('\n')
@@ -459,21 +516,52 @@ internal class ChapterBackupDestination(
             if (book.title.isNotBlank()) {
                 append("<div class=\"book-title\">").append(escapeXml(book.title)).append("</div>\n")
             }
-            chapter.content
-                .replace("\r\n", "\n")
-                .replace('\r', '\n')
-                .split('\n')
-                .forEach { line ->
-                    val text = line.trim()
-                    if (text.isBlank()) {
+            if (chapter.content.isNotEmpty()) {
+                chapter.content.lineSequence().forEach { line ->
+                    if (line.isBlank()) {
                         append("<p class=\"empty\">&#160;</p>\n")
                     } else {
-                        append("<p>").append(escapeXml(text)).append("</p>\n")
+                        appendChapterLine(line.trim(), resolveImage)
                     }
                 }
+            }
             append("</section>\n")
             append("</body></html>\n")
         }
+    }
+
+    private fun StringBuilder.appendChapterLine(line: String, resolveImage: (String) -> EpubImage?) {
+        if (!line.contains("<img", ignoreCase = true)) {
+            append("<p>").append(escapeXml(line)).append("</p>\n")
+            return
+        }
+        // 只解析宿主插图，正文中的其他标记仍作为文字转义。
+        val paragraph = StringBuilder()
+        fun flushParagraph() {
+            if (paragraph.isNotBlank()) append("<p>").append(escapeXml(paragraph.toString())).append("</p>\n")
+            paragraph.clear()
+        }
+        var start = 0
+        for (tag in IMAGE_TAG.findAll(line)) {
+            paragraph.append(line, start, tag.range.first)
+            start = tag.range.last + 1
+            val attributes = IMAGE_ATTRIBUTE.findAll(tag.value).associate { match ->
+                val raw = match.groupValues[2]
+                val value = if (raw.first() == '"' || raw.first() == '\'') raw.drop(1).dropLast(1) else raw
+                val decoded = if ('&' in value) {
+                    Html.fromHtml(value.replace("<", "&lt;"), Html.FROM_HTML_MODE_COMPACT).toString()
+                } else value
+                match.groupValues[1].lowercase() to decoded.trim()
+            }
+            val image = attributes["src"]?.let(resolveImage) ?: continue
+            val alt = attributes["alt"].orEmpty().ifBlank { "插图" }
+            flushParagraph()
+            append("<div class=\"illustration\">")
+            append("<img src=\"../").append(image.href).append("\" alt=\"").append(escapeXml(alt)).append("\"/>")
+            append("</div>\n")
+        }
+        paragraph.append(line, start, line.length)
+        flushParagraph()
     }
 
     private fun epubCss(): String {
@@ -496,6 +584,16 @@ p {
 }
 p.empty {
   min-height: 0.8em;
+}
+.illustration {
+  margin: 1em auto;
+  text-align: center;
+  page-break-inside: avoid;
+}
+.illustration img {
+  max-width: 100%;
+  max-height: 95vh;
+  height: auto;
 }
 .book-title {
   color: #666;
@@ -576,49 +674,73 @@ body.cover-page {
         zip.closeEntry()
     }
 
-    private fun addBytesEntry(zip: ZipOutputStream, name: String, bytes: ByteArray) {
-        zip.putNextEntry(ZipEntry(name))
-        zip.write(bytes)
-        zip.closeEntry()
-    }
-
-    private fun loadCover(rawUrl: String?): EpubCover? {
-        val source = rawUrl?.trim()?.takeIf { it.isNotBlank() } ?: return null
-        val bytes = runCatching { readCoverBytes(source) }
-            .onFailure { ModuleFileLogger.w(logTag, "Failed to read cover: $source", it) }
-            .getOrNull()
-            ?: return null
-        return normalizeCover(bytes)
+    private fun addImage(zip: ZipOutputStream, id: String, read: () -> ByteArray?): EpubImage? {
+        val (mime, bytes) = try {
+            val data = read() ?: return null
+            normalizeImage(data) ?: return null
+        } catch (failure: Exception) {
+            ModuleFileLogger.w(logTag, "Failed to load EPUB $id: ${failure.javaClass.simpleName}")
+            return null
+        }
+        val image = EpubImage(id, "images/$id.${extensionForMime(mime)}", mime)
+        // 写包失败必须终止，不能把损坏的 ZIP 当成单张图片缺失。
+        addStoredEntry(zip, "OEBPS/${image.href}", bytes)
+        return image
     }
 
     private fun readCoverBytes(source: String): ByteArray? {
         return when {
-            source.startsWith("http://", ignoreCase = true) || source.startsWith("https://", ignoreCase = true) -> {
-                val connection = URL(source).openConnection() as HttpURLConnection
-                connection.connectTimeout = COVER_CONNECT_TIMEOUT_MS
-                connection.readTimeout = COVER_READ_TIMEOUT_MS
-                connection.instanceFollowRedirects = true
-                connection.setRequestProperty("User-Agent", "CWMHook")
-                try {
-                    val code = connection.responseCode
-                    if (code !in 200..299) {
-                        return null
-                    }
-                    connection.inputStream.use { it.readLimited(COVER_MAX_BYTES) }
-                } finally {
-                    connection.disconnect()
-                }
-            }
-            source.startsWith("content://", ignoreCase = true) -> {
-                resolver.openInputStream(Uri.parse(source))?.use { it.readLimited(COVER_MAX_BYTES) }
-            }
-            source.startsWith("file://", ignoreCase = true) -> {
-                Uri.parse(source).path?.let(::File)?.takeIf { it.isFile }?.inputStream()?.use { it.readLimited(COVER_MAX_BYTES) }
-            }
+            source.startsWith("http://", true) || source.startsWith("https://", true) ->
+                readNetworkImage(URL(source), illustration = false)
+            source.startsWith("content://", true) ->
+                resolver.openInputStream(Uri.parse(source))?.use { it.readLimited(IMAGE_MAX_BYTES) }
             else -> {
-                File(source).takeIf { it.isFile }?.inputStream()?.use { it.readLimited(COVER_MAX_BYTES) }
+                val path = if (source.startsWith("file://", true)) Uri.parse(source).path ?: return null else source
+                File(path).takeIf { it.isFile }?.inputStream()?.use { it.readLimited(IMAGE_MAX_BYTES) }
             }
         }
+    }
+
+    private fun readIllustrationBytes(source: String): ByteArray? {
+        val address = when {
+            source.startsWith("//") -> "https:$source"
+            source.startsWith("www.", true) -> "https://$source"
+            else -> source
+        }
+        val uri = URI(address)
+        if (!uri.scheme.equals("http", true) && !uri.scheme.equals("https", true)) return null
+        return readNetworkImage(uri.toURL(), illustration = true)
+    }
+
+    private fun readNetworkImage(source: URL, illustration: Boolean): ByteArray? {
+        var url = source
+        repeat(5) {
+            // 正文由作者提供，不能沿用封面的本地文件读取能力。重定向也要逐跳检查。
+            if (illustration) {
+                val uri = url.toURI()
+                val host = uri.host ?: return null
+                if (uri.scheme !in listOf("http", "https") || uri.rawUserInfo != null) return null
+                if (InetAddress.getAllByName(host).any {
+                        it.isAnyLocalAddress || it.isLoopbackAddress || it.isSiteLocalAddress ||
+                            it.isLinkLocalAddress || it.isMulticastAddress
+                    }) return null
+            }
+            val connection = url.openConnection() as HttpURLConnection
+            try {
+                connection.connectTimeout = 8_000
+                connection.readTimeout = 12_000
+                connection.instanceFollowRedirects = !illustration
+                connection.setRequestProperty("User-Agent", "CWMHook")
+                when (connection.responseCode) {
+                    in 200..299 -> return connection.inputStream.use { it.readLimited(IMAGE_MAX_BYTES) }
+                    301, 302, 303, 307, 308 -> url = URL(url, connection.getHeaderField("Location") ?: return null)
+                    else -> return null
+                }
+            } finally {
+                connection.disconnect()
+            }
+        }
+        return null
     }
 
     private fun InputStream.readLimited(limit: Int): ByteArray {
@@ -632,64 +754,35 @@ body.cover-page {
             }
             total += read
             if (total > limit) {
-                error("Cover image is too large")
+                error("EPUB image is too large")
             }
             output.write(buffer, 0, read)
         }
         return output.toByteArray()
     }
 
-    private fun normalizeCover(bytes: ByteArray): EpubCover? {
-        val mime = detectImageMime(bytes)
+    private fun normalizeImage(bytes: ByteArray): Pair<String, ByteArray>? {
+        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+        if (options.outWidth <= 0 || options.outHeight <= 0) return null
+        val mime = options.outMimeType ?: return null
         if (mime == "image/jpeg" || mime == "image/png" || mime == "image/gif") {
-            return EpubCover("images/cover.${extensionForMime(mime)}", mime, bytes)
+            return mime to bytes
         }
-        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
+        // WebP 等格式转成通用 JPEG。限制解码位图的峰值，原生支持的图片直接保留原件。
+        options.inJustDecodeBounds = false
+        options.inSampleSize = 1
+        while (maxOf(options.outWidth, options.outHeight) / options.inSampleSize > 3072) {
+            options.inSampleSize *= 2
+        }
+        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options) ?: return null
         return try {
             val output = ByteArrayOutputStream()
-            bitmap.compress(Bitmap.CompressFormat.JPEG, 90, output)
-            EpubCover("images/cover.jpg", "image/jpeg", output.toByteArray())
+            if (!bitmap.compress(Bitmap.CompressFormat.JPEG, 90, output)) return null
+            "image/jpeg" to output.toByteArray()
         } finally {
             bitmap.recycle()
         }
-    }
-
-    private fun detectImageMime(bytes: ByteArray): String? {
-        if (bytes.size >= 3 &&
-            bytes[0] == 0xFF.toByte() &&
-            bytes[1] == 0xD8.toByte() &&
-            bytes[2] == 0xFF.toByte()
-        ) {
-            return "image/jpeg"
-        }
-        if (bytes.size >= 8 &&
-            bytes[0] == 0x89.toByte() &&
-            bytes[1] == 0x50.toByte() &&
-            bytes[2] == 0x4E.toByte() &&
-            bytes[3] == 0x47.toByte()
-        ) {
-            return "image/png"
-        }
-        if (bytes.size >= 6 &&
-            bytes[0] == 'G'.code.toByte() &&
-            bytes[1] == 'I'.code.toByte() &&
-            bytes[2] == 'F'.code.toByte()
-        ) {
-            return "image/gif"
-        }
-        if (bytes.size >= 12 &&
-            bytes[0] == 'R'.code.toByte() &&
-            bytes[1] == 'I'.code.toByte() &&
-            bytes[2] == 'F'.code.toByte() &&
-            bytes[3] == 'F'.code.toByte() &&
-            bytes[8] == 'W'.code.toByte() &&
-            bytes[9] == 'E'.code.toByte() &&
-            bytes[10] == 'B'.code.toByte() &&
-            bytes[11] == 'P'.code.toByte()
-        ) {
-            return "image/webp"
-        }
-        return null
     }
 
     private fun extensionForMime(mime: String): String {
@@ -698,41 +791,6 @@ body.cover-page {
             "image/gif" -> "gif"
             else -> "jpg"
         }
-    }
-
-    private fun writePrivate(
-        directories: List<String>,
-        fileName: String,
-        bytes: ByteArray,
-    ): String {
-        val dir = directories.fold(privateRoot()) { parent, name -> File(parent, safeName(name)) }
-        if (!dir.exists()) {
-            dir.mkdirs()
-        }
-        val file = File(dir, safeFileName(fileName))
-        file.writeBytes(bytes)
-        return file.absolutePath
-    }
-
-    private fun writeSaf(
-        treeUri: Uri,
-        directories: List<String>,
-        fileName: String,
-        bytes: ByteArray,
-        mimeType: String,
-    ): String {
-        val safeFileName = safeFileName(fileName)
-        val parent = directories.fold(rootDocumentUri(treeUri)) { currentParent, name ->
-            findOrCreateDirectory(treeUri, currentParent, safeName(name))
-        }
-        val file = findOrCreateFile(treeUri, parent, safeFileName, mimeType)
-        resolver.openOutputStream(file, "wt").use { output ->
-            if (output == null) {
-                error("Cannot open SAF output stream")
-            }
-            output.write(bytes)
-        }
-        return "${describeTreeUri(treeUri.toString())}/${directories.joinToString("/")}/$safeFileName"
     }
 
     private fun describeTreeUri(uriText: String): String {
@@ -865,18 +923,18 @@ body.cover-page {
         val content: String,
     )
 
-    private data class EpubCover(
+    private data class EpubImage(
+        val id: String,
         val href: String,
         val mimeType: String,
-        val bytes: ByteArray,
     )
 
     private companion object {
         const val DEFAULT_DIVISION_TITLE = "作品相关"
         const val HEADING_TAIL_LIMIT = 28
-        const val COVER_MAX_BYTES = 8 * 1024 * 1024
-        const val COVER_CONNECT_TIMEOUT_MS = 8_000
-        const val COVER_READ_TIMEOUT_MS = 12_000
+        const val IMAGE_MAX_BYTES = 8 * 1024 * 1024
+        val IMAGE_TAG = Regex("""<img(?=\s)(?:[^>"']++|"[^"]*+"|'[^']*+')*+>""", RegexOption.IGNORE_CASE)
+        val IMAGE_ATTRIBUTE = Regex("""\s+([\w:-]+)\s*=\s*("[^"]*"|'[^']*'|[^\s>]+?(?=\s|/?>))""")
         val CHAPTER_PREFIX_PATTERN = Regex(
             """^\s*(?:第\s{0,4}[0-9０-９零〇一二两三四五六七八九十百千万壹贰叁肆伍陆柒捌玖拾佰仟]+\s{0,4}[章节卷集部篇回话]|序章|楔子|终章|尾声|番外)\s*""",
         )

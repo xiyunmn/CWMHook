@@ -559,54 +559,51 @@ internal class ChapterExportSelectionWindow(
         }
         val colors = COUITheme.colorScheme
         val selectionLabel = stringResource(R.string.chapter_export_select_division, division.title)
-        Row(modifier = modifier.fillMaxWidth().cancelMovedTaps(), verticalAlignment = Alignment.CenterVertically) {
-            BasicComponent(
-                modifier = Modifier.weight(1f),
-                insideMargin = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                cardListPosition = cardListPositionOf(row.index, row.count),
-                startAction = { ExpandableGroupArrow(expanded = expanded, size = 18.dp) },
-                onClickLabel = stringResource(
-                    if (expanded) R.string.chapter_export_collapse else R.string.chapter_export_expand,
-                ),
-                onClick = {
-                    if (editingFileName) finishEditing?.invoke()
-                    expandedDivisions = if (expanded) expandedDivisions - division.title else expandedDivisions + division.title
-                    rebuildRows()
+        BasicComponent(
+            modifier = modifier.cancelMovedTaps(),
+            insideMargin = PaddingValues(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+            cardListPosition = cardListPositionOf(row.index, row.count),
+            startAction = { ExpandableGroupArrow(expanded = expanded, size = 18.dp) },
+            onClickLabel = stringResource(
+                if (expanded) R.string.chapter_export_collapse else R.string.chapter_export_expand,
+            ),
+            onClick = {
+                if (editingFileName) finishEditing?.invoke()
+                expandedDivisions = if (expanded) expandedDivisions - division.title else expandedDivisions + division.title
+                rebuildRows()
+            },
+            endActions = {
+                Box(
+                    modifier = Modifier.size(48.dp).clip(CircleShape)
+                        .semantics { contentDescription = selectionLabel }
+                        .triStateToggleable(
+                            state = state,
+                            enabled = total > 0,
+                            role = Role.Checkbox,
+                            onClick = { toggleDivision(division) },
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Checkbox(state = state, onClick = null, enabled = total > 0)
+                }
+            },
+        ) {
+            Text(
+                text = division.title,
+                style = COUITheme.textStyles.bodyL,
+                color = colors.labelPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = if (total == 0) {
+                    stringResource(R.string.chapter_export_division_locked, division.chapters.size)
+                } else {
+                    stringResource(R.string.chapter_export_division, division.chapters.size, selected, total)
                 },
-            ) {
-                Text(
-                    text = division.title,
-                    style = COUITheme.textStyles.bodyL,
-                    color = colors.labelPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = if (total == 0) {
-                        stringResource(R.string.chapter_export_division_locked, division.chapters.size)
-                    } else {
-                        stringResource(R.string.chapter_export_division, division.chapters.size, selected, total)
-                    },
-                    style = COUITheme.textStyles.bodyS,
-                    color = colors.labelSecondary,
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .padding(end = 4.dp)
-                    .size(48.dp)
-                    .clip(CircleShape)
-                    .semantics { contentDescription = selectionLabel }
-                    .triStateToggleable(
-                        state = state,
-                        enabled = total > 0,
-                        role = Role.Checkbox,
-                        onClick = { toggleDivision(division) },
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                Checkbox(state = state, onClick = null, enabled = total > 0)
-            }
+                style = COUITheme.textStyles.bodyS,
+                color = colors.labelSecondary,
+            )
         }
     }
 
@@ -827,8 +824,14 @@ internal class ChapterExportSelectionWindow(
                     exporting = false
                     if (!isShowing()) return
                     ModuleFileLogger.i(TAG, "Selected chapter export success: chapters=${result.chapterCount}, output=${result.outputLabel}")
-                    Toast.makeText(activity, "已导出 ${result.chapterCount} 章", Toast.LENGTH_LONG).show()
-                    status = Status("已导出 ${result.chapterCount} 章 · ${result.outputLabel}")
+                    val strings = ModuleComposeEnvironment.resources(activity)
+                    val message = if (result.missingIllustrations > 0) {
+                        strings.getString(R.string.chapter_export_missing_images, result.chapterCount, result.missingIllustrations)
+                    } else {
+                        strings.getString(R.string.chapter_export_success, result.chapterCount)
+                    }
+                    Toast.makeText(activity, message, Toast.LENGTH_LONG).show()
+                    status = Status("$message · ${result.outputLabel}")
                 }
 
                 override fun onFailure(message: String) {

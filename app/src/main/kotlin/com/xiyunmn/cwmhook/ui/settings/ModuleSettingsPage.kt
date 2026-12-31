@@ -868,8 +868,16 @@ internal class ModuleSettingsPage(
     @Composable
     private fun ChapterBackup(generation: Int) {
         val label = remember(generation) { chapterBackupPathLabel() }
+        val strings = LocalResources.current
+        val includeIllustrations = draft.chapterBackup.includeIllustrations
         ModuleGroup {
             CardListGroup {
+                toggle(
+                    strings.getString(R.string.settings_export_illustrations),
+                    strings.getString(R.string.settings_export_illustrations_summary),
+                    includeIllustrations,
+                    icon = Lucide.drawable.lucide_ic_image_down,
+                ) { draft.chapterBackup = draft.chapterBackup.copy(includeIllustrations = it) }
                 item {
                     ArrowPreference(
                         "选择导出路径", modifier = Modifier.cancelMovedTaps(), insideMargin = settingsRowInsets,

@@ -24,9 +24,9 @@ jobs:
           commit=$(git rev-parse --short=7 HEAD)
           echo "ORG_GRADLE_PROJECT_CI_VERSION_NAME=r$count.$commit" >> "$GITHUB_ENV"
 
-      - uses: actions/setup-java@v5
+      - uses: actions/setup-java@v6
         with:
-          java-version: '21'
+          java-version: '25'
           distribution: temurin
 
       - uses: gradle/actions/setup-gradle@v6

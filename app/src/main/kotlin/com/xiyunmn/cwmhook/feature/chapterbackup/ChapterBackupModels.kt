@@ -32,6 +32,7 @@ internal data class ChapterBackupResult(
     val chapterCount: Int,
     val skippedCount: Int,
     val outputLabel: String,
+    val missingIllustrations: Int,
 )
 
 internal enum class ChapterBackupFormat(

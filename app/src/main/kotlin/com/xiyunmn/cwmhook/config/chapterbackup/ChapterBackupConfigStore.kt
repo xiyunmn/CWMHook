@@ -6,6 +6,7 @@ data class ChapterBackupConfig(
     val enabled: Boolean,
     val version: Int,
     val exportTreeUri: String?,
+    val includeIllustrations: Boolean = true,
 )
 
 object ChapterBackupConfigStore {
@@ -13,6 +14,7 @@ object ChapterBackupConfigStore {
     private const val KEY_ENABLED = "enabled"
     private const val KEY_VERSION = "version"
     private const val KEY_EXPORT_TREE_URI = "export_tree_uri"
+    private const val KEY_INCLUDE_ILLUSTRATIONS = "include_illustrations"
 
     fun defaultConfig(): ChapterBackupConfig {
         return ChapterBackupConfig(enabled = false, version = 0, exportTreeUri = null)
@@ -24,6 +26,7 @@ object ChapterBackupConfigStore {
             enabled = prefs.getBoolean(KEY_ENABLED, false),
             version = prefs.getInt(KEY_VERSION, 0),
             exportTreeUri = prefs.getString(KEY_EXPORT_TREE_URI, null)?.takeIf { it.isNotBlank() },
+            includeIllustrations = prefs.getBoolean(KEY_INCLUDE_ILLUSTRATIONS, true),
         )
     }
 
@@ -33,6 +36,7 @@ object ChapterBackupConfigStore {
             .putBoolean(KEY_ENABLED, config.enabled)
             .putInt(KEY_VERSION, config.version.coerceAtLeast(0))
             .putString(KEY_EXPORT_TREE_URI, config.exportTreeUri?.takeIf { it.isNotBlank() })
+            .putBoolean(KEY_INCLUDE_ILLUSTRATIONS, config.includeIllustrations)
             .commit()
     }
 

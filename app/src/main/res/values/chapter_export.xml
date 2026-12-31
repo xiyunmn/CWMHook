@@ -22,4 +22,6 @@
     <string name="chapter_export_file_name">输入导出文件名</string>
     <string name="chapter_export_action">导出</string>
     <string name="chapter_export_action_count">导出 (%1$d)</string>
+    <string name="chapter_export_success">已导出 %1$d 章</string>
+    <string name="chapter_export_missing_images">已导出 %1$d 章，%2$d 张插图未能嵌入</string>
 </resources>

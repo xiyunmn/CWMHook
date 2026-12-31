@@ -475,11 +475,16 @@ internal class ChapterBackupExporter(
             error("没有可导出的已缓存章节")
         }
         checkReader(readerId)
-        destination.writeBookBackup(book, chapters, effectiveNaming, format)
+        val missingIllustrations = destination.writeBookBackup(
+            book, chapters, effectiveNaming, format, config.includeIllustrations,
+        ) {
+            checkReader(readerId)
+        }
         val result = ChapterBackupResult(
             chapterCount = chapters.size,
             skippedCount = skipped,
             outputLabel = destination.pathLabel(listOf(effectiveNaming.directoryName)),
+            missingIllustrations = missingIllustrations,
         )
         ModuleFileLogger.i(
             logTag,

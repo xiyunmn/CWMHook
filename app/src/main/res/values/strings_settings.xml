@@ -32,6 +32,8 @@
     <string name="settings_no_fonts">暂无本地字体</string>
     <string name="settings_save_illustrations">保存正文插图</string>
     <string name="settings_export_summary">仅限免费和已购章节</string>
+    <string name="settings_export_illustrations">导出正文插图</string>
+    <string name="settings_export_illustrations_summary">导出 EPUB 时下载并嵌入正文插图</string>
     <string name="settings_enable_first">请先启用「%1$s」</string>
 
     <string name="settings_group_behavior">应用行为</string>

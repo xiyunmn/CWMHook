@@ -118,7 +118,10 @@ internal object SettingsBackup {
         if (access.hidden) {
             rewardAdSkip = rewardAdSkip.copy(enabled = fields.flag("weeklyChest", rewardAdSkip.enabled))
             if (access.chapters) {
-                chapterBackup = chapterBackup.copy(enabled = fields.flag("chapterExport", chapterBackup.enabled))
+                chapterBackup = chapterBackup.copy(
+                    enabled = fields.flag("chapterExport", chapterBackup.enabled),
+                    includeIllustrations = fields.flag("chapterExportIllustrations", chapterBackup.includeIllustrations),
+                )
             }
         }
 
