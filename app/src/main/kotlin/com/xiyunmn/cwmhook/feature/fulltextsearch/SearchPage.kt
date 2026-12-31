@@ -88,7 +88,7 @@ private fun SearchPage(session: SearchSession) {
     val colors = COUITheme.colorScheme
     val focus = LocalFocusManager.current
     val requester = remember { FocusRequester() }
-    var field by remember { mutableStateOf(TextFieldValue(session.input)) }
+    var field by remember { mutableStateOf(TextFieldValue(session.input, TextRange(session.input.length))) }
     var confirm by remember { mutableStateOf(false) }
     var details by remember { mutableStateOf(false) }
     val list = session.list
@@ -99,7 +99,7 @@ private fun SearchPage(session: SearchSession) {
         session.submit()
     }
     LaunchedEffect(Unit) {
-        if (session.word.isEmpty()) requester.requestFocus()
+        if (session.word.isEmpty() && session.input.isEmpty()) requester.requestFocus()
     }
     LaunchedEffect(list, session.selected) {
         if (session.movedInReader && list.layoutInfo.visibleItemsInfo.none { it.index == session.selected }) {

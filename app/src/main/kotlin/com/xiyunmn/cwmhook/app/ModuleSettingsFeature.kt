@@ -28,6 +28,7 @@ import com.xiyunmn.cwmhook.feature.settings.ModuleSettingsEntryResolver
 import com.xiyunmn.cwmhook.feature.settings.ModuleSettingsHookInstaller
 import com.xiyunmn.cwmhook.feature.settings.ProfileSettingsRow
 import com.xiyunmn.cwmhook.feature.shelfsearch.ShelfSearchFeature
+import com.xiyunmn.cwmhook.feature.textinteraction.TextInteractionFeature
 import com.xiyunmn.cwmhook.feature.startupprobe.StartupNetworkTaskProbe
 import com.xiyunmn.cwmhook.feature.statusbar.ImmersiveStatusBarFeature
 import com.xiyunmn.cwmhook.host.popup.BroadcastPopupHost
@@ -289,6 +290,10 @@ object ModuleSettingsFeature {
         }
         val before = old.libraryTools
         val after = saved.libraryTools
+        if (before.canCopyBody != after.canCopyBody || before.canCopyParagraph != after.canCopyParagraph ||
+            before.canCopyReview != after.canCopyReview || before.canCopyIntro != after.canCopyIntro ||
+            before.fullTextSearch != after.fullTextSearch
+        ) applySetting("text interaction") { TextInteractionFeature.close() }
         if (before.keepNightFollow != after.keepNightFollow) ThemeColorFeature.enabled = after.keepNightFollow
         if (before.advancedSearch != after.advancedSearch) applySetting("advanced search") {
             AdvancedSearchFeature.applyRuntimeConfig()

@@ -6,9 +6,7 @@ import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.view.View
-import android.view.ViewGroup
 import android.view.ViewTreeObserver
-import android.widget.TextView
 import com.xiyunmn.cwmhook.host.listening.ReaderPageHost
 import com.xiyunmn.cwmhook.host.listening.ReaderPageHost.Layout
 import com.xiyunmn.cwmhook.host.listening.ReaderPageHost.Line
@@ -106,21 +104,13 @@ internal class ReaderHighlight(private val host: ReaderPageHost) {
             val position = host.rowOf(scroll, line)
             if (position < 0) continue
             val row = host.row(scroll, position) ?: continue
-            val text = findText(row, layout.text.substring(line.start, line.end)) ?: continue
+            val text = host.findText(row, layout.text.substring(line.start, line.end)) ?: continue
             val rect = Rect(
                 text.totalPaddingLeft, text.totalPaddingTop,
                 text.width - text.totalPaddingRight, text.height - text.totalPaddingBottom,
             )
             mark(text, rect, text.paint, layout, line, next)
         }
-    }
-
-    private fun findText(view: View, value: String): TextView? {
-        if (view is TextView && value.contentEquals(view.text)) return view
-        if (view is ViewGroup) {
-            for (i in 0 until view.childCount) findText(view.getChildAt(i), value)?.let { return it }
-        }
-        return null
     }
 
     private fun mark(view: View, rect: Rect, paint: Paint, layout: Layout, line: Line, next: Target) {

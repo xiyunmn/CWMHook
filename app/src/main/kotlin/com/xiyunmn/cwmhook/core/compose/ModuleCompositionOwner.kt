@@ -17,6 +17,8 @@ import android.widget.FrameLayout
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.createLifecycleAwareWindowRecomposer
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleRegistry
@@ -37,6 +39,32 @@ import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.xiyunmn.cwmhook.core.hostui.HostSkinPalette
 import com.xiyunmn.cwmhook.core.runtime.ModuleSystemBarFrame
 import com.xiyunmn.cwmhook.core.runtime.ModuleViewTaskRegistry
+
+/** 阅读页内的 Compose 控件随选区一次性挂载。宿主窗口使用另一个类加载器的 AndroidX。 */
+internal fun ComposeView.bindModuleOverlay() {
+    val owner = object : SavedStateRegistryOwner {
+        override val lifecycle = LifecycleRegistry(this)
+        val controller = SavedStateRegistryController.create(this)
+        override val savedStateRegistry get() = controller.savedStateRegistry
+    }
+    owner.controller.performAttach()
+    owner.controller.performRestore(null)
+    setViewTreeLifecycleOwner(owner)
+    setViewTreeSavedStateRegistryOwner(owner)
+    setParentCompositionContext(createLifecycleAwareWindowRecomposer(lifecycle = owner.lifecycle))
+    addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+        override fun onViewAttachedToWindow(v: View) {
+            owner.lifecycle.currentState = Lifecycle.State.RESUMED
+        }
+
+        override fun onViewDetachedFromWindow(v: View) {
+            removeOnAttachStateChangeListener(this)
+            owner.lifecycle.currentState = Lifecycle.State.DESTROYED
+            setViewTreeLifecycleOwner(null)
+            setViewTreeSavedStateRegistryOwner(null)
+        }
+    })
+}
 
 /** 在 setContentView 后、show 前调用。自绘全屏遮罩使用 transparent，保留窗口的触摸边界。 */
 internal fun Dialog.bindModuleWindow(

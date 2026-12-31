@@ -88,6 +88,9 @@ internal fun ModuleSettingsDraft.diagnosticOptions(strings: Resources): Map<Stri
         "shelfsearch" to flag(tools.shelfSearch),
         "library" to "标签搜索${flag(tools.tagSearch)}，保存插图${flag(tools.saveReaderImage)}",
         "fulltextsearch" to "${flag(tools.fullTextSearch)}，自动下载${flag(tools.searchAutoDownload)}",
+        "textinteraction" to "总开关${flag(tools.textInteraction)}，正文${flag(tools.readerCopy)}，" +
+            "间帖${flag(tools.paragraphCopy)}，书评${flag(tools.reviewCopy)}，简介${flag(tools.introCopy)}，" +
+            "正文选词${flag(tools.canSelectBody)}",
         "advancedsearch" to flag(tools.advancedSearch),
         "listening" to flag(tools.listening),
         "bookdetail" to "模糊${flag(tools.bookDetailBlur)}，旧版标签${flag(tools.classicBookDetailTags)}，封面原图${flag(tools.originalCover)}",

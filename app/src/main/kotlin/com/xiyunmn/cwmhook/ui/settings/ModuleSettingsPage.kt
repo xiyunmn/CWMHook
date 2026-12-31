@@ -487,6 +487,37 @@ internal class ModuleSettingsPage(
     private fun PageContent(page: Page, generation: Int, scrollState: ScrollState) {
         val settings = remember(generation) { draft.copy() }
         when (page) {
+            Page.TextInteraction -> {
+                val strings = LocalResources.current
+                ModuleGroup {
+                    CardListGroup {
+                        toggle(
+                            strings.getString(R.string.settings_reader_copy),
+                            strings.getString(R.string.settings_reader_copy_summary),
+                            settings.libraryTools.readerCopy,
+                            icon = Lucide.drawable.lucide_ic_type,
+                        ) { draft.libraryTools = draft.libraryTools.copy(readerCopy = it) }
+                        toggle(
+                            strings.getString(R.string.settings_paragraph_copy),
+                            strings.getString(R.string.settings_paragraph_copy_summary),
+                            settings.libraryTools.paragraphCopy,
+                            icon = Lucide.drawable.lucide_ic_message_square,
+                        ) { draft.libraryTools = draft.libraryTools.copy(paragraphCopy = it) }
+                        toggle(
+                            strings.getString(R.string.settings_review_copy),
+                            strings.getString(R.string.settings_review_copy_summary),
+                            settings.libraryTools.reviewCopy,
+                            icon = Lucide.drawable.lucide_ic_messages_square,
+                        ) { draft.libraryTools = draft.libraryTools.copy(reviewCopy = it) }
+                        toggle(
+                            strings.getString(R.string.settings_intro_copy),
+                            strings.getString(R.string.settings_intro_copy_summary),
+                            settings.libraryTools.introCopy,
+                            icon = Lucide.drawable.lucide_ic_book_open,
+                        ) { draft.libraryTools = draft.libraryTools.copy(introCopy = it) }
+                    }
+                }
+            }
             Page.FullTextSearch -> {
                 val strings = LocalResources.current
                 ModuleGroup {
@@ -650,6 +681,13 @@ internal class ModuleSettingsPage(
                             icon = Lucide.drawable.lucide_ic_headphones,
                             onOpen = { openVoiceLibrary() },
                         ) { draft.libraryTools = draft.libraryTools.copy(listening = it) }
+                        toggle(
+                            strings.getString(Page.TextInteraction.titleRes),
+                            strings.getString(R.string.settings_text_interaction_summary),
+                            settings.libraryTools.textInteraction,
+                            icon = Lucide.drawable.lucide_ic_copy,
+                            onOpen = { render(Page.TextInteraction) },
+                        ) { draft.libraryTools = draft.libraryTools.copy(textInteraction = it) }
                         item {
                             SettingsSwitchRow(
                                 title = stringResource(Page.ReaderBackground.titleRes),
@@ -1320,6 +1358,7 @@ internal class ModuleSettingsPage(
         Overview(R.string.settings_title),
         Diagnostics(R.string.settings_diagnostics),
         FullTextSearch(R.string.settings_full_text_search),
+        TextInteraction(R.string.settings_text_interaction),
         ChapterBackup(R.string.chapter_export_title),
         ReaderFont(R.string.settings_reader_font),
         ReaderBackground(R.string.reader_bg_title),

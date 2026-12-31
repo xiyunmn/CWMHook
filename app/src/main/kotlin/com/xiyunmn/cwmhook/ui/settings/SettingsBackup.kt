@@ -158,6 +158,13 @@ internal object SettingsBackup {
             PerformanceConfig(startup.copy(enabled = fields.flag("performanceEnabled", startup.enabled)), rules)
         }
         libraryTools = with(libraryTools) {
+            val legacyComments = if (fields.has("commentCopy")) fields.flag("commentCopy", false) else null
+            val body = if (fields.has("readerSelection")) fields.flag("readerSelection", readerCopy)
+                else fields.flag("readerCopy", readerCopy)
+            val intro = fields.flag("introCopy", introCopy)
+            val legacy = fields.has("readerSelection") || legacyComments != null
+            val enabled = if (legacy && !fields.has("textInteraction")) body || legacyComments == true || intro
+                else fields.flag("textInteraction", textInteraction)
             copy(
                 shelfSearch = fields.flag("shelfSearch", shelfSearch),
                 tagSearch = fields.flag("tagSearch", tagSearch),
@@ -167,6 +174,11 @@ internal object SettingsBackup {
                 advancedSearch = fields.flag("advancedSearch", advancedSearch),
                 fullTextSearch = fields.flag("fullTextSearch", fullTextSearch),
                 searchAutoDownload = fields.flag("searchAutoDownload", searchAutoDownload),
+                textInteraction = enabled,
+                readerCopy = body,
+                paragraphCopy = fields.flag("paragraphCopy", legacyComments ?: paragraphCopy),
+                reviewCopy = fields.flag("reviewCopy", legacyComments ?: reviewCopy),
+                introCopy = intro,
                 listening = fields.flag("listening", listening),
                 originalCover = fields.flag("originalCover", originalCover),
                 keepNightFollow = fields.flag("keepNightFollow", keepNightFollow),

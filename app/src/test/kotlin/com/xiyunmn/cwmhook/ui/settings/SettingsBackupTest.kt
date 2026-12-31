@@ -68,6 +68,7 @@ class SettingsBackupTest {
             ),
             libraryTools = original.libraryTools.copy(
                 advancedSearch = true, listening = true, fullTextSearch = true, searchAutoDownload = true,
+                textInteraction = true, readerCopy = true, paragraphCopy = true, reviewCopy = false, introCopy = true,
             ),
         )
         val target = original.copy(
@@ -90,6 +91,7 @@ class SettingsBackupTest {
 
     @Test fun disabledGroupsKeepChoicesAndLegacyBackupsKeepOnlyPreviouslyActiveOptions() {
         val disabled = original.copy(
+            libraryTools = original.libraryTools.copy(readerCopy = true, reviewCopy = true, introCopy = true),
             performance = original.performance.copy(
                 startup = original.performance.startup.copy(skipSelfSplash = true),
                 rules = setOf(PerformanceRule.SEARCH_PAGING, PerformanceRule.CATALOG, PerformanceRule.PARAGRAPH_COUNTS),
@@ -102,6 +104,17 @@ class SettingsBackupTest {
         assertFalse(restored.restart)
         assertTrue(restored.settings.performance.activeRules.isEmpty())
         assertTrue(restored.settings.popups.effective().hidden.isEmpty())
+        val tools = restored.settings.libraryTools
+        assertFalse(tools.canSelectBody)
+        assertFalse(tools.canCopyReview)
+        assertFalse(tools.canCopyIntro)
+        val searchOnly = tools.copy(fullTextSearch = true)
+        assertTrue(searchOnly.canSelectBody)
+        assertFalse(searchOnly.canCopyBody)
+        val copyEnabled = tools.copy(textInteraction = true)
+        assertTrue(copyEnabled.canSelectBody)
+        assertTrue(copyEnabled.canCopyReview)
+        assertFalse(copyEnabled.canCopyParagraph)
         assertEquals(ContinueCard.FOLLOW_HOST, restored.settings.popups.effective().continueCard)
         val enabled = disabled.copy(performance = disabled.performance.withEnabled(true))
         assertTrue(enabled.requiresRestartFrom(disabled))
@@ -112,6 +125,10 @@ class SettingsBackupTest {
         legacy.getJSONObject("settings").apply {
             remove("performanceEnabled")
             remove("popupsEnabled")
+            remove("textInteraction")
+            remove("paragraphCopy")
+            put("commentCopy", remove("reviewCopy"))
+            put("readerSelection", remove("readerCopy"))
             put("startup", false)
         }
         val migrated = read(legacy.toString().toByteArray())
@@ -120,6 +137,7 @@ class SettingsBackupTest {
         assertFalse(migrated.settings.performance.startup.skipSelfSplash)
         assertEquals(disabled.performance.rules, migrated.settings.performance.activeRules)
         assertEquals(disabled.popups.copy(enabled = true), migrated.settings.popups.effective())
+        assertEquals(copyEnabled.copy(paragraphCopy = true), migrated.settings.libraryTools)
     }
 
     @Test fun mergeColorsPreservesLocalImagesAndIndependentNightStyles() {

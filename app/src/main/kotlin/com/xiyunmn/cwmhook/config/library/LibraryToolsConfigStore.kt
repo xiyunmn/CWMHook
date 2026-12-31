@@ -11,10 +11,21 @@ data class LibraryToolsConfig(
     val advancedSearch: Boolean = false,
     val fullTextSearch: Boolean = false,
     val searchAutoDownload: Boolean = false,
+    val textInteraction: Boolean = false,
+    val readerCopy: Boolean = false,
+    val paragraphCopy: Boolean = false,
+    val reviewCopy: Boolean = false,
+    val introCopy: Boolean = false,
     val listening: Boolean = false,
     val originalCover: Boolean = false,
     val keepNightFollow: Boolean = true,
-)
+) {
+    val canCopyBody get() = textInteraction && readerCopy
+    val canCopyParagraph get() = textInteraction && paragraphCopy
+    val canCopyReview get() = textInteraction && reviewCopy
+    val canCopyIntro get() = textInteraction && introCopy
+    val canSelectBody get() = canCopyBody || fullTextSearch
+}
 
 object LibraryToolsConfigStore {
     private const val PREF = "cwmhook_library_tools"
@@ -26,6 +37,11 @@ object LibraryToolsConfigStore {
     private const val ADVANCED_SEARCH = "advanced_search"
     private const val FULL_TEXT_SEARCH = "full_text_search"
     private const val SEARCH_AUTO_DOWNLOAD = "search_auto_download"
+    private const val TEXT_INTERACTION = "text_interaction"
+    private const val READER_COPY = "reader_selection"
+    private const val PARAGRAPH_COPY = "paragraph_copy"
+    private const val REVIEW_COPY = "comment_copy"
+    private const val INTRO_COPY = "intro_copy"
     private const val LISTENING = "listening"
     private const val ORIGINAL_COVER = "original_cover"
     private const val KEEP_NIGHT_FOLLOW = "keep_night_follow"
@@ -36,6 +52,11 @@ object LibraryToolsConfigStore {
     fun readLocal(context: Context): LibraryToolsConfig {
         previous?.let { return it }
         val prefs = context.getSharedPreferences(PREF, Context.MODE_PRIVATE)
+        val readerCopy = prefs.getBoolean(READER_COPY, false)
+        val reviewCopy = prefs.getBoolean(REVIEW_COPY, false)
+        val introCopy = prefs.getBoolean(INTRO_COPY, false)
+        // 旧版的评论开关同时控制间帖与书评。首次保存后分别读取两项。
+        val paragraphCopy = prefs.getBoolean(PARAGRAPH_COPY, reviewCopy)
         return LibraryToolsConfig(
             shelfSearch = prefs.getBoolean(SHELF_SEARCH, false),
             tagSearch = prefs.getBoolean(TAG_SEARCH, false),
@@ -45,6 +66,11 @@ object LibraryToolsConfigStore {
             advancedSearch = prefs.getBoolean(ADVANCED_SEARCH, false),
             fullTextSearch = prefs.getBoolean(FULL_TEXT_SEARCH, false),
             searchAutoDownload = prefs.getBoolean(SEARCH_AUTO_DOWNLOAD, false),
+            textInteraction = prefs.getBoolean(TEXT_INTERACTION, readerCopy || reviewCopy || paragraphCopy || introCopy),
+            readerCopy = readerCopy,
+            paragraphCopy = paragraphCopy,
+            reviewCopy = reviewCopy,
+            introCopy = introCopy,
             listening = prefs.getBoolean(LISTENING, false),
             originalCover = prefs.getBoolean(ORIGINAL_COVER, false),
             keepNightFollow = prefs.getBoolean(KEEP_NIGHT_FOLLOW, true),
@@ -62,6 +88,11 @@ object LibraryToolsConfigStore {
             .putBoolean(ADVANCED_SEARCH, config.advancedSearch)
             .putBoolean(FULL_TEXT_SEARCH, config.fullTextSearch)
             .putBoolean(SEARCH_AUTO_DOWNLOAD, config.searchAutoDownload)
+            .putBoolean(TEXT_INTERACTION, config.textInteraction)
+            .putBoolean(READER_COPY, config.readerCopy)
+            .putBoolean(PARAGRAPH_COPY, config.paragraphCopy)
+            .putBoolean(REVIEW_COPY, config.reviewCopy)
+            .putBoolean(INTRO_COPY, config.introCopy)
             .putBoolean(LISTENING, config.listening)
             .putBoolean(ORIGINAL_COVER, config.originalCover)
             .putBoolean(KEEP_NIGHT_FOLLOW, config.keepNightFollow)

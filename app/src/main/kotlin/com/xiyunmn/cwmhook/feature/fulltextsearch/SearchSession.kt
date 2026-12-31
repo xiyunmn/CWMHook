@@ -119,17 +119,21 @@ internal class SearchSession(
         runCatching { book.current() }.getOrDefault(false)
     } else valid()
 
-    fun showList() {
+    fun showList(query: String? = null) {
         if (!valid()) return close()
         val owner = activity ?: return
         if (dialog != null || jumping) return
         waitingForNext = false
         runCatching {
-            if (refreshPending) search(word, refresh = true)
+            if (query != null) input = query
             val window = searchDialog(owner, this)
             dialog = window
             window.show()
             bar?.hide()
+            when {
+                query != null && (query != word || pendingWord != null || error != null) -> submit()
+                refreshPending -> search(word, refresh = true)
+            }
         }.onFailure {
             close()
             Toast.makeText(owner, "无法打开全文搜索", Toast.LENGTH_SHORT).show()

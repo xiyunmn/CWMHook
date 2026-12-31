@@ -7,6 +7,7 @@ import android.graphics.Paint
 import android.graphics.Rect
 import android.view.View
 import android.view.ViewGroup
+import android.widget.TextView
 import com.xiyunmn.cwmhook.host.CiweiMaoClasses
 import com.xiyunmn.cwmhook.host.CiweiMaoPackages
 import java.io.Serializable
@@ -143,6 +144,34 @@ internal class ReaderPageHost(loader: ClassLoader, val catalog: ReaderCatalogHos
     }
 
     fun rect(line: Line) = bounds.get(line.item) as Rect
+
+    // 只遍历已挂载的行。连续滚动时相邻章节的行可能混在同一个列表中。
+    fun visibleRows(scroll: Any, layout: Layout): List<Pair<Line, TextView>> {
+        val items = scrollList.get(scroll) as List<*>
+        val first = firstVisible.invoke(manager.get(scroll)) as Int
+        val last = lastVisible.invoke(manager.get(scroll)) as Int
+        if (first !in items.indices || last !in first..items.lastIndex) return emptyList()
+        val lines = layout.lines.associateByTo(java.util.IdentityHashMap()) { it.item }
+        return buildList {
+            for (position in first..last) {
+                val group = items[position] as? List<*> ?: continue
+                val row = row(scroll, position) ?: continue
+                for (part in group) {
+                    val line = lines[part] ?: continue
+                    val text = findText(row, layout.text.substring(line.start, line.end)) ?: continue
+                    add(line to text)
+                }
+            }
+        }
+    }
+
+    fun findText(view: View, value: String): TextView? {
+        if (view is TextView && value.contentEquals(view.text)) return view
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) findText(view.getChildAt(i), value)?.let { return it }
+        }
+        return null
+    }
 
     fun bodyPaint(view: View): Paint = Paint(paint.get(view) as Paint).also {
         textPaint.invoke(util.invoke(null), it)

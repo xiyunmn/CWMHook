@@ -24,6 +24,7 @@ internal object FullTextSearchFeature {
     private const val TAG = "CWMHook.FullTextSearch"
     private var host: ReaderSearchHost? = null
     private var session: SearchSession? = null
+    private var ready = false
     private var entry = WeakReference<TextView>(null)
 
     fun install(module: XposedModule, classLoader: ClassLoader) = retryDeferredHooks(module, classLoader, "install")
@@ -84,8 +85,40 @@ internal object FullTextSearchFeature {
                 val menu = it.thisObject as? PopupWindow ?: return@hookAfter
                 bind(reader, menu)
             })
+            ready = true
             HookDiagnostics.resolved(target)
         }.onFailure { HookDiagnostics.unavailable(target, "$reason · ${HookDiagnostics.failure(it)}") }
+    }
+
+    fun canSearchSelection(activity: Activity): Boolean =
+        ready && LibraryToolsConfigStore.readLocal(activity).fullTextSearch && session?.jumping != true
+
+    fun searchSelection(activity: Activity, query: String) {
+        if (query.isBlank() || !canSearchSelection(activity)) return
+        open(activity, host ?: return, query)
+    }
+
+    private fun open(activity: Activity, reader: ReaderSearchHost, query: String? = null) {
+        if (activity.isDestroyed || activity.isFinishing || XposedCompat.isRetiring()) return
+        val settings = LibraryToolsConfigStore.readLocal(activity)
+        if (!settings.fullTextSearch) return
+        runCatching {
+            if (reader.menuVisible(activity)) reader.pages.closeMenu.invoke(activity)
+            val current = session?.takeIf { it.activity === activity && it.valid() }
+            if (current != null) {
+                current.showList(query)
+            } else {
+                close()
+                val next = SearchSession(activity, reader, settings.searchAutoDownload) {
+                    if (session === it) session = null
+                }
+                session = next
+                next.showList(query)
+            }
+        }.onFailure {
+            close()
+            Toast.makeText(activity, "无法打开全文搜索，请等待正文加载后重试", Toast.LENGTH_SHORT).show()
+        }
     }
 
     private fun bind(reader: ReaderSearchHost, menu: PopupWindow) {
@@ -111,24 +144,7 @@ internal object FullTextSearchFeature {
             background = RippleDrawable(ColorStateList.valueOf(0x22888888), null, null)
             setOnClickListener {
                 menu.dismiss()
-                if (activity.isDestroyed || activity.isFinishing || XposedCompat.isRetiring()) return@setOnClickListener
-                val settings = LibraryToolsConfigStore.readLocal(activity)
-                if (!settings.fullTextSearch) return@setOnClickListener
-                runCatching {
-                    reader.pages.closeMenu.invoke(activity)
-                    val current = session?.takeIf { it.activity === activity && it.valid() }
-                    if (current != null) current.showList() else {
-                        close()
-                        val next = SearchSession(activity, reader, settings.searchAutoDownload) {
-                            if (session === it) session = null
-                        }
-                        session = next
-                        next.showList()
-                    }
-                }.onFailure {
-                    close()
-                    Toast.makeText(activity, "无法打开全文搜索，请等待正文加载后重试", Toast.LENGTH_SHORT).show()
-                }
+                open(activity, reader)
             }
         }
         group.addView(row, group.indexOfChild(anchor), LinearLayout.LayoutParams(anchor.layoutParams))
