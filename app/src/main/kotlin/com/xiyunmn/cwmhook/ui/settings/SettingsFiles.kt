@@ -80,6 +80,19 @@ internal object SettingsFiles {
         }
     }
 
+    fun exportDiagnostics(activity: Activity, snapshot: HookDiagnostics.Snapshot, device: DiagnosticEnvironment) {
+        val picker = destination("text/plain", "diagnostics", "txt")
+        ModuleFilePicker.launch(activity, Request.EXPORT_DIAGNOSTICS, picker) { context, data ->
+            val uri = data.document() ?: return@launch Result("请选择可写入的文件")
+            // 在选择器的工作线程生成报告，沿用点按时的页面快照。
+            val report = snapshot.report(ModuleComposeEnvironment.resources(context), device)
+            checkNotNull(context.contentResolver.openOutputStream(uri, "wt")).use {
+                it.write(report.toByteArray(Charsets.UTF_8))
+            }
+            Result("诊断报告已导出")
+        }
+    }
+
     suspend fun clearLogs(): Boolean {
         if (!ModuleLifetime.beginTask()) return false
         return try {

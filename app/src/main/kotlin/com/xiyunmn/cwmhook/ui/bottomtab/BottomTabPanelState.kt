@@ -12,7 +12,7 @@ class BottomTabPanelState(
     var expanded: Boolean = true
 
     fun setVisible(key: String, visible: Boolean): Boolean {
-        if (!visible && !BottomTabConfigStore.hasSettingsEntry(visibleKeys - key)) return false
+        if (!visible && visibleKeys.singleOrNull() == key) return false
         if (visible) visibleKeys.add(key) else visibleKeys.remove(key)
         return true
     }

@@ -25,6 +25,7 @@ internal object ModuleFilePicker {
     enum class Request(val code: Int, val failure: String) {
         IMPORT_SETTINGS(0x4349, "导入配置失败"),
         EXPORT_SETTINGS(0x4345, "导出配置失败"),
+        EXPORT_DIAGNOSTICS(0x4445, "导出诊断报告失败"),
         EXPORT_LOGS(0x4C45, "导出日志失败"),
         FONT(0x464E, "导入字体失败"),
         EXPORT_DIRECTORY(0x424B, "导出路径保存失败"),
@@ -37,7 +38,9 @@ internal object ModuleFilePicker {
     class Result(val message: String? = null, val onDelivered: ((Activity) -> Unit)? = null)
     class Target(val intent: Intent, val preferred: List<ComponentName> = emptyList())
 
-    private val settingsRequests = setOf(Request.IMPORT_SETTINGS, Request.EXPORT_SETTINGS, Request.EXPORT_LOGS)
+    private val settingsRequests = setOf(
+        Request.IMPORT_SETTINGS, Request.EXPORT_SETTINGS, Request.EXPORT_DIAGNOSTICS, Request.EXPORT_LOGS,
+    )
 
     private class Pending(
         activity: Activity,

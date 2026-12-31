@@ -42,16 +42,8 @@ object BottomTabConfigStore {
 
     val DEFAULT_ORDER = TABS.map { it.key }
 
-    private val settingsTabs = setOf("shelf", "mine")
-
-    fun hasSettingsEntry(visible: Collection<String>) = settingsTabs.any(visible::contains)
-
-    // 旧配置可能把两个入口一起隐藏。优先恢复原有的书架入口，保留其余显隐和排序。
-    fun safeHidden(hidden: Set<String>): Set<String> = when {
-        hidden.containsAll(DEFAULT_ORDER) -> emptySet()
-        hidden.containsAll(settingsTabs) -> hidden - "shelf"
-        else -> hidden
-    }
+    fun safeHidden(hidden: Set<String>): Set<String> =
+        if (hidden.containsAll(DEFAULT_ORDER)) emptySet() else hidden
 
     private val tabKeys = DEFAULT_ORDER.toSet()
     private val migrating = AtomicBoolean()

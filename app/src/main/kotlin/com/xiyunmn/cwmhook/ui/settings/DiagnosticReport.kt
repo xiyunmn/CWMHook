@@ -80,7 +80,9 @@ internal fun ModuleSettingsDraft.diagnosticOptions(strings: Resources): Map<Stri
         "readerfont" to flag(readerFont.enabled),
         "autosignin" to flag(autoSignIn.enabled),
         "reward" to "每周宝箱免广告${flag(rewardAdSkip.enabled)}",
-        "chapterbackup" to "${flag(chapterBackup.enabled)}，EPUB 正文插图${flag(chapterBackup.includeIllustrations)}",
+        "chapterbackup" to if (chapterBackup.unlocked) {
+            "${flag(chapterBackup.enabled)}，EPUB 正文插图${flag(chapterBackup.includeIllustrations)}"
+        } else strings.getString(R.string.settings_chapter_locked),
         "settings" to "常驻，详细日志${flag(debug.detailedFileLogEnabled)}",
         "glassbar" to "${flag(glassBars.enabled)}，主页${flag(glassBars.mainEnabled)}，详情${flag(glassBars.detailEnabled)}，目录${flag(glassBars.catalogEnabled)}",
         "shelfsearch" to flag(tools.shelfSearch),
@@ -110,7 +112,7 @@ internal fun Snapshot.environment(context: Context, strings: Resources, options:
     val duration = String.format(Locale.ROOT, "%02d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60)
     return DiagnosticEnvironment(
         framework = label,
-        system = "${SystemVersion.read()} · SDK ${Build.VERSION.SDK_INT}",
+        system = SystemVersion.read(),
         device = listOfNotNull(model, abi).joinToString(" · "),
         collected = "${timestamp(System.currentTimeMillis())} · 进程已运行 $duration",
         process = "$process (${Process.myPid()})",

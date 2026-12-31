@@ -36,7 +36,7 @@ internal object SettingsBackup {
 
     // 屏蔽规则与纯色背景共用整份备份的空间，按全部可迁移项的实际编码结果校验。
     fun checkShieldSize(settings: ModuleSettingsDraft, shield: BookShieldConfig) {
-        export(settings.copy(shield = shield))
+        export(settings.copy(shield = shield, chapterBackup = settings.chapterBackup.copy(unlocked = true)))
     }
 
     fun export(saved: ModuleSettingsDraft): ByteArray {
@@ -114,18 +114,19 @@ internal object SettingsBackup {
         autoSignIn = autoSignIn.copy(enabled = fields.flag("autoSignIn", autoSignIn.enabled))
         debug = debug.copy(detailedFileLogEnabled = fields.flag("detailedLog", debug.detailedFileLogEnabled))
         rewardAdSkip = rewardAdSkip.copy(enabled = fields.flag("weeklyChest", rewardAdSkip.enabled))
-        chapterBackup = chapterBackup.copy(
-            enabled = fields.flag("chapterExport", chapterBackup.enabled),
-            includeIllustrations = fields.flag("chapterExportIllustrations", chapterBackup.includeIllustrations),
-        )
+        if (chapterBackup.unlocked) {
+            chapterBackup = chapterBackup.copy(
+                enabled = fields.flag("chapterExport", chapterBackup.enabled),
+                includeIllustrations = fields.flag("chapterExportIllustrations", chapterBackup.includeIllustrations),
+            )
+        }
 
         val tabs = BottomTabConfigStore.DEFAULT_ORDER
         bottomTab = bottomTab.copy(
             enabled = fields.flag("bottomTab", bottomTab.enabled),
             scrollToTop = fields.flag("tabScrollToTop", bottomTab.scrollToTop),
             order = fields.names("tabOrder", bottomTab.order, tabs).also { require(it.size == tabs.size) },
-            hidden = fields.names("hiddenTabs", bottomTab.hidden, tabs).also { require(it.size < tabs.size) }
-                .toSet().let(BottomTabConfigStore::safeHidden),
+            hidden = fields.names("hiddenTabs", bottomTab.hidden, tabs).also { require(it.size < tabs.size) }.toSet(),
         )
         startupTab = startupTab.copy(
             enabled = fields.flag("startupTab", startupTab.enabled),

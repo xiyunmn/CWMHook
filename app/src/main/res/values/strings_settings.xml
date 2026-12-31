@@ -57,6 +57,7 @@
     <string name="diagnostics_refresh">刷新诊断</string>
     <string name="diagnostics_refreshed">已刷新诊断结果</string>
     <string name="diagnostics_copy">复制诊断结果</string>
+    <string name="diagnostics_export">导出诊断报告</string>
     <string name="diagnostics_copied">已复制诊断结果</string>
     <string name="diagnostics_copy_failed">写入剪贴板失败</string>
     <string name="diagnostics_host">刺猬猫阅读 %1$s</string>
@@ -96,6 +97,8 @@
     <string name="settings_detailed_logs_summary">记录功能执行过程和异常信息，排查问题时开启</string>
     <string name="settings_group_about">关于</string>
     <string name="settings_version">版本信息</string>
+    <string name="settings_chapter_unlocked">已解锁章节导出，请在「阅读与听书」中开启</string>
+    <string name="settings_chapter_locked">未解锁</string>
     <string name="settings_version_summary">刺猬猫阅读 %1$s · CWMHook %2$s</string>
     <string name="settings_developer">开发者</string>
     <string name="settings_repository">项目仓库</string>
@@ -119,7 +122,7 @@
     <string name="settings_tab_startup">启动时打开</string>
     <string name="settings_tab_follow">跟随宿主</string>
     <string name="settings_tab_hidden">「%1$s」已隐藏，暂时打开首个可见页</string>
-    <string name="settings_tab_minimum">「读书」和「我的」至少保留一项</string>
+    <string name="settings_tab_minimum">底栏至少保留一个标签</string>
     <string name="settings_tab_reset">恢复默认底栏</string>
     <string name="settings_tab_reset_summary">恢复原始顺序并显示全部标签</string>
     <string name="settings_tab_confirm_reset">恢复默认</string>

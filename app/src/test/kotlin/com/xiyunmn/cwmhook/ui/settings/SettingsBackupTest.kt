@@ -64,16 +64,20 @@ class SettingsBackupTest {
             bottomTab = original.bottomTab.copy(enabled = true, order = original.bottomTab.order.reversed(), hidden = setOf("mine")),
             glassBars = original.glassBars.copy(mainEnabled = true, main = GlassBarDimensions(52, 0, -1)),
             chapterBackup = original.chapterBackup.copy(
-                enabled = true, includeIllustrations = false, exportTreeUri = "content://source/private",
+                enabled = true, unlocked = true, includeIllustrations = false, exportTreeUri = "content://source/private",
             ),
             libraryTools = original.libraryTools.copy(advancedSearch = true, listening = true),
         )
         val target = original.copy(
             broadcastEnabled = false,
-            chapterBackup = original.chapterBackup.copy(version = 7, exportTreeUri = "content://target/local"),
+            chapterBackup = original.chapterBackup.copy(version = 7, unlocked = true, exportTreeUri = "content://target/local"),
         )
         val bytes = SettingsBackup.export(source)
         assertFalse(bytes.decodeToString().contains("content://"))
+        assertFalse(bytes.decodeToString().contains("unlocked"))
+        val locked = read(bytes)
+        assertEquals(original.chapterBackup, locked.settings.chapterBackup)
+        assertEquals(2, locked.skipped)
         val preview = read(bytes, target)
         val chapters = target.chapterBackup.copy(enabled = true, includeIllustrations = false)
         assertEquals(source.copy(broadcastEnabled = false, chapterBackup = chapters), preview.settings)
@@ -143,14 +147,20 @@ class SettingsBackupTest {
     @Test fun onlyAppliesPresentAndAvailableOptions() {
         val config = original.copy(
             autoSignIn = original.autoSignIn.copy(enabled = true),
-            chapterBackup = original.chapterBackup.copy(includeIllustrations = false),
+            chapterBackup = original.chapterBackup.copy(unlocked = true, includeIllustrations = false),
             performance = original.performance.copy(rules = setOf(PerformanceRule.CATALOG)),
         )
         val file = JSONObject(SettingsBackup.export(original).decodeToString()).put(
             "settings", JSONObject().put("weeklyChest", true).put("chapterExport", true)
                 .put("future", "unknown").put("performance", org.json.JSONArray()),
         )
-        val preview = read(file.toString().toByteArray(), config)
+        val bytes = file.toString().toByteArray()
+        val locked = read(bytes)
+        assertTrue(locked.settings.rewardAdSkip.enabled)
+        assertEquals(original.chapterBackup, locked.settings.chapterBackup)
+        assertEquals(2, locked.skipped)
+        assertFalse(SettingsBackup.export(locked.settings).decodeToString().contains("chapterExport"))
+        val preview = read(bytes, config)
         assertEquals(
             config.copy(
                 performance = original.performance,
@@ -163,23 +173,29 @@ class SettingsBackupTest {
         assertEquals(1, preview.skipped)
     }
 
-    @Test fun bottomTabsKeepOneSettingsEntryAcrossEditingAndLegacyImport() {
+    @Test fun bottomTabsAllowHidingShelfAndMineWhileKeepingAnyVisibleTab() {
         val tabs = original.bottomTab
         val state = BottomTabPanelState.from(tabs)
         for ((first, other) in listOf("shelf" to "mine", "mine" to "shelf")) {
             state.reset()
             assertTrue(state.setVisible(first, false))
-            assertFalse(state.setVisible(other, false))
-            assertEquals(setOf(first), state.toConfig(tabs).hidden)
-            assertTrue(state.setVisible(first, true))
             assertTrue(state.setVisible(other, false))
+            assertEquals(setOf("shelf", "mine"), state.toConfig(tabs).hidden)
         }
-        val invalid = tabs.copy(enabled = true, hidden = setOf("mine", "shelf", "find"))
+        assertTrue(state.setVisible("store", false))
+        assertTrue(state.setVisible("find", false))
+        assertFalse(state.setVisible("rank", false))
+        val edited = state.toConfig(tabs)
+        assertEquals(setOf("shelf", "mine", "store", "find"), edited.activeHidden)
         val start = original.startupTab.copy(enabled = true, tabKey = "shelf")
-        assertEquals("shelf", StartupTabConfigStore.effectiveTabKey(start, invalid))
-        val file = JSONObject(SettingsBackup.export(original).decodeToString())
-        file.getJSONObject("settings").put("hiddenTabs", org.json.JSONArray(invalid.hidden)).put("bottomTab", true)
-        assertEquals(setOf("mine", "find"), read(file.toString().toByteArray()).settings.bottomTab.hidden)
+        assertEquals("rank", StartupTabConfigStore.effectiveTabKey(start, edited))
+        val backup = SettingsBackup.export(original.copy(bottomTab = edited))
+        val restored = read(backup).settings.bottomTab
+        assertEquals(edited.hidden, restored.hidden)
+        assertEquals(edited.hidden, BottomTabPanelState.from(restored).toConfig(restored).hidden)
+        val file = JSONObject(backup.decodeToString())
+        file.getJSONObject("settings").put("hiddenTabs", org.json.JSONArray(tabs.order))
+        assertThrows(IllegalArgumentException::class.java) { read(file.toString().toByteArray()) }
     }
 
     @Test fun malformedOrUnrelatedInputCannotResetSettings() {

@@ -58,6 +58,7 @@ import com.xiyunmn.cwmhook.config.readerbg.ReaderBgNightPolicy
 import com.xiyunmn.cwmhook.config.readerfont.ReaderFontConfigStore
 import com.xiyunmn.cwmhook.config.startuptab.StartupTabConfigStore
 import com.xiyunmn.cwmhook.core.compose.ModuleGroup
+import com.xiyunmn.cwmhook.core.compose.ModuleComposeEnvironment
 import com.xiyunmn.cwmhook.core.compose.ModuleActionRow
 import com.xiyunmn.cwmhook.core.compose.RowAction
 import com.xiyunmn.cwmhook.core.compose.ModuleHeader
@@ -121,6 +122,7 @@ internal class ModuleSettingsPage(
     private val menu = SettingsMenu()
     private var editor: ReaderBackgroundEditor? = null
     private val hostVersion by lazy { hostVersionName() }
+    private var versionTapCount = 0
     private var revision by mutableIntStateOf(0)
     private var library: ReaderBackgroundLibrary? = null
     private var diagnosticSnapshot: HookDiagnostics.Snapshot? = null
@@ -650,13 +652,15 @@ internal class ModuleSettingsPage(
                         ) {
                             draft.libraryTools = draft.libraryTools.copy(saveReaderImage = it)
                         }
-                        toggle(
-                            strings.getString(Page.ChapterBackup.titleRes),
-                            strings.getString(R.string.settings_export_summary),
-                            settings.chapterBackup.enabled,
-                            icon = Lucide.drawable.lucide_ic_file_down,
-                            onOpen = { render(Page.ChapterBackup) },
-                        ) { draft.chapterBackup = draft.chapterBackup.copy(enabled = it) }
+                        if (settings.chapterBackup.unlocked) {
+                            toggle(
+                                strings.getString(Page.ChapterBackup.titleRes),
+                                strings.getString(R.string.settings_export_summary),
+                                settings.chapterBackup.enabled,
+                                icon = Lucide.drawable.lucide_ic_file_down,
+                                onOpen = { render(Page.ChapterBackup) },
+                            ) { draft.chapterBackup = draft.chapterBackup.copy(enabled = it) }
+                        }
                     }
                 }
             }
@@ -770,10 +774,12 @@ internal class ModuleSettingsPage(
                     CardListGroup {
                         item {
                             BasicComponent(
+                                modifier = Modifier.cancelMovedTaps(),
                                 title = stringResource(R.string.settings_version),
                                 startAction = settingsIcon(Lucide.drawable.lucide_ic_info),
                                 insideMargin = settingsRowInsets,
                                 summary = stringResource(R.string.settings_version_summary, hostVersion, BuildConfig.VERSION_NAME),
+                                onClick = if (settings.chapterBackup.unlocked) null else ::handleVersionTap,
                             )
                         }
                         item {
@@ -1039,6 +1045,10 @@ internal class ModuleSettingsPage(
             return
         }
         when (action) {
+            SettingsAction.UnlockChapterExport -> {
+                draft.chapterBackup = draft.chapterBackup.copy(unlocked = result.saved.chapterBackup.unlocked)
+                toast(ModuleComposeEnvironment.resources(activity).getString(R.string.settings_chapter_unlocked))
+            }
             is SettingsAction.ImportConfig -> {
                 syncSavedDraft()
                 toast(if (action.restart) "配置已导入，部分设置重启后生效" else "配置已导入")
@@ -1127,7 +1137,10 @@ internal class ModuleSettingsPage(
     private fun resetDrafts() {
         discardTemporaryBackgrounds()
         // 模块重置只清除自己的规则，宿主宝箱广播由用户单独选择。
-        session.draft = ModuleSettingsDraft(broadcastEnabled = session.saved.broadcastEnabled)
+        session.draft = ModuleSettingsDraft(
+            broadcastEnabled = session.saved.broadcastEnabled,
+            chapterBackup = ChapterBackupConfigStore.defaultConfig().copy(unlocked = session.saved.chapterBackup.unlocked),
+        )
         bottomTabState = BottomTabPanelState.from(draft.bottomTab)
         toast("已恢复默认草稿，保存后生效")
         render(currentPage)
@@ -1252,6 +1265,13 @@ internal class ModuleSettingsPage(
         }
     }
 
+    private fun handleVersionTap() {
+        if (session.saving || closing || session.saved.chapterBackup.unlocked) return
+        if (++versionTapCount < CHAPTER_UNLOCK_TAPS) return
+        versionTapCount = 0
+        save(SettingsAction.UnlockChapterExport)
+    }
+
     private fun hostVersionName(): String {
         return runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -1303,6 +1323,7 @@ internal class ModuleSettingsPage(
 
         private const val PREFETCH_SLICE_NS = 3_000_000L
         private const val CHAPTER_EXPORT_LOG_TAG = "CWMHook.ChapterExport"
+        private const val CHAPTER_UNLOCK_TAPS = 5
         private const val UNKNOWN_VERSION = "未知"
         private const val AUTHOR_URL = "https://github.com/xiyunmn"
         private const val REPOSITORY_URL = "https://github.com/xiyunmn/CWMHook"

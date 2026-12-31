@@ -110,6 +110,15 @@ internal fun DiagnosticActions(
     ) {
         ModuleIcon(Lucide.drawable.lucide_ic_copy, Modifier.size(21.dp), stringResource(R.string.diagnostics_copy))
     }
+    IconButton(
+        modifier = Modifier.size(44.dp).cancelMovedTaps(), material = false,
+        enabled = device != null,
+        onClick = {
+            if (device != null) SettingsFiles.exportDiagnostics(activity, snapshot, device)
+        },
+    ) {
+        ModuleIcon(R.drawable.ic_action_export, Modifier.size(24.dp), stringResource(R.string.diagnostics_export))
+    }
 }
 
 @Composable
