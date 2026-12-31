@@ -22,6 +22,7 @@ internal object TextTargets {
     private const val POSTS = "$ACTIVITY.Found.Bbs"
     private const val REVIEWS = "$ACTIVITY.Found.review"
     private const val BOOK_LIST = "$ACTIVITY.booklist"
+    private const val LIST_INTRO = "contentTV"
     private const val PARAGRAPH = "$ACTIVITY.bookshelf.reader.tsukkomi"
     private val details = setOf(
         "$REVIEWS.ReviewDetail2Activity", "$REVIEWS.NewAllReviewReply3Activity",
@@ -35,13 +36,15 @@ internal object TextTargets {
     private val descriptions = setOf("descriptionTv", "allDescriptionTv")
     private val reviews = setOf("contentTv", "desTv")
     private val detailTexts = descriptions + reviews
+    private val bookListTexts = setOf(LIST_INTRO, "contentTv")
 
-    enum class Page { READER, BOOK_DETAIL, REVIEW_LIST, COMMENT, PARAGRAPH }
+    enum class Page { READER, BOOK_DETAIL, BOOK_LIST, REVIEW_LIST, COMMENT, PARAGRAPH }
 
     fun page(activity: Activity): Page? = when (activity.javaClass.name) {
         CiweiMaoClasses.READER_ACTIVITY, CiweiMaoClasses.READER_LANDSCAPE -> Page.READER
         CiweiMaoClasses.BOOK_DETAIL_ACTIVITY -> Page.BOOK_DETAIL
-        "$REVIEWS.ReviewList1Activity", "$BOOK_LIST.bldetail.BookListDetailNewActivity" -> Page.REVIEW_LIST
+        "$BOOK_LIST.bldetail.BookListDetailNewActivity" -> Page.BOOK_LIST
+        "$REVIEWS.ReviewList1Activity" -> Page.REVIEW_LIST
         in details -> Page.COMMENT
         in paragraphs -> Page.PARAGRAPH
         else -> null
@@ -57,7 +60,7 @@ internal object TextTargets {
         return id != 0 && owner.findViewById<View>(id)?.isShown == true
     }
 
-    fun isIntro(view: TextView) = view.hostName() in descriptions
+    fun isIntro(view: TextView) = view.hostName().let { it == LIST_INTRO || it in descriptions }
 
     private fun reviewRow(view: View): View? {
         var row = view
@@ -92,6 +95,7 @@ internal object TextTargets {
         val bounds = Rect()
         val ids = when (page) {
             Page.BOOK_DETAIL -> detailTexts
+            Page.BOOK_LIST -> bookListTexts
             Page.REVIEW_LIST -> reviews
             Page.COMMENT -> bodies
             else -> setOf("contentTv")
@@ -115,7 +119,12 @@ internal object TextTargets {
             val list = reviewRow(view)?.parent as? AdapterView<*> ?: return null
             if (list.adapter?.javaClass?.name != "$ACTIVITY.bookshelf.shelfAda.BookReviewAda") return null
         }
-        if (page == Page.REVIEW_LIST && reviewRow(view) == null) return null
+        // AddBookHead 的 contentTV 只切换 maxLines。评论页的 contentTv 和书目评语 commentTV 是其他控件。
+        if (page == Page.BOOK_LIST && isIntro(view)) {
+            if (generateSequence(view.parent) { it.parent }.none { it.javaClass.name == "$BOOK_LIST.bldetail.AddBookHead" }) {
+                return null
+            }
+        } else if ((page == Page.REVIEW_LIST || page == Page.BOOK_LIST) && reviewRow(view) == null) return null
         if (page == Page.PARAGRAPH) {
             // 段落引文和间帖正文的 ID 相同。排除引文、图片占位、分组及加载更多行。
             val parents = generateSequence(view.parent) { it.parent }

@@ -77,7 +77,7 @@ internal object TextInteractionFeature {
                 else -> Page.READER
             }
             val enabled = when (source) {
-                Page.BOOK_DETAIL -> config.canCopyIntro || config.canCopyReview
+                Page.BOOK_DETAIL, Page.BOOK_LIST -> config.canCopyIntro || config.canCopyReview
                 Page.READER -> config.canSelectBody && reader != null
                 Page.PARAGRAPH -> config.canCopyParagraph
                 Page.REVIEW_LIST, Page.COMMENT -> config.canCopyReview
@@ -86,7 +86,7 @@ internal object TextInteractionFeature {
             val view = if (source == Page.READER) null else {
                 TextTargets.target(owner, source, event.rawX.toInt(), event.rawY.toInt()) ?: return false
             }
-            if (source == Page.BOOK_DETAIL && view != null) {
+            if ((source == Page.BOOK_DETAIL || source == Page.BOOK_LIST) && view != null) {
                 val enabledForView = if (TextTargets.isIntro(view)) config.canCopyIntro else config.canCopyReview
                 if (!enabledForView) return false
             }
@@ -176,6 +176,7 @@ internal object TextInteractionFeature {
     private fun showText(owner: Activity, page: Page, view: TextView) {
         val title = when (page) {
             Page.BOOK_DETAIL -> if (TextTargets.isIntro(view)) "书籍简介" else "书评"
+            Page.BOOK_LIST -> if (TextTargets.isIntro(view)) "书单简介" else "评论与回复"
             Page.REVIEW_LIST -> "评论与回复"
             Page.PARAGRAPH -> "间帖"
             else -> "评论与回复"

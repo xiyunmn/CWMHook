@@ -23,7 +23,7 @@
     <string name="settings_review_copy">书评复制</string>
     <string name="settings_review_copy_summary">长按书评、评论或回复</string>
     <string name="settings_intro_copy">简介复制</string>
-    <string name="settings_intro_copy_summary">长按简介，折叠时也可复制全文</string>
+    <string name="settings_intro_copy_summary">长按书籍或书单简介，折叠时也可复制全文</string>
     <string name="full_text_search_history">本书搜索历史</string>
     <string name="full_text_search_history_clear">清空本书搜索历史</string>
     <string name="settings_full_text_search_summary">从阅读页「更多」进入，或长按正文选词搜索</string>

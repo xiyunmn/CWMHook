@@ -11,29 +11,17 @@ import android.widget.FrameLayout
 import android.widget.Toast
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.width
-import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ComposeView
-import androidx.compose.ui.unit.dp
+import com.composables.icons.lucide.R as Lucide
 import com.xiyunmn.cwmhook.config.library.LibraryToolsConfigStore
+import com.xiyunmn.cwmhook.core.compose.ModuleSelectionToolbar
+import com.xiyunmn.cwmhook.core.compose.SelectionToolbarAction
 import com.xiyunmn.cwmhook.core.compose.bindModuleOverlay
-import com.xiyunmn.cwmhook.core.compose.cancelMovedTaps
 import com.xiyunmn.cwmhook.core.compose.moduleComposeView
 import com.xiyunmn.cwmhook.core.hostui.HostSkinPalette
 import com.xiyunmn.cwmhook.feature.fulltextsearch.FullTextSearchFeature
 import com.xiyunmn.cwmhook.host.reader.ReaderSelectionHost.Screen
 import com.xiyunmn.cwmhook.host.reader.SelectionRow
-import io.github.suqi8.coui.kmp.basic.ButtonDefaults
-import io.github.suqi8.coui.kmp.basic.FloatingToolbar
-import io.github.suqi8.coui.kmp.basic.TextButton
-import io.github.suqi8.coui.kmp.theme.COUITheme
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -77,15 +65,12 @@ internal class ReaderSelection(
         isClickable = true
         clipChildren = false
         menu = moduleComposeView(owner, scaffold = false) {
-            FloatingToolbar(outSidePadding = PaddingValues(0.dp), color = COUITheme.colorScheme.surface) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (copy) SelectionAction("复制") {
-                        if (copyText(owner, text.substring(first, last))) onClose()
-                    }
-                    if (copy && search) {
-                        Box(Modifier.width(1.dp).height(16.dp).background(COUITheme.colorScheme.divider))
-                    }
-                    if (search) SelectionAction("全文搜索", ::searchWord)
+            ModuleSelectionToolbar {
+                if (copy) SelectionToolbarAction("复制", Lucide.drawable.lucide_ic_copy) {
+                    if (!current() || copyText(owner, text.substring(first, last))) onClose()
+                }
+                if (search) SelectionToolbarAction("全文搜索", Lucide.drawable.lucide_ic_search) {
+                    if (current()) searchWord() else onClose()
                 }
             }
         }
@@ -102,18 +87,6 @@ internal class ReaderSelection(
             back = AutoCloseable { dispatcher.unregisterOnBackInvokedCallback(callback) }
         }
         return true
-    }
-
-    @Composable
-    private fun SelectionAction(label: String, clicked: () -> Unit) {
-        TextButton(
-            text = label,
-            onClick = { if (current()) clicked() else onClose() },
-            modifier = Modifier.cancelMovedTaps(),
-            minWidth = 0.dp, minHeight = 44.dp,
-            insideMargin = PaddingValues(horizontal = 18.dp),
-            colors = ButtonDefaults.textButtonColorsBorderless(textColor = COUITheme.colorScheme.labelPrimary),
-        )
     }
 
     private fun searchWord() {
@@ -145,15 +118,16 @@ internal class ReaderSelection(
         val start = startRow()
         val end = endRow()
         val center = if (start === end) (start.x(first) + end.x(last)) / 2 else width / 2f
-        val gap = dp(12)
+        val gap = dp(24)
+        val side = dp(if (width >= dp(600)) 40 else 16)
         val insets = rootWindowInsets
         @Suppress("DEPRECATION")
-        val low = gap + (insets?.systemWindowInsetTop ?: 0)
+        val low = dp(8) + (insets?.systemWindowInsetTop ?: 0)
         @Suppress("DEPRECATION")
-        val high = height - gap - menu.height - (insets?.systemWindowInsetBottom ?: 0)
+        val high = height - dp(8) - menu.height - (insets?.systemWindowInsetBottom ?: 0)
         val above = start.top - menu.height - gap
-        val below = end.bottom + 2 * radius + gap
-        menu.x = (center - menu.width / 2).coerceIn(gap.toFloat(), maxOf(gap, width - menu.width - gap).toFloat())
+        val below = end.bottom + gap
+        menu.x = (center - menu.width / 2).coerceIn(side.toFloat(), maxOf(side, width - menu.width - side).toFloat())
         menu.y = when {
             above >= low -> above
             below <= high -> below
@@ -170,8 +144,9 @@ internal class ReaderSelection(
         marker.color = accent
         fun handle(row: SelectionRow, offset: Int, direction: Int) {
             val x = row.x(offset)
-            canvas.drawRect(x - density, row.top, x + density, row.bottom + radius, marker)
-            canvas.drawCircle(x + direction * radius, row.bottom + radius, radius, marker)
+            val center = x + direction * radius
+            canvas.drawCircle(center, row.bottom + radius, radius, marker)
+            canvas.drawRect(minOf(x, center), row.bottom, maxOf(x, center), row.bottom + radius, marker)
         }
         handle(startRow(), first, -1)
         handle(endRow(), last, 1)
