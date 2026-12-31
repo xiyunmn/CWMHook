@@ -42,7 +42,7 @@ internal fun Dialog.setModuleOverlayContent(
     val frame = ModuleSystemBarFrame(activity, applyInsetsPadding = false)
     val view = moduleComposeView(activity, scaffold = false) {
         Scaffold(
-            modifier = Modifier.guardOverlayInput(),
+            modifier = Modifier.guardOverlayInput().manageInputFocus(),
             containerColor = Color.Transparent,
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
         ) { content() }

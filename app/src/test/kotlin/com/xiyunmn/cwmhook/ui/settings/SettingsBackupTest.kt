@@ -68,6 +68,7 @@ class SettingsBackupTest {
             ),
             libraryTools = original.libraryTools.copy(
                 advancedSearch = true, listening = true, fullTextSearch = true, searchAutoDownload = true,
+                readTime = true, activeReadTime = true,
                 textInteraction = true, readerCopy = true, paragraphCopy = true, reviewCopy = false, introCopy = true,
             ),
         )
@@ -80,7 +81,12 @@ class SettingsBackupTest {
         assertFalse(bytes.decodeToString().contains("unlocked"))
         val locked = read(bytes)
         assertEquals(original.chapterBackup, locked.settings.chapterBackup)
-        assertEquals(2, locked.skipped)
+        assertFalse(locked.settings.libraryTools.readTime)
+        assertFalse(locked.settings.libraryTools.activeReadTime)
+        val lockedExport = SettingsBackup.export(locked.settings).decodeToString()
+        assertFalse(lockedExport.contains("readTime"))
+        assertFalse(lockedExport.contains("activeReadTime"))
+        assertEquals(4, locked.skipped)
         val preview = read(bytes, target)
         val chapters = target.chapterBackup.copy(enabled = true, includeIllustrations = false)
         assertEquals(source.copy(broadcastEnabled = false, chapterBackup = chapters), preview.settings)

@@ -23,6 +23,9 @@ import com.xiyunmn.cwmhook.feature.listening.voice.ListeningVoices
 import com.xiyunmn.cwmhook.feature.listening.voice.ProviderHttp
 import com.xiyunmn.cwmhook.feature.listening.voice.VoiceStore
 import com.xiyunmn.cwmhook.feature.listening.voice.systemVoice
+import com.xiyunmn.cwmhook.feature.readtime.ReadKind
+import com.xiyunmn.cwmhook.feature.readtime.ReadTimeFeature
+import com.xiyunmn.cwmhook.feature.readtime.ReadingBook
 import com.xiyunmn.cwmhook.host.bookshelf.ShelfCoverLoader
 import com.xiyunmn.cwmhook.host.listening.ArtworkPalette
 import java.util.concurrent.Executors
@@ -50,6 +53,7 @@ internal class ListeningSession(
     private var nextNeedsSubscription = false
     private var waitingForNext = false
     private var started = false
+    private var countingPlayback = false
     private var remainingMs = 0L
     private var timerStarted = 0L
     private var remainingChapters = 0
@@ -313,6 +317,7 @@ internal class ListeningSession(
         if (!window.continuing) changed()
         playback.speak(text.substring(from), selected, speed, book.bookTitle, chapter.title, timeline,
             window = window,
+            onPlayback = ::playbackChanged,
             onRange = { first, last ->
                 if (generation == request && playing && first >= 0 && last > first && base + last <= current.end) {
                     val firstRange = !started
@@ -336,6 +341,20 @@ internal class ListeningSession(
                 }
             },
         )
+    }
+
+    private fun playbackChanged(active: Boolean) {
+        if (countingPlayback == active) return
+        runCatching {
+            val reading = if (active) {
+                if (closed || !playing || !ReadTimeFeature.enabled || ReadTimeFeature.account() != book.readerId) return
+                ReadingBook(book.readerId, book.bookId, book.bookTitle)
+            } else null
+            ReadTimeFeature.playback(ReadKind.LISTEN, reading)
+            countingPlayback = active
+        }.onFailure {
+            HookDiagnostics.recordResult("listening", "朗读计时异常 · ${it.javaClass.simpleName}")
+        }
     }
 
     private fun handleSpeechError(selected: ListeningVoice, reason: String) {

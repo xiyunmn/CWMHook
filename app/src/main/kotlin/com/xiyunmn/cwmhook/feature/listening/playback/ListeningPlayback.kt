@@ -109,6 +109,7 @@ internal class ListeningPlayback(
         chapter: String = "",
         timeline: ChapterTimeline? = null,
         window: SpeechWindow? = null,
+        onPlayback: (Boolean) -> Unit = {},
         onRange: (Int, Int) -> Unit,
         onFinish: (String?) -> Unit,
     ) {
@@ -128,7 +129,7 @@ internal class ListeningPlayback(
             val output = player ?: SpeechOutput(context).also { player = it }
             speaking = true
             if (timeline != null) controls.waitForAudio(timeline)
-            output.speak(text, voice, speed, window = window,
+            output.speak(text, voice, speed, window = window, onPlayback = onPlayback,
                 onStart = { duration, rate ->
                     bookStarted = true
                     if (timeline != null) {

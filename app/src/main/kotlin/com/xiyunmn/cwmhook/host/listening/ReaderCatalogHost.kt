@@ -4,8 +4,8 @@ import android.view.View
 import com.xiyunmn.cwmhook.core.runtime.HostProcessInspector
 import com.xiyunmn.cwmhook.host.CiweiMaoClasses
 import com.xiyunmn.cwmhook.host.CiweiMaoPackages
+import com.xiyunmn.cwmhook.host.reader.ReaderAccount
 import java.io.Serializable
-import java.util.UUID
 
 internal class ReaderCatalogHost(private val loader: ClassLoader) {
     class Chapter(
@@ -16,11 +16,7 @@ internal class ReaderCatalogHost(private val loader: ClassLoader) {
         val needsSubscription: Boolean,
     )
 
-    private val user = loader.loadClass(CiweiMaoClasses.LOGINED_USER).getMethod("getLoginedUser")
-    private val reader = user.returnType.getMethod("getReaderInfo")
-    private val id = reader.returnType.getMethod("getReader_id")
-    private val accountName = reader.returnType.getMethod("getAccount")
-    private val token = user.returnType.getMethod("getLoginToken")
+    private val account = ReaderAccount(loader)
     private val factory = loader.loadClass(CiweiMaoClasses.DAO_FACTORY)
     private val catalog = factory.getMethod("getCatalogdao")
     private val divisions = factory.getMethod("getDivisiondao")
@@ -44,18 +40,7 @@ internal class ReaderCatalogHost(private val loader: ClassLoader) {
     private val findBook = shelf.returnType.getMethod("queryByBookId", String::class.java)
     private val shelfInfo = findBook.returnType.getMethod("getBook_info")
 
-    fun accountId(): String {
-        val current = user.invoke(null) ?: return GUEST
-        val info = reader.invoke(current) ?: return GUEST
-        val readerId = (id.invoke(info) as? String).orEmpty()
-        if (readerId.isNotBlank() && readerId != "0" && !(token.invoke(current) as? String).isNullOrBlank()) {
-            return readerId
-        }
-        // 游客断点区分宿主已有的身份。账号原文和凭据都不写入偏好键。
-        val name = (accountName.invoke(info) as? String).orEmpty()
-        if (readerId.isBlank() && name.isBlank()) return GUEST
-        return "$GUEST:" + UUID.nameUUIDFromBytes("$readerId\u0000$name".toByteArray())
-    }
+    fun accountId(): String = account.accountId()
 
     fun idOf(chapter: Any): String = chapterId.invoke(chapter) as String
 
@@ -65,21 +50,13 @@ internal class ReaderCatalogHost(private val loader: ClassLoader) {
     }
 
     // 公开的 guest 只标识会话。缓存和下载需要宿主真实的 reader_id，包括宿主给出的 "0"。
-    fun storageId(): String? {
-        val current = user.invoke(null) ?: return null
-        val info = reader.invoke(current) ?: return null
-        return (id.invoke(info) as? String)?.takeIf { it.isNotBlank() }
-    }
+    fun storageId(): String? = account.storageId()
 
-    fun canDownload(readerId: String): Boolean {
-        val current = user.invoke(null) ?: return false
-        val info = reader.invoke(current) ?: return false
-        return id.invoke(info) == readerId && accountName.invoke(info) != null
-    }
+    fun canDownload(readerId: String): Boolean = account.canDownload(readerId)
 
     fun describe(chapter: Any, bookId: String, account: String): Chapter {
         val cost = paid.invoke(chapter) as Int
-        val signedIn = account.isNotBlank() && account != GUEST && !account.startsWith("$GUEST:")
+        val signedIn = ReaderAccount.signedIn(account)
         val available = book.invoke(chapter) == bookId && valid.invoke(chapter) == 1
         val access = auth.invoke(chapter)
         val readable = available && access == 1 && (cost == 0 || cost == 1 && signedIn)
@@ -163,7 +140,6 @@ internal class ReaderCatalogHost(private val loader: ClassLoader) {
     }
 
     private companion object {
-        const val GUEST = "guest"
         const val BUY_ACTIVITY = "${CiweiMaoPackages.NOVEL}.activity.bookshelf.reader.buy.ChaptersBuyActivity"
     }
 }

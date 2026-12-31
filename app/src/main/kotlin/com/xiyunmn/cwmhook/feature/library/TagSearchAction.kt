@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.Dialog
 import android.graphics.Color
 import android.graphics.Typeface
+import android.os.Build
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
@@ -14,6 +15,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.view.WindowInsets
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
@@ -43,6 +45,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import com.xiyunmn.cwmhook.R
 import com.xiyunmn.cwmhook.core.compose.ModuleInput
+import com.xiyunmn.cwmhook.core.compose.moduleInput
 import com.xiyunmn.cwmhook.core.XposedCompat
 import com.xiyunmn.cwmhook.core.compose.ModuleOverlayDialog
 import com.xiyunmn.cwmhook.core.compose.setModuleOverlayContent
@@ -188,6 +191,17 @@ internal class TagSearchAction private constructor(
             imeOptions = EditorInfo.IME_ACTION_SEARCH
             setPadding(dp(4), 0, dp(4), 0)
             includeFontPadding = false
+            var imeShown = false
+            setOnApplyWindowInsetsListener { view, insets ->
+                val root = view.rootWindowInsets ?: insets
+                val visible = if (Build.VERSION.SDK_INT >= 30) root.isVisible(WindowInsets.Type.ime()) else {
+                    @Suppress("DEPRECATION")
+                    root.systemWindowInsetBottom > root.stableInsetBottom
+                }
+                if (imeShown && !visible && view.hasFocus()) view.clearFocus()
+                imeShown = visible
+                view.onApplyWindowInsets(insets)
+            }
         }
         val clearBtn = ImageView(activity).apply {
             setImageDrawable(HostActionUi.closeDrawable(palette.secondaryText, dp(14)))
@@ -338,7 +352,8 @@ internal class TagSearchAction private constructor(
                         value = input,
                         onValueChange = { input = it },
                         label = stringResource(R.string.tag_search_hint),
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 6.dp).focusRequester(focus),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 6.dp)
+                            .focusRequester(focus).moduleInput(),
                         minHeight = ModuleInput.minHeight,
                         insideMargin = ModuleInput.linePadding,
                         useLabelAsPlaceholder = true,

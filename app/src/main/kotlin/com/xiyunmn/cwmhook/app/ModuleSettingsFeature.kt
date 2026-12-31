@@ -24,6 +24,7 @@ import com.xiyunmn.cwmhook.feature.popup.PopupFeature
 import com.xiyunmn.cwmhook.feature.settings.ThemeColorFeature
 import com.xiyunmn.cwmhook.feature.readerbg.ReaderBackgroundFeature
 import com.xiyunmn.cwmhook.feature.readerfont.ReaderFontFeature
+import com.xiyunmn.cwmhook.feature.readtime.ReadTimeFeature
 import com.xiyunmn.cwmhook.feature.settings.ModuleSettingsEntryResolver
 import com.xiyunmn.cwmhook.feature.settings.ModuleSettingsHookInstaller
 import com.xiyunmn.cwmhook.feature.settings.ProfileSettingsRow
@@ -300,6 +301,9 @@ object ModuleSettingsFeature {
         }
         if (before.fullTextSearch != after.fullTextSearch || before.searchAutoDownload != after.searchAutoDownload) {
             applySetting("full text search") { FullTextSearchFeature.close() }
+        }
+        if (before.readTime != after.readTime || before.activeReadTime != after.activeReadTime) {
+            applySetting("read time") { ReadTimeFeature.applyRuntimeConfig(activity, after) }
         }
         if (before.listening != after.listening) applySetting("listening") {
             ListeningFeature.applyRuntimeConfig(activity)

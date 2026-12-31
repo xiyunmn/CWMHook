@@ -73,6 +73,7 @@ internal class HostBookTasks(private val loader: ClassLoader) {
     inner class Request(
         context: Context,
         taskType: Class<*>,
+        includeFailure: Boolean = false,
         private var deliver: ((Any?) -> Unit)?,
     ) {
         private val task = taskType.asSubclass(base)
@@ -81,7 +82,7 @@ internal class HostBookTasks(private val loader: ClassLoader) {
         init {
             showProgress.invoke(task, false)
             success.bind(task) { response -> finish(response) }
-            failure.bind(task) { finish(null) }
+            failure.bind(task) { finish(if (includeFailure) it else null) }
             offline.bind(task) { finish(null) }
         }
 

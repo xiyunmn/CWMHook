@@ -34,7 +34,8 @@ object ChapterBackupConfigStore {
         )
     }
 
-    private fun isUnlocked(context: Context): Boolean {
+    // 阅读时长和章节导出共用本机解锁状态，兼容早期独立存储的标记。
+    internal fun isUnlocked(context: Context): Boolean {
         val app = appContext(context)
         return app.getSharedPreferences(PREF, Context.MODE_PRIVATE).getBoolean(KEY_UNLOCKED, false) ||
             app.getSharedPreferences("cwmhook_hidden_features", Context.MODE_PRIVATE).getBoolean(KEY_UNLOCKED, false)

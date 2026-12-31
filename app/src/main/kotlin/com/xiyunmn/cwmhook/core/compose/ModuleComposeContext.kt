@@ -8,6 +8,10 @@ import android.content.res.AssetManager
 import android.content.res.Configuration
 import android.content.res.Resources
 import android.view.LayoutInflater
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalContext
 import com.xiyunmn.cwmhook.BuildConfig
 import com.xiyunmn.cwmhook.R
 
@@ -48,6 +52,28 @@ internal class ModuleComposeContext private constructor(
             return ModuleComposeContext(activity, resources)
         }
     }
+}
+
+// COUI 2.3.0 的滚轮会长期持有 applicationContext，并在工作线程里用它加载模块的 raw 音效。
+// 只让滚轮的应用上下文使用模块资源，避免音效单例持有窗口或 Activity。
+private class PickerApplicationContext(application: Context) : ContextWrapper(application) {
+    private val moduleResources = ModuleComposeEnvironment.resources(application)
+
+    override fun getApplicationContext(): Context = this
+    override fun getResources(): Resources = moduleResources
+    override fun getAssets(): AssetManager = moduleResources.assets
+}
+
+@Composable
+internal fun ModulePickerScope(content: @Composable () -> Unit) {
+    val context = LocalContext.current
+    val picker = remember(context) {
+        val application = PickerApplicationContext(context.applicationContext)
+        object : ContextWrapper(context) {
+            override fun getApplicationContext(): Context = application
+        }
+    }
+    CompositionLocalProvider(LocalContext provides picker, content = content)
 }
 
 internal object ModuleComposeEnvironment {

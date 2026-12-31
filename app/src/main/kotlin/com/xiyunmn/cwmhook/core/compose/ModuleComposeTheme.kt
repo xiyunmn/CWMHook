@@ -73,13 +73,14 @@ internal fun moduleComposeView(
         COUITheme(colors = scheme, textStyles = styles) {
             CompositionLocalProvider(
                 LocalHostSkin provides skin,
+                LocalModuleInputFocus provides remember { ModuleInputFocus() },
                 LocalContentColor provides scheme.labelPrimary,
                 LocalCOUIMaterialEffectEnabled provides false,
             ) {
                 if (scaffold) {
                     // 让 COUI 的弹窗和遮罩共享整个窗口，安全区只约束页面内容。
                     Scaffold(
-                        modifier = Modifier.guardOverlayInput(),
+                        modifier = Modifier.guardOverlayInput().manageInputFocus(),
                         contentWindowInsets = WindowInsets(0, 0, 0, 0),
                         containerColor = Color.Transparent,
                     ) {

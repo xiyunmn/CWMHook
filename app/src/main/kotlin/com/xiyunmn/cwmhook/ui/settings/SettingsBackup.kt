@@ -115,6 +115,10 @@ internal object SettingsBackup {
         debug = debug.copy(detailedFileLogEnabled = fields.flag("detailedLog", debug.detailedFileLogEnabled))
         rewardAdSkip = rewardAdSkip.copy(enabled = fields.flag("weeklyChest", rewardAdSkip.enabled))
         if (chapterBackup.unlocked) {
+            libraryTools = libraryTools.copy(
+                readTime = fields.flag("readTime", libraryTools.readTime),
+                activeReadTime = fields.flag("activeReadTime", libraryTools.activeReadTime),
+            )
             chapterBackup = chapterBackup.copy(
                 enabled = fields.flag("chapterExport", chapterBackup.enabled),
                 includeIllustrations = fields.flag("chapterExportIllustrations", chapterBackup.includeIllustrations),

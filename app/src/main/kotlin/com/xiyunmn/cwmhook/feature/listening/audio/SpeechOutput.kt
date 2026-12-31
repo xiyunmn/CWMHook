@@ -46,6 +46,7 @@ internal class SpeechOutput(context: Context) {
         voice: ListeningVoice,
         speed: Float,
         window: SpeechWindow? = null,
+        onPlayback: (Boolean) -> Unit = {},
         onStart: (Long, Float) -> Unit,
         onRange: (Int, Int) -> Unit,
         onDone: () -> Unit,
@@ -67,7 +68,8 @@ internal class SpeechOutput(context: Context) {
                 queue = PlatformSpeechQueue(app, audio, voice, window.allowed, throttle, history, ::temporaryFile)
             }
         }
-        val segment = Segment(text, voice, speed.coerceIn(0.5f, 3f), onStart, onRange, onDone, onError, queue, window, replay)
+        val segment = Segment(text, voice, speed.coerceIn(0.5f, 3f), onPlayback, onStart, onRange,
+            onDone, onError, queue, window, replay)
         current = segment
         segment.start()
     }
@@ -108,6 +110,7 @@ internal class SpeechOutput(context: Context) {
         val old = current ?: return
         current = null
         main.removeCallbacksAndMessages(null)
+        old.onPlayback(false)
         audio.post { old.dispose() }
     }
 
@@ -145,6 +148,7 @@ internal class SpeechOutput(context: Context) {
         private val text: String,
         private val voice: ListeningVoice,
         private val speed: Float,
+        val onPlayback: (Boolean) -> Unit,
         private val onStart: (Long, Float) -> Unit,
         private val onRange: (Int, Int) -> Unit,
         private val onDone: () -> Unit,
@@ -286,6 +290,8 @@ internal class SpeechOutput(context: Context) {
             main.post {
                 if (current !== this || control !== command || finished) return@post
                 control = null
+                // 只有播放器执行成功才切换计时。下载中恢复、被替换的指令都不会走到这里。
+                onPlayback(!value)
                 if (value) {
                     clearWatch()
                 } else {
@@ -351,6 +357,7 @@ internal class SpeechOutput(context: Context) {
 
         private fun holdResult(error: String?) {
             clearWatch()
+            onPlayback(false)
             heldError = error
             completedWhilePaused = true
             audio.post { dispose() }
@@ -599,6 +606,7 @@ internal class SpeechOutput(context: Context) {
                     playingSince = SystemClock.uptimeMillis()
                 }
                 watch(timeout, "朗读音频播放超时")
+                onPlayback(true)
                 onStart(durationAtNormalSpeed, speed)
             }
             report(0, text.length)

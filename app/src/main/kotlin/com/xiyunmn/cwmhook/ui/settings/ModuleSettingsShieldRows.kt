@@ -26,6 +26,7 @@ import com.xiyunmn.cwmhook.core.compose.ModuleChoice
 import com.xiyunmn.cwmhook.core.compose.ModuleGroup
 import com.xiyunmn.cwmhook.core.compose.ModuleIcon
 import com.xiyunmn.cwmhook.core.compose.ModuleInput
+import com.xiyunmn.cwmhook.core.compose.moduleInput
 import com.xiyunmn.cwmhook.core.compose.ModuleOverlayDialog
 import com.xiyunmn.cwmhook.core.compose.RowAction
 import com.xiyunmn.cwmhook.core.compose.cancelMovedTaps
@@ -275,7 +276,7 @@ private fun RuleInput(
 ) {
     TextField(
         value = value, onValueChange = change,
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 4.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 4.dp).moduleInput(),
         label = label, singleLine = !multi, maxLines = if (multi) 5 else 1, minLines = if (multi) 2 else 1,
         showClearButton = true, useLabelAsPlaceholder = true, backgroundMode = TextFieldMode.Rectangle,
         minHeight = ModuleInput.minHeight, insideMargin = ModuleInput.boxPadding, textStyle = ModuleInput.textStyle,

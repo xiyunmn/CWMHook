@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.xiyunmn.cwmhook.R
 import com.xiyunmn.cwmhook.core.compose.ModuleInput
+import com.xiyunmn.cwmhook.core.compose.moduleInput
 import com.composables.icons.lucide.R as Lucide
 import com.xiyunmn.cwmhook.core.compose.cancelMovedTaps
 import com.xiyunmn.cwmhook.core.compose.ModuleIcon
@@ -114,7 +115,7 @@ internal class VoiceField(initial: String, private val limit: Int, private val m
                 value = value,
                 onValueChange = { if (it.text.length <= limit || it.text.length < value.text.length) value = it },
                 modifier = Modifier.fillMaxWidth().padding(top = if (title == null) 0.dp else 6.dp)
-                    .semantics { if (concealed) password() },
+                    .moduleInput().semantics { if (concealed) password() },
                 backgroundMode = TextFieldMode.Rectangle,
                 minHeight = ModuleInput.minHeight,
                 insideMargin = ModuleInput.boxPadding,

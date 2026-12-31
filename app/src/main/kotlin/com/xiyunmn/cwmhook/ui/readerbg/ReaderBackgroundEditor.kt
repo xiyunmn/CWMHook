@@ -63,6 +63,7 @@ import com.xiyunmn.cwmhook.config.readerbg.ReaderBgPreset
 import com.xiyunmn.cwmhook.config.readerbg.ReaderBgType
 import com.xiyunmn.cwmhook.core.compose.ModuleHeader
 import com.xiyunmn.cwmhook.core.compose.ModuleInput
+import com.xiyunmn.cwmhook.core.compose.moduleInput
 import com.xiyunmn.cwmhook.feature.readerbg.ReaderBackgroundRenderer
 import com.xiyunmn.cwmhook.feature.readerbg.readerWindowSize
 import io.github.suqi8.coui.kmp.basic.ButtonDefaults
@@ -393,7 +394,7 @@ internal class ReaderBackgroundEditor(
             value = value,
             onValueChange = { if (it.length <= limit || it.length < value.length) change(it) },
             label = label,
-            modifier = modifier.bringIntoViewRequester(bringIntoView).onFocusChanged { focused = it.hasFocus },
+            modifier = modifier.bringIntoViewRequester(bringIntoView).moduleInput().onFocusChanged { focused = it.hasFocus },
             singleLine = true,
             minHeight = ModuleInput.minHeight,
             insideMargin = ModuleInput.boxPadding,

@@ -60,7 +60,7 @@ internal object ModuleSettingsSaver {
             try {
                 val operation = when (action) {
                     is SettingsAction.ImportConfig -> "导入配置"
-                    SettingsAction.UnlockChapterExport -> "解锁章节导出"
+                    SettingsAction.UnlockHiddenFeatures -> "解锁隐藏功能"
                     SettingsAction.ClearDirectory -> "清除导出路径"
                     SettingsAction.ImportFonts -> "保存字体设置"
                     is SettingsAction.ReorderFonts -> "调整字体顺序"
@@ -120,8 +120,10 @@ internal object ModuleSettingsSaver {
             SettingsAction.Apply, SettingsAction.Restart, is SettingsAction.ImportConfig -> edits
             is SettingsAction.SaveBackground -> old.copy(readerBackground = action.config)
             SettingsAction.ImportFonts -> old.copy(readerFont = edits.readerFont)
-            SettingsAction.UnlockChapterExport -> {
-                val unlocked = commit("解锁章节导出") { ChapterBackupConfigStore.unlock(context) }
+            SettingsAction.UnlockHiddenFeatures -> {
+                val unlocked = commit("解锁隐藏功能") {
+                    LibraryToolsConfigStore.prepareUnlock(context) && ChapterBackupConfigStore.unlock(context)
+                }
                 val saved = if (unlocked) old.copy(chapterBackup = ChapterBackupConfigStore.readLocal(context)) else old
                 return SettingsSaveResult(saved, failures)
             }

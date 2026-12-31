@@ -36,6 +36,7 @@ import com.xiyunmn.cwmhook.R
 import com.xiyunmn.cwmhook.core.compose.LocalHostSkin
 import com.xiyunmn.cwmhook.core.compose.ModuleBackButton
 import com.xiyunmn.cwmhook.core.compose.ModuleInput
+import com.xiyunmn.cwmhook.core.compose.moduleInput
 import com.xiyunmn.cwmhook.core.compose.ModuleOverlayDialog
 import com.xiyunmn.cwmhook.core.compose.bindModuleWindow
 import com.xiyunmn.cwmhook.core.compose.moduleComposeView
@@ -123,7 +124,7 @@ private fun SearchPage(session: SearchSession) {
                     session.input = it.text
                     if (it.text.isEmpty()) session.clearQuery()
                 },
-                modifier = Modifier.weight(1f).focusRequester(requester).background(colors.container8, CircleShape),
+                modifier = Modifier.weight(1f).focusRequester(requester).moduleInput().background(colors.container8, CircleShape),
                 label = "搜索本书正文",
                 singleLine = true,
                 backgroundMode = TextFieldMode.None,

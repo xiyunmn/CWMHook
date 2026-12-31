@@ -25,6 +25,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import io.github.suqi8.coui.kmp.layout.DialogButtonBar
 import io.github.suqi8.coui.kmp.layout.DialogButtonBarAction
 import com.xiyunmn.cwmhook.core.compose.ModuleOverlayDialog
+import com.xiyunmn.cwmhook.core.compose.ModulePickerScope
 import java.time.LocalDate
 import java.time.ZoneId
 
@@ -467,12 +468,14 @@ internal fun DateDialog(
         onDismissRequest = onDismiss,
         onDismissFinished = { onDismissFinished(confirmed) },
         customContent = {
-            DatePicker(
-                value = value,
-                onValueChange = { value = it },
-                yearLabel = { "${it}年" }, monthLabel = { "${it}月" }, dayLabel = { "${it}日" },
-                fieldOrder = DateFieldOrder.YearMonthDay,
-            )
+            ModulePickerScope {
+                DatePicker(
+                    value = value,
+                    onValueChange = { value = it },
+                    yearLabel = { "${it}年" }, monthLabel = { "${it}月" }, dayLabel = { "${it}日" },
+                    fieldOrder = DateFieldOrder.YearMonthDay,
+                )
+            }
         },
     ) {
         DialogButtonBar(

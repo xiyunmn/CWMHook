@@ -17,6 +17,7 @@ import android.text.TextUtils
 import android.text.TextWatcher
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
@@ -119,6 +120,20 @@ internal class ShelfSearchPanel(
     }
     val imeBackground = ColorDrawable(colors.rowBackground)
     val root: LinearLayout = object : LinearLayout(activity) {
+        private val searchBounds = Rect()
+        private var outsideSearch = false
+
+        override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+            if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                search.getDrawingRect(searchBounds)
+                offsetDescendantRectToMyCoords(search, searchBounds)
+                outsideSearch = query.hasFocus() && !searchBounds.contains(event.x.toInt(), event.y.toInt())
+            }
+            val handled = super.dispatchTouchEvent(event)
+            if (event.actionMasked == MotionEvent.ACTION_UP && outsideSearch && isAttachedToWindow) hideKeyboard()
+            return handled
+        }
+
         override fun dispatchKeyEvent(event: KeyEvent): Boolean {
             if (event.keyCode != KeyEvent.KEYCODE_BACK) return super.dispatchKeyEvent(event)
             if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) close()
@@ -127,6 +142,7 @@ internal class ShelfSearchPanel(
     }.apply {
         orientation = LinearLayout.VERTICAL
         isClickable = true
+        isFocusableInTouchMode = true
         tag = "cwmhook_shelf_search_panel"
         setBackgroundColor(colors.rowBackground)
         outlineProvider = null
@@ -234,7 +250,13 @@ internal class ShelfSearchPanel(
     private fun hideKeyboard() {
         if (query.hasFocus()) {
             activity.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(query.windowToken, 0)
+            finishEditing()
         }
+    }
+
+    fun finishEditing() {
+        // 保留面板的返回键处理，避免焦点落到下层宿主书架。
+        if (query.hasFocus()) root.requestFocus()
     }
 
     fun dispose() {

@@ -28,6 +28,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import com.xiyunmn.cwmhook.R
 import com.xiyunmn.cwmhook.core.compose.ModuleInput
+import com.xiyunmn.cwmhook.core.compose.moduleInput
 import com.xiyunmn.cwmhook.core.XposedCompat
 import com.composables.icons.lucide.R as Lucide
 import com.xiyunmn.cwmhook.core.compose.ModuleBackButton
@@ -153,7 +154,8 @@ internal class AdvancedSearchWindow(
     }
 
     private val searchAfterTyping = Runnable {
-        if (!active() || panel != null || !focused || !root.hasWindowFocus() || keyword.composition != null) {
+        // 只在编辑时排入查询。收起键盘会清焦，已完成的输入仍应执行最后一次防抖查询。
+        if (!active() || panel != null || !root.hasWindowFocus() || keyword.composition != null) {
             return@Runnable
         }
         val term = keyword.text.trim()
@@ -286,7 +288,7 @@ internal class AdvancedSearchWindow(
                     TextField(
                         value = keyword,
                         onValueChange = ::changeKeyword,
-                        modifier = Modifier.weight(1f).background(scheme.container8, CircleShape).onFocusChanged {
+                        modifier = Modifier.weight(1f).moduleInput().background(scheme.container8, CircleShape).onFocusChanged {
                             focused = it.isFocused
                             if (focused && !started && panel == SearchGroup.TAGS &&
                                 draft.tagText.isBlank() && draft.query == applied

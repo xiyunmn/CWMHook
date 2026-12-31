@@ -68,6 +68,7 @@ import androidx.compose.ui.unit.dp
 import com.composables.icons.lucide.R as Lucide
 import com.xiyunmn.cwmhook.R
 import com.xiyunmn.cwmhook.core.compose.ModuleInput
+import com.xiyunmn.cwmhook.core.compose.moduleInput
 import com.xiyunmn.cwmhook.config.chapterbackup.ChapterBackupConfigStore
 import com.xiyunmn.cwmhook.core.compose.cancelMovedTaps
 import com.xiyunmn.cwmhook.core.compose.ModuleComposeEnvironment
@@ -743,7 +744,7 @@ internal class ChapterExportSelectionWindow(
                     if (value.text != singleLine) finishEditing?.invoke()
                 },
                 modifier = Modifier.weight(1f)
-                    .onFocusChanged { editingFileName = it.isFocused }
+                    .moduleInput().onFocusChanged { editingFileName = it.isFocused }
                     .onPreviewKeyEvent { event ->
                         if (event.key != Key.Enter && event.key != Key.NumPadEnter) return@onPreviewKeyEvent false
                         if (event.type == KeyEventType.KeyUp) finishEditing?.invoke()

@@ -110,6 +110,7 @@ internal class ShelfBooks(loader: ClassLoader) {
     val daoType: Class<*> = factory.returnType
     val rowType: Class<*> = Class.forName(ShelfHost.SHELF_BOOK_INFO, false, loader)
     private val info = rowType.getMethod("getBook_info")
+    private val bookType by lazy { info.returnType.getMethod("getBook_type") }
     private val lastReadTitle = runCatching { rowType.getMethod("getLast_read_chapter_title") }.getOrNull()
     private val mapper = ShelfBookMapper(info.returnType)
     private val byShelf by lazy { daoType.getMethod("queryByAll", String::class.java) }
@@ -145,8 +146,16 @@ internal class ShelfBooks(loader: ClassLoader) {
     }.getOrDefault(emptyMap())
 
     // 371 的 queryByAll_all / queryByReadtime_all 会先 deleteSame，不能用于只读查询。
+    private fun groupRows(shelfId: String): List<*> =
+        byShelf.invoke(dao(), shelfId) as? List<*> ?: error("queryByAll returned no list")
+
+    fun novelsInGroup(shelfId: String): List<ShelfBook> = groupRows(shelfId).mapNotNull { row ->
+        val value = row?.let { info.invoke(it) } ?: return@mapNotNull null
+        if (bookType.invoke(value) == "1") mapper.read(value) else null
+    }
+
     fun inGroup(shelfId: String, fallbackTagsByBookId: Map<String, Set<String>> = emptyMap()): List<ShelfBook> {
-        val rows = byShelf.invoke(dao(), shelfId) as? List<*> ?: error("queryByAll returned no list")
+        val rows = groupRows(shelfId)
         val books = rows.mapNotNull { book(it, fallbackTagsByBookId) }
         check(rows.isEmpty() || books.isNotEmpty()) { "No readable BookInfo in group" }
         return books

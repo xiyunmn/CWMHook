@@ -1,6 +1,9 @@
 package com.xiyunmn.cwmhook.ui.settings
 
 import android.content.Context
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import com.xiyunmn.cwmhook.config.bookshield.BookShieldConfig
 import com.xiyunmn.cwmhook.config.bookshield.BookShieldStore
 import com.xiyunmn.cwmhook.config.autosignin.AutoSignInConfig
@@ -80,7 +83,7 @@ internal sealed interface SettingsAction {
     object Restart : SettingsAction
     data class ImportConfig(val restart: Boolean) : SettingsAction
     object ImportFonts : SettingsAction
-    object UnlockChapterExport : SettingsAction
+    object UnlockHiddenFeatures : SettingsAction
     object ClearDirectory : SettingsAction
     data class SaveBackground(val config: ReaderBackgroundConfig) : SettingsAction
     data class ReorderFonts(val paths: List<String>) : SettingsAction
@@ -100,6 +103,7 @@ internal class ModuleSettingsSession(
     var draft = saved.copy()
     val popupPage by lazy { PopupPageState() }
     val performancePage by lazy { PerformancePageState() }
+    var readTimePage by mutableStateOf<ReadTimeEditor?>(null)
     var glassScene = ModuleSettingsGlassBarRows.Scene.MAIN
     var saving = false
     var backgroundEdit: BackgroundEditorState? = null

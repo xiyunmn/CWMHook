@@ -25,12 +25,14 @@ internal fun SettingsConfirmDialog(
     show: Boolean,
     onDismiss: () -> Unit,
     onDismissFinished: () -> Unit,
+    centered: Boolean = false,
 ) {
     var accepted by remember(prompt) { mutableStateOf(false) }
     ModuleOverlayDialog(
         show = show,
         title = prompt.title,
         summary = prompt.message,
+        centered = centered,
         onDismissRequest = onDismiss,
         onDismissFinished = {
             onDismissFinished()

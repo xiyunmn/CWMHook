@@ -7,6 +7,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
 import com.xiyunmn.cwmhook.R
 import com.xiyunmn.cwmhook.core.compose.ModuleInput
+import com.xiyunmn.cwmhook.core.compose.moduleInput
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -123,11 +124,12 @@ internal fun SearchInput(
     keyboardType: KeyboardType = KeyboardType.Text,
     next: FocusRequester? = null,
     trailingIcon: (@Composable () -> Unit)? = null,
+    onSearch: (() -> Unit)? = null,
     onChange: (String) -> Unit,
 ) {
     val focus = LocalFocusManager.current
     TextField(
-        value, onChange, modifier.fillMaxWidth()
+        value, onChange, modifier.fillMaxWidth().moduleInput()
             .background(COUITheme.colorScheme.container8, RoundedCornerShape(11.dp)),
         backgroundMode = TextFieldMode.None,
         label = label, singleLine = true, showClearButton = trailingIcon == null, trailingIcon = trailingIcon,
@@ -137,11 +139,19 @@ internal fun SearchInput(
         textStyle = ModuleInput.textStyle,
         keyboardOptions = KeyboardOptions(
             keyboardType = keyboardType,
-            imeAction = if (next == null) ImeAction.Done else ImeAction.Next,
+            imeAction = when {
+                onSearch != null -> ImeAction.Search
+                next != null -> ImeAction.Next
+                else -> ImeAction.Done
+            },
         ),
         keyboardActions = KeyboardActions(
             onNext = { next?.requestFocus() },
             onDone = { focus.clearFocus() },
+            onSearch = {
+                focus.clearFocus()
+                onSearch?.invoke()
+            },
         ),
     )
 }

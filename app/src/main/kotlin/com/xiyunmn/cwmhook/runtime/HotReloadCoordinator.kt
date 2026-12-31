@@ -24,6 +24,7 @@ import com.xiyunmn.cwmhook.feature.library.LibraryActionsFeature
 import com.xiyunmn.cwmhook.feature.listening.ListeningFeature
 import com.xiyunmn.cwmhook.feature.performance.PerformanceFeature
 import com.xiyunmn.cwmhook.feature.readerbg.ReaderBackgroundFeature
+import com.xiyunmn.cwmhook.feature.readtime.ReadTimeFeature
 import com.xiyunmn.cwmhook.feature.rewardad.RewardAdSkipFeature
 import com.xiyunmn.cwmhook.feature.shelfsearch.ShelfSearchFeature
 import com.xiyunmn.cwmhook.feature.textinteraction.TextInteractionFeature
@@ -104,6 +105,7 @@ object HotReloadCoordinator {
         cleanup("performance") { PerformanceFeature.prepareForHotReload() }
         cleanup("shelf search") { ShelfSearchFeature.prepareForHotReload() }
         cleanup("advanced search") { AdvancedSearchFeature.prepareForHotReload() }
+        cleanup("reading time") { ReadTimeFeature.close() }
         cleanup("text interaction") { TextInteractionFeature.close() }
         cleanup("full text search") { FullTextSearchFeature.close() }
         cleanup("listening") { ListeningFeature.prepareForHotReload() }
@@ -135,6 +137,7 @@ object HotReloadCoordinator {
         Handler(Looper.getMainLooper()).post {
             if (XposedCompat.isRetiring()) return@post
             val foreground = HostProcessInspector.currentActivity()
+            ReadTimeFeature.restore(foreground)
             // Recreating ReaderActivity4 on 371 loses its in-memory catalogue. A paused main
             // activity also keeps its old Fragment view and never repeats onCreateView.
             for (activity in HostProcessInspector.activities()) {

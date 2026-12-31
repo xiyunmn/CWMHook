@@ -82,7 +82,7 @@ internal fun ModuleSettingsDraft.diagnosticOptions(strings: Resources): Map<Stri
         "reward" to "每周宝箱免广告${flag(rewardAdSkip.enabled)}",
         "chapterbackup" to if (chapterBackup.unlocked) {
             "${flag(chapterBackup.enabled)}，EPUB 正文插图${flag(chapterBackup.includeIllustrations)}"
-        } else strings.getString(R.string.settings_chapter_locked),
+        } else strings.getString(R.string.settings_hidden_locked),
         "settings" to "常驻，详细日志${flag(debug.detailedFileLogEnabled)}",
         "glassbar" to "${flag(glassBars.enabled)}，主页${flag(glassBars.mainEnabled)}，详情${flag(glassBars.detailEnabled)}，目录${flag(glassBars.catalogEnabled)}",
         "shelfsearch" to flag(tools.shelfSearch),
@@ -91,6 +91,9 @@ internal fun ModuleSettingsDraft.diagnosticOptions(strings: Resources): Map<Stri
         "textinteraction" to "总开关${flag(tools.textInteraction)}，正文${flag(tools.readerCopy)}，" +
             "间帖${flag(tools.paragraphCopy)}，书评${flag(tools.reviewCopy)}，简介${flag(tools.introCopy)}，" +
             "正文选词${flag(tools.canSelectBody)}",
+        "readtime" to if (chapterBackup.unlocked) {
+            "总开关${flag(tools.readTime)}，主动上报${flag(tools.activeReadTime)}"
+        } else strings.getString(R.string.settings_hidden_locked),
         "advancedsearch" to flag(tools.advancedSearch),
         "listening" to flag(tools.listening),
         "bookdetail" to "模糊${flag(tools.bookDetailBlur)}，旧版标签${flag(tools.classicBookDetailTags)}，封面原图${flag(tools.originalCover)}",

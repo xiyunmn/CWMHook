@@ -87,6 +87,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 
+internal fun Modifier.coveredSettingsPage(): Modifier = clearAndSetSemantics { }.pointerInput(Unit) {
+    awaitPointerEventScope {
+        while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+    }
+}
+
 internal class ModuleSettingsPage(
     private val activity: Activity,
     private val overlay: FrameLayout,
@@ -174,6 +180,7 @@ internal class ModuleSettingsPage(
 
     override fun handleBack(): Boolean {
         if (session.saving || closing || voiceHost?.handleBack() == true || menu.dismiss()) return true
+        if (currentPage == Page.ReadTime && session.readTimePage?.back() == true) return true
         if (!editing && currentPage == Page.ReaderBackground && library?.handleBack() == true) return true
         if (editing) {
             editor?.handleBack()
@@ -255,19 +262,14 @@ internal class ModuleSettingsPage(
         val preview = remember {
             PageBackPreview {
                 currentPage != entryPage && !session.saving && !closing && !editing &&
+                    (currentPage != Page.ReadTime || session.readTimePage?.let { it.nested || it.saving } != true) &&
                     !menu.showing && library?.handlingBack != true && voiceHost?.showing != true
             }
         }
         val background = COUITheme.colorScheme.backgroundWithCard
         Box(Modifier.fillMaxSize().background(background)) {
             // 保留入口页的布局和滚动位置，完全遮挡后停止绘制。
-            val covered = if (!voiceVisible && !childVisible && !transition.currentState) Modifier else {
-                Modifier.clearAndSetSemantics { }.pointerInput(Unit) {
-                    awaitPointerEventScope {
-                        while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
-                    }
-                }
-            }
+            val covered = if (voiceVisible || childVisible || transition.currentState) Modifier.coveredSettingsPage() else Modifier
             val underVoices = voices?.behindFirstPage() ?: Modifier
             Box(covered.fillMaxSize().then(underVoices).then(preview.behind()).drawWithContent {
                 if (voices?.coversSettings != true && (!childVisible || !transition.currentState || preview.moving)) drawContent()
@@ -289,12 +291,13 @@ internal class ModuleSettingsPage(
                 transitionSpec = { if (!targetState && preview.committed) snap() else tween(115) },
                 label = "子页淡入淡出",
             ) { if (it) 1f else 0f }
+            val nested = currentPage == Page.ReadTime && session.readTimePage?.nested == true
             val layer = if (showing) {
                 Modifier.graphicsLayer {
                     alpha = opacity
                     translationX = size.width * slide / (if (childVisible) 6f else 5f)
                 }.then(underVoices)
-                    .then(preview.layer(childVisible && !voiceVisible && !transition.isRunning))
+                    .then(preview.layer(childVisible && !voiceVisible && !nested && !transition.isRunning))
                     .background(background)
             } else Modifier
             ChildPages(if (showing) childPage else null, voiceVisible, layer)
@@ -364,6 +367,18 @@ internal class ModuleSettingsPage(
         } else null
         val device = diagnostics?.let { diagnosticEnvironment(activity, generation, it, session.saved) }
         val saving = remember(generation) { session.saving }
+        if (page == Page.ReadTime) {
+            ReadTimeSettings(
+                activity, session, scrollState, remember(generation) { draft.libraryTools },
+                onChange = {
+                    draft.libraryTools = it
+                    refresh()
+                },
+                onBack = { handleBack() },
+                saveActions = { SaveActions(saving) },
+            )
+            return
+        }
         val title = if (saving) "正在保存…" else stringResource(page.titleRes)
         Column(Modifier.fillMaxSize().moduleSafeDrawing(includeIme = false)) {
             ModuleHeader(
@@ -533,7 +548,8 @@ internal class ModuleSettingsPage(
             }
             Page.ChapterBackup -> ChapterBackup(generation)
             Page.ReaderFont -> ReaderFonts(generation, scrollState)
-            Page.Overview, Page.Diagnostics, Page.ReaderBackground, Page.GlassBars, Page.Popups, Page.Performance, Page.Shield -> Unit
+            Page.Overview, Page.Diagnostics, Page.ReadTime, Page.ReaderBackground, Page.GlassBars,
+            Page.Popups, Page.Performance, Page.Shield -> Unit
             Page.BottomTab -> BottomTabSettings(
                 bottomTabState, bottomTabState.toConfig(settings.bottomTab), settings.startupTab, scrollState, ::toast, menu,
                 pinPreview = pinTabPreview,
@@ -711,6 +727,13 @@ internal class ModuleSettingsPage(
                             draft.libraryTools = draft.libraryTools.copy(saveReaderImage = it)
                         }
                         if (settings.chapterBackup.unlocked) {
+                            toggle(
+                                strings.getString(Page.ReadTime.titleRes),
+                                strings.getString(R.string.settings_read_time_summary),
+                                settings.libraryTools.readTime,
+                                icon = Lucide.drawable.lucide_ic_clock,
+                                onOpen = { render(Page.ReadTime) },
+                            ) { draft.libraryTools = draft.libraryTools.copy(readTime = it) }
                             toggle(
                                 strings.getString(Page.ChapterBackup.titleRes),
                                 strings.getString(R.string.settings_export_summary),
@@ -1103,9 +1126,9 @@ internal class ModuleSettingsPage(
             return
         }
         when (action) {
-            SettingsAction.UnlockChapterExport -> {
+            SettingsAction.UnlockHiddenFeatures -> {
                 draft.chapterBackup = draft.chapterBackup.copy(unlocked = result.saved.chapterBackup.unlocked)
-                toast(ModuleComposeEnvironment.resources(activity).getString(R.string.settings_chapter_unlocked))
+                toast(ModuleComposeEnvironment.resources(activity).getString(R.string.settings_hidden_unlocked))
             }
             is SettingsAction.ImportConfig -> {
                 syncSavedDraft()
@@ -1325,9 +1348,9 @@ internal class ModuleSettingsPage(
 
     private fun handleVersionTap() {
         if (session.saving || closing || session.saved.chapterBackup.unlocked) return
-        if (++versionTapCount < CHAPTER_UNLOCK_TAPS) return
+        if (++versionTapCount < HIDDEN_UNLOCK_TAPS) return
         versionTapCount = 0
-        save(SettingsAction.UnlockChapterExport)
+        save(SettingsAction.UnlockHiddenFeatures)
     }
 
     private fun hostVersionName(): String {
@@ -1359,6 +1382,7 @@ internal class ModuleSettingsPage(
         Diagnostics(R.string.settings_diagnostics),
         FullTextSearch(R.string.settings_full_text_search),
         TextInteraction(R.string.settings_text_interaction),
+        ReadTime(R.string.settings_read_time),
         ChapterBackup(R.string.chapter_export_title),
         ReaderFont(R.string.settings_reader_font),
         ReaderBackground(R.string.reader_bg_title),
@@ -1383,7 +1407,7 @@ internal class ModuleSettingsPage(
 
         private const val PREFETCH_SLICE_NS = 3_000_000L
         private const val CHAPTER_EXPORT_LOG_TAG = "CWMHook.ChapterExport"
-        private const val CHAPTER_UNLOCK_TAPS = 5
+        private const val HIDDEN_UNLOCK_TAPS = 5
         private const val UNKNOWN_VERSION = "未知"
         private const val AUTHOR_URL = "https://github.com/xiyunmn"
         private const val REPOSITORY_URL = "https://github.com/xiyunmn/CWMHook"

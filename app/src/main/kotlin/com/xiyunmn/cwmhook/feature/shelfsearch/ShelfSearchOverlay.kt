@@ -38,6 +38,7 @@ internal class ShelfSearchOverlay(
     private var closed = false
     private var revealed = false
     private var targetOffset = -1
+    private var imeShown = false
     private val startInput = Runnable { if (!closed && root.isShown) panel.focus() }
     private val closeHidden = Runnable { if (!closed && !root.isShown) cancel() }
     private val inputMode = window.attributes.softInputMode
@@ -100,6 +101,8 @@ internal class ShelfSearchOverlay(
             val height = parent.resources.displayMetrics.heightPixels
             keyboard = frame.height() in 1 until (height * 0.75f).toInt()
         }
+        if (imeShown && !keyboard) panel.finishEditing()
+        imeShown = keyboard
         updateImeBackground(if (keyboard) visibleBottom else null)
         updateTabs(keyboard)
         // 标题栏下沿始终是布局原点。键盘开合时只移动绘制位置，避免逐帧重排列表。
