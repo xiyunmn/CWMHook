@@ -243,7 +243,8 @@ internal object ListeningReader {
         }
     }
 
-    private fun onBrowse(activity: Activity) {
+    fun onBrowse(activity: Activity) {
+        if (foreground.get() !== activity) return
         gesture = null
         following?.browse()
         browse?.invoke(activity)

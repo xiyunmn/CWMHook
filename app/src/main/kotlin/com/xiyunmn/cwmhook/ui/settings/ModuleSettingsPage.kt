@@ -487,6 +487,19 @@ internal class ModuleSettingsPage(
     private fun PageContent(page: Page, generation: Int, scrollState: ScrollState) {
         val settings = remember(generation) { draft.copy() }
         when (page) {
+            Page.FullTextSearch -> {
+                val strings = LocalResources.current
+                ModuleGroup {
+                    CardListGroup {
+                        toggle(
+                            strings.getString(R.string.settings_search_auto_download),
+                            strings.getString(R.string.settings_search_auto_download_summary),
+                            settings.libraryTools.searchAutoDownload,
+                            icon = Lucide.drawable.lucide_ic_download,
+                        ) { draft.libraryTools = draft.libraryTools.copy(searchAutoDownload = it) }
+                    }
+                }
+            }
             Page.ChapterBackup -> ChapterBackup(generation)
             Page.ReaderFont -> ReaderFonts(generation, scrollState)
             Page.Overview, Page.Diagnostics, Page.ReaderBackground, Page.GlassBars, Page.Popups, Page.Performance, Page.Shield -> Unit
@@ -562,6 +575,13 @@ internal class ModuleSettingsPage(
                         ) {
                             draft.libraryTools = draft.libraryTools.copy(advancedSearch = it)
                         }
+                        toggle(
+                            strings.getString(Page.FullTextSearch.titleRes),
+                            strings.getString(R.string.settings_full_text_search_summary),
+                            settings.libraryTools.fullTextSearch,
+                            icon = Lucide.drawable.lucide_ic_search,
+                            onOpen = { render(Page.FullTextSearch) },
+                        ) { draft.libraryTools = draft.libraryTools.copy(fullTextSearch = it) }
                         toggle(
                             strings.getString(R.string.settings_tag_search), null, settings.libraryTools.tagSearch,
                             icon = Lucide.drawable.lucide_ic_tag,
@@ -1299,6 +1319,7 @@ internal class ModuleSettingsPage(
     enum class Page(val titleRes: Int) {
         Overview(R.string.settings_title),
         Diagnostics(R.string.settings_diagnostics),
+        FullTextSearch(R.string.settings_full_text_search),
         ChapterBackup(R.string.chapter_export_title),
         ReaderFont(R.string.settings_reader_font),
         ReaderBackground(R.string.reader_bg_title),

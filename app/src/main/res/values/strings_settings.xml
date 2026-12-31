@@ -13,6 +13,12 @@
 
     <string name="settings_group_search">搜索与内容</string>
     <string name="settings_advanced_search_summary">按标签、字数、更新时间等筛选</string>
+    <string name="settings_full_text_search">全文搜索</string>
+    <string name="full_text_search_history">本书搜索历史</string>
+    <string name="full_text_search_history_clear">清空本书搜索历史</string>
+    <string name="settings_full_text_search_summary">在阅读页「更多」中搜索本书正文</string>
+    <string name="settings_search_auto_download">搜索时自动下载</string>
+    <string name="settings_search_auto_download_summary">补齐本书可读章节，跳过未订阅章节，不会自动购买</string>
     <string name="settings_tag_search">标签内搜索</string>
     <string name="settings_shelf_search">书架搜索</string>
     <string name="settings_shelf_search_summary">跨分组搜索书名或作者</string>

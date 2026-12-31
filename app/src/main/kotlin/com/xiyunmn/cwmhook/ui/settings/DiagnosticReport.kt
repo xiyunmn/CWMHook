@@ -87,6 +87,7 @@ internal fun ModuleSettingsDraft.diagnosticOptions(strings: Resources): Map<Stri
         "glassbar" to "${flag(glassBars.enabled)}，主页${flag(glassBars.mainEnabled)}，详情${flag(glassBars.detailEnabled)}，目录${flag(glassBars.catalogEnabled)}",
         "shelfsearch" to flag(tools.shelfSearch),
         "library" to "标签搜索${flag(tools.tagSearch)}，保存插图${flag(tools.saveReaderImage)}",
+        "fulltextsearch" to "${flag(tools.fullTextSearch)}，自动下载${flag(tools.searchAutoDownload)}",
         "advancedsearch" to flag(tools.advancedSearch),
         "listening" to flag(tools.listening),
         "bookdetail" to "模糊${flag(tools.bookDetailBlur)}，旧版标签${flag(tools.classicBookDetailTags)}，封面原图${flag(tools.originalCover)}",

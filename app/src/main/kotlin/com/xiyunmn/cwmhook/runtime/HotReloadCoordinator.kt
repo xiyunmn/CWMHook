@@ -18,6 +18,7 @@ import com.xiyunmn.cwmhook.feature.bookdetail.BookDetailEnhanceFeature
 import com.xiyunmn.cwmhook.feature.bookshield.BookShieldFeature
 import com.xiyunmn.cwmhook.feature.bottomtab.BottomTabFeature
 import com.xiyunmn.cwmhook.feature.chapterbackup.ChapterBackupFeature
+import com.xiyunmn.cwmhook.feature.fulltextsearch.FullTextSearchFeature
 import com.xiyunmn.cwmhook.feature.glassbar.GlassBarsFeature
 import com.xiyunmn.cwmhook.feature.library.LibraryActionsFeature
 import com.xiyunmn.cwmhook.feature.listening.ListeningFeature
@@ -102,6 +103,7 @@ object HotReloadCoordinator {
         cleanup("performance") { PerformanceFeature.prepareForHotReload() }
         cleanup("shelf search") { ShelfSearchFeature.prepareForHotReload() }
         cleanup("advanced search") { AdvancedSearchFeature.prepareForHotReload() }
+        cleanup("full text search") { FullTextSearchFeature.close() }
         cleanup("listening") { ListeningFeature.prepareForHotReload() }
         cleanup("library") { LibraryActionsFeature.prepareForHotReload() }
         cleanup("book detail") { BookDetailEnhanceFeature.prepareForHotReload() }

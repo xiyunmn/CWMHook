@@ -6,7 +6,7 @@ import android.os.Looper
 import android.os.SystemClock
 import com.xiyunmn.cwmhook.core.XposedCompat
 import com.xiyunmn.cwmhook.core.runtime.ModuleLifetime
-import com.xiyunmn.cwmhook.feature.chapterbackup.ChapterBackupExporter
+import com.xiyunmn.cwmhook.feature.chapterbackup.ChapterAccess
 import com.xiyunmn.cwmhook.host.listening.ReaderCatalogHost
 import java.io.Serializable
 import java.util.concurrent.Executors
@@ -26,7 +26,7 @@ internal class ReaderCatalog(val chapters: List<ReaderChapter>, val nextNeedsSub
 internal data class ReaderText(val text: String, val title: String)
 
 internal class ReaderBooks(loader: ClassLoader, val host: ReaderCatalogHost) {
-    private val cache = ChapterBackupExporter(loader, "CWMHook.Listening")
+    private val cache = ChapterAccess(loader, "CWMHook.Listening")
     private val worker = Executors.newSingleThreadExecutor { task ->
         Thread(task, "CWMHookReader").apply { isDaemon = true }
     }
@@ -84,7 +84,6 @@ internal class ReaderBooks(loader: ClassLoader, val host: ReaderCatalogHost) {
         requests.toList().forEach { it.cancel() }
         recent.clear()
         worker.shutdown()
-        cache.shutdownIfIdle()
     }
 
     private inner class Request(
@@ -128,7 +127,7 @@ internal class ReaderBooks(loader: ClassLoader, val host: ReaderCatalogHost) {
             // 预加载的翻页与连续滚动不一定更新 curContent，先和实际排版逐章核对。
             val source = displayed?.raw?.takeIf { plainText(it) == displayed.text }
             val raw = source ?: runCatching {
-                cache.readForListening(context, bookId, chapterId, storageId, entry.paid)
+                cache.readAuthorized(context, bookId, chapterId, storageId, entry.paid)
             }.getOrElse { if (displayed == null) throw it else null }
             val body = displayed?.text ?: raw?.let(::plainText)
             val info = book ?: runCatching { host.shelfBook(bookId) }.getOrNull()

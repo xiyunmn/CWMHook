@@ -37,6 +37,9 @@ internal class ReaderCatalogHost(private val loader: ClassLoader) {
     private val valid = one.returnType.getMethod("getIs_valid")
     private val paid = one.returnType.getMethod("getIs_paid")
     private val auth = one.returnType.getMethod("getAuth_access")
+    private val all by lazy { catalog.returnType.getMethod("getChapterInfo", String::class.java) }
+    private val chapterVolume by lazy { one.returnType.getMethod("getDivision_id") }
+    private val chapterOrder by lazy { one.returnType.getMethod("getChapter_index") }
     private val shelf = factory.getMethod("getShelfBookInfoDao")
     private val findBook = shelf.returnType.getMethod("queryByBookId", String::class.java)
     private val shelfInfo = findBook.returnType.getMethod("getBook_info")
@@ -89,6 +92,24 @@ internal class ReaderCatalogHost(private val loader: ClassLoader) {
         return describe(row, bookId, account).takeIf { it.id == chapterId && it.readable }
     }
 
+    // 371 的 getChapterInfo 与分卷方法共用 ChapterInfoM。一次读取全书，按宿主卷序和章序排列。
+    fun searchChapters(bookId: String, account: String): List<Chapter> {
+        val groups = volumes.invoke(divisions.invoke(null), bookId) as? List<*> ?: return emptyList()
+        val rows = all.invoke(catalog.invoke(null), bookId) as? List<*> ?: return emptyList()
+        val buckets = groups.associate { volumeId.invoke(it) to ArrayList<Pair<Int, Chapter>>() }
+        for (row in rows) {
+            if (row == null || valid.invoke(row) != 1) continue
+            val bucket = buckets[chapterVolume.invoke(row)] ?: continue
+            bucket.add((chapterOrder.invoke(row) as Int) to describe(row, bookId, account))
+        }
+        return buildList {
+            for (bucket in buckets.values) {
+                bucket.sortBy { it.first }
+                for ((_, chapter) in bucket) add(chapter)
+            }
+        }
+    }
+
     // ReaderActivity4.getList 按卷读取，单卷内部由宿主按 chapter_index 排序。
     fun chapters(bookId: String, account: String): List<Chapter> {
         val dao = catalog.invoke(null)
@@ -101,7 +122,7 @@ internal class ReaderCatalogHost(private val loader: ClassLoader) {
         }
     }
 
-    // 只提交一个已授权章节。观察原队列中的任务实例，避免占用导出和宿主共用的 oncomplete。
+    // 仅提交已授权章节的明确 ID。观察原队列中的任务实例，避免占用导出和宿主共用的 oncomplete。
     private val downloads by lazy { Downloads(loader) }
 
     // 371 的购买页按 bookid 接收单例下载事件。仅在同书购买窗口实际可见时让行。
@@ -115,7 +136,12 @@ internal class ReaderCatalogHost(private val loader: ClassLoader) {
     }
 
     fun download(bookId: String, chapterId: String, account: String, storageId: String): () -> Boolean =
-        downloads.enqueue(bookId, chapterId) { accountId() == account && canDownload(storageId) }
+        downloadChapters(bookId, listOf(chapterId), account, storageId)
+
+    fun downloadChapters(bookId: String, ids: List<String>, account: String, storageId: String): () -> Boolean {
+        require(ids.isNotEmpty() && ids.none { it.isBlank() })
+        return downloads.enqueue(bookId, ids) { accountId() == account && canDownload(storageId) }
+    }
 
     private class Downloads(loader: ClassLoader) {
         private val type = loader.loadClass(CiweiMaoClasses.BUY_DOWN_THREAD)
@@ -123,13 +149,13 @@ internal class ReaderCatalogHost(private val loader: ClassLoader) {
         private val queue = type.getMethod("getDownMap")
         private val enqueue = type.getMethod("downList", String::class.java, List::class.java, String::class.java)
 
-        fun enqueue(bookId: String, chapterId: String, sameAccount: () -> Boolean): () -> Boolean {
+        fun enqueue(bookId: String, ids: List<String>, sameAccount: () -> Boolean): () -> Boolean {
             val thread = instance.invoke(null)
             val map = queue.invoke(thread) as Map<*, *>
             val task = synchronized(map) {
                 check(!map.containsKey(bookId)) { "本书已有下载任务，请稍后重试" }
                 check(sameAccount()) { "阅读账号已切换" }
-                enqueue.invoke(thread, bookId, arrayListOf(chapterId), null)
+                enqueue.invoke(thread, bookId, ArrayList(ids), null)
                 map[bookId]
             }
             return { task != null && synchronized(map) { map[bookId] === task } }

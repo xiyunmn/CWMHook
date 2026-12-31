@@ -165,6 +165,8 @@ internal object SettingsBackup {
                 bookDetailBlur = fields.flag("bookDetailBlur", bookDetailBlur),
                 classicBookDetailTags = fields.flag("classicBookDetailTags", classicBookDetailTags),
                 advancedSearch = fields.flag("advancedSearch", advancedSearch),
+                fullTextSearch = fields.flag("fullTextSearch", fullTextSearch),
+                searchAutoDownload = fields.flag("searchAutoDownload", searchAutoDownload),
                 listening = fields.flag("listening", listening),
                 originalCover = fields.flag("originalCover", originalCover),
                 keepNightFollow = fields.flag("keepNightFollow", keepNightFollow),

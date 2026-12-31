@@ -7,6 +7,7 @@ import com.xiyunmn.cwmhook.feature.bottomtab.BottomTabFeature
 import com.xiyunmn.cwmhook.feature.bookdetail.BookDetailEnhanceFeature
 import com.xiyunmn.cwmhook.feature.bookshield.BookShieldFeature
 import com.xiyunmn.cwmhook.feature.chapterbackup.ChapterBackupFeature
+import com.xiyunmn.cwmhook.feature.fulltextsearch.FullTextSearchFeature
 import com.xiyunmn.cwmhook.feature.glassbar.GlassBarsFeature
 import com.xiyunmn.cwmhook.feature.library.LibraryActionsFeature
 import com.xiyunmn.cwmhook.feature.listening.ListeningFeature
@@ -46,6 +47,7 @@ internal object CiweiMaoHookPlanner {
             HookInstallEntry("shelfsearch", "书架搜索", ShelfSearchFeature::install, ShelfSearchFeature::retryDeferredHooks),
             HookInstallEntry("library", "标签搜索与存图", LibraryActionsFeature::install, LibraryActionsFeature::retryDeferredHooks),
             HookInstallEntry("advancedsearch", "高级搜索", AdvancedSearchFeature::install, AdvancedSearchFeature::retryDeferredHooks),
+            HookInstallEntry("fulltextsearch", "全文搜索", FullTextSearchFeature::install, FullTextSearchFeature::retryDeferredHooks),
             HookInstallEntry("listening", "第三方听书", ListeningFeature::install, ListeningFeature::retryDeferredHooks),
             HookInstallEntry("bookdetail", "书籍详情增强", BookDetailEnhanceFeature::install, BookDetailEnhanceFeature::retryDeferredHooks),
             HookInstallEntry(BookShieldFeature.ID, BookShieldFeature.LABEL, BookShieldFeature::install, BookShieldFeature::retry),

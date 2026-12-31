@@ -9,6 +9,8 @@ data class LibraryToolsConfig(
     val bookDetailBlur: Boolean = false,
     val classicBookDetailTags: Boolean = false,
     val advancedSearch: Boolean = false,
+    val fullTextSearch: Boolean = false,
+    val searchAutoDownload: Boolean = false,
     val listening: Boolean = false,
     val originalCover: Boolean = false,
     val keepNightFollow: Boolean = true,
@@ -22,6 +24,8 @@ object LibraryToolsConfigStore {
     private const val BOOK_DETAIL_BLUR = "book_detail_blur"
     private const val CLASSIC_BOOK_DETAIL_TAGS = "classic_book_detail_tags"
     private const val ADVANCED_SEARCH = "advanced_search"
+    private const val FULL_TEXT_SEARCH = "full_text_search"
+    private const val SEARCH_AUTO_DOWNLOAD = "search_auto_download"
     private const val LISTENING = "listening"
     private const val ORIGINAL_COVER = "original_cover"
     private const val KEEP_NIGHT_FOLLOW = "keep_night_follow"
@@ -39,6 +43,8 @@ object LibraryToolsConfigStore {
             bookDetailBlur = prefs.getBoolean(BOOK_DETAIL_BLUR, false),
             classicBookDetailTags = prefs.getBoolean(CLASSIC_BOOK_DETAIL_TAGS, false),
             advancedSearch = prefs.getBoolean(ADVANCED_SEARCH, false),
+            fullTextSearch = prefs.getBoolean(FULL_TEXT_SEARCH, false),
+            searchAutoDownload = prefs.getBoolean(SEARCH_AUTO_DOWNLOAD, false),
             listening = prefs.getBoolean(LISTENING, false),
             originalCover = prefs.getBoolean(ORIGINAL_COVER, false),
             keepNightFollow = prefs.getBoolean(KEEP_NIGHT_FOLLOW, true),
@@ -54,6 +60,8 @@ object LibraryToolsConfigStore {
             .putBoolean(BOOK_DETAIL_BLUR, config.bookDetailBlur)
             .putBoolean(CLASSIC_BOOK_DETAIL_TAGS, config.classicBookDetailTags)
             .putBoolean(ADVANCED_SEARCH, config.advancedSearch)
+            .putBoolean(FULL_TEXT_SEARCH, config.fullTextSearch)
+            .putBoolean(SEARCH_AUTO_DOWNLOAD, config.searchAutoDownload)
             .putBoolean(LISTENING, config.listening)
             .putBoolean(ORIGINAL_COVER, config.originalCover)
             .putBoolean(KEEP_NIGHT_FOLLOW, config.keepNightFollow)

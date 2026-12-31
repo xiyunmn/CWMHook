@@ -66,7 +66,9 @@ class SettingsBackupTest {
             chapterBackup = original.chapterBackup.copy(
                 enabled = true, unlocked = true, includeIllustrations = false, exportTreeUri = "content://source/private",
             ),
-            libraryTools = original.libraryTools.copy(advancedSearch = true, listening = true),
+            libraryTools = original.libraryTools.copy(
+                advancedSearch = true, listening = true, fullTextSearch = true, searchAutoDownload = true,
+            ),
         )
         val target = original.copy(
             broadcastEnabled = false,

@@ -15,6 +15,7 @@ import com.xiyunmn.cwmhook.feature.autosignin.AutoSignInFeature
 import com.xiyunmn.cwmhook.feature.bookdetail.BookDetailEnhanceFeature
 import com.xiyunmn.cwmhook.feature.bottomtab.BottomTabFeature
 import com.xiyunmn.cwmhook.feature.chapterbackup.ChapterBackupFeature
+import com.xiyunmn.cwmhook.feature.fulltextsearch.FullTextSearchFeature
 import com.xiyunmn.cwmhook.feature.glassbar.GlassBarsFeature
 import com.xiyunmn.cwmhook.feature.library.LibraryActionsFeature
 import com.xiyunmn.cwmhook.feature.listening.ListeningFeature
@@ -291,6 +292,9 @@ object ModuleSettingsFeature {
         if (before.keepNightFollow != after.keepNightFollow) ThemeColorFeature.enabled = after.keepNightFollow
         if (before.advancedSearch != after.advancedSearch) applySetting("advanced search") {
             AdvancedSearchFeature.applyRuntimeConfig()
+        }
+        if (before.fullTextSearch != after.fullTextSearch || before.searchAutoDownload != after.searchAutoDownload) {
+            applySetting("full text search") { FullTextSearchFeature.close() }
         }
         if (before.listening != after.listening) applySetting("listening") {
             ListeningFeature.applyRuntimeConfig(activity)

@@ -4,24 +4,16 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import android.util.Base64
 import com.xiyunmn.cwmhook.config.chapterbackup.ChapterBackupConfig
 import com.xiyunmn.cwmhook.config.chapterbackup.ChapterBackupConfigStore
 import com.xiyunmn.cwmhook.core.logging.ModuleFileLogger
 import com.xiyunmn.cwmhook.core.runtime.HookDiagnostics
 import com.xiyunmn.cwmhook.host.CiweiMaoClasses
-import java.io.File
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
 import java.lang.reflect.Proxy
-import java.nio.charset.StandardCharsets
-import java.security.MessageDigest
 import java.util.ArrayList
 import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicBoolean
-import javax.crypto.Cipher
-import javax.crypto.spec.IvParameterSpec
-import javax.crypto.spec.SecretKeySpec
 
 internal class ChapterBackupExporter(
     private val classLoader: ClassLoader,
@@ -51,6 +43,7 @@ internal class ChapterBackupExporter(
         }
     }
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val access = ChapterAccess(classLoader, logTag)
     private val operations = Operations()
 
     /** 目录读取与导出共用热重载计数。用每次导出的回调实例识别重复、过期的终结通知。 */
@@ -165,7 +158,7 @@ internal class ChapterBackupExporter(
                 return@startExport
             }
             val posted = mainHandler.post {
-                runHostDownloadPreflight(appContext, readerId, tracked::onFailure) {
+                access.runHostDownloadPreflight(appContext, readerId, tracked::onFailure) {
                     startHostDownload(book.bookId, readerId, pending, downloadType, tracked, ::writeCached)
                 }
             }
@@ -226,7 +219,7 @@ internal class ChapterBackupExporter(
 
             override fun onFailure(message: String) = finish {
                 val reason = when {
-                    message == ACCOUNT_CHANGED -> "登录状态变化"
+                    message == ChapterAccess.ACCOUNT_CHANGED -> "登录状态变化"
                     message.contains("超时") -> "请求超时"
                     message.contains("不可导出") -> "章节不可导出"
                     message.contains("缓存") -> "缓存不可用"
@@ -267,13 +260,9 @@ internal class ChapterBackupExporter(
 
     private fun checkedReader(selected: List<ChapterBackupCandidate>): String {
         val readerId = selected.first().readerId
-        check(selected.all { it.readerId == readerId }) { ACCOUNT_CHANGED }
-        checkReader(readerId)
+        check(selected.all { it.readerId == readerId }) { ChapterAccess.ACCOUNT_CHANGED }
+        access.checkReader(readerId)
         return readerId
-    }
-
-    private fun checkReader(readerId: String) {
-        check(currentReaderId() == readerId) { ACCOUNT_CHANGED }
     }
 
     private fun currentBlockedCount(
@@ -284,7 +273,7 @@ internal class ChapterBackupExporter(
     ): Int {
         return runCatching {
             selected.count { candidate ->
-                !isChapterCached(context, book.bookId, candidate.chapterId, readerId) && !candidate.authorized
+                !access.isChapterCached(context, book.bookId, candidate.chapterId, readerId) && !candidate.authorized
             }
         }.getOrElse { throwable ->
             ModuleFileLogger.w(logTag, "Failed to recheck blocked chapters before export", throwable)
@@ -301,7 +290,7 @@ internal class ChapterBackupExporter(
         return runCatching {
             selected
                 .filter { candidate ->
-                    !isChapterCached(context, book.bookId, candidate.chapterId, readerId) && candidate.authorized
+                    !access.isChapterCached(context, book.bookId, candidate.chapterId, readerId) && candidate.authorized
                 }
                 .map { it.chapterId }
         }.getOrElse { throwable ->
@@ -309,60 +298,6 @@ internal class ChapterBackupExporter(
             selected
                 .filter { !it.cached && it.authorized }
                 .map { it.chapterId }
-        }
-    }
-
-    // 朗读复用原生预检，取消只撤销本次回调，不触碰宿主队列或导出任务。
-    internal fun runHostDownloadPreflight(
-        context: Context,
-        readerId: String,
-        onFailure: (String) -> Unit,
-        onSuccess: () -> Unit,
-    ): () -> Unit {
-        // 371 的 getC 在断网时同步调用 resultNullCallback，网络结果则投递给主线程。
-        // 预检和实际下载分别终结，超时后到达的成功回调不能再启动下载。
-        val completed = AtomicBoolean()
-        val success = Runnable { onSuccess() }
-        val timeout = Runnable {
-            if (completed.compareAndSet(false, true)) onFailure("下载前检查超时，请稍后重试")
-        }
-        fun complete(error: String?) {
-            if (!completed.compareAndSet(false, true)) return
-            mainHandler.removeCallbacks(timeout)
-            if (error != null) {
-                onFailure(error)
-            } else if (!mainHandler.post(success)) {
-                onFailure("无法提交章节下载")
-            }
-        }
-        try {
-            checkReader(readerId)
-            val taskClass = Class.forName(CiweiMaoClasses.CHECK_DOWN_TASK, false, classLoader)
-            val base = Class.forName(CiweiMaoClasses.BASE_TASK_NEW, false, classLoader)
-            val task = taskClass.getConstructor(Context::class.java).newInstance(context)
-            fun bind(name: String, methodName: String, result: (Any?) -> String?) {
-                val type = Class.forName(base.name + "$" + name, false, classLoader)
-                val proxy = Proxy.newProxyInstance(classLoader, arrayOf(type)) { _, method, args ->
-                    if (method.name == methodName) complete(result(args?.firstOrNull()))
-                    null
-                }
-                base.getMethod("set$name", type).invoke(task, proxy)
-            }
-            bind("AsyncTaskSuccessCallback", "successCallback") { if (it == null) "下载前检查结果为空" else null }
-            bind("AsyncTaskFailCallback", "failCallback") {
-                it?.stringMethod("getMessage")?.takeIf(String::isNotBlank) ?: "下载前检查失败"
-            }
-            bind("AsyncTaskResultNullCallback", "resultNullCallback") { "下载前检查失败，请检查网络连接" }
-            check(mainHandler.postDelayed(timeout, PREFLIGHT_TIMEOUT_MS))
-            base.getMethod("execute", Array<Any>::class.java).invoke(task, emptyArray<Any>())
-        } catch (failure: Throwable) {
-            ModuleFileLogger.e(logTag, "Host download preflight failed", failure)
-            complete(failure.message ?: "下载前检查失败")
-        }
-        return {
-            completed.set(true)
-            mainHandler.removeCallbacks(timeout)
-            mainHandler.removeCallbacks(success)
         }
     }
 
@@ -395,7 +330,7 @@ internal class ChapterBackupExporter(
         }
         timeout = Runnable { finish(timedOut = true) }
         try {
-            checkReader(readerId)
+            access.checkReader(readerId)
             val downThreadClass = Class.forName(CiweiMaoClasses.BUY_DOWN_THREAD, false, classLoader)
             val instance = downThreadClass.getMethod("getIntance").invoke(null)
             val downloads = downThreadClass.getMethod("getDownMap").invoke(instance) as Map<*, *>
@@ -411,7 +346,7 @@ internal class ChapterBackupExporter(
                     mainHandler.post {
                         if (completed) return@post
                         try {
-                            checkReader(readerId)
+                            access.checkReader(readerId)
                             callback.onDownloadProgress(progress)
                             // onFail 也按批次累计进度，达到 100% 后沿用已有缓存的导出规则。
                             if (progress >= 100) finish()
@@ -456,12 +391,12 @@ internal class ChapterBackupExporter(
         context: Context,
         book: ChapterBackupBook,
     ): List<ChapterBackupCandidate> {
-        val readerId = currentReaderId()
+        val readerId = access.currentReaderId()
         val divisions = divisionNames(book.bookId)
         return catalogChapters(book.bookId).mapNotNull { chapterInfo ->
             val chapterId = chapterInfo.stringMethod("getChapter_id")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
             val divisionId = chapterInfo.stringMethod("getDivision_id")
-            val authorized = hasAuth(book.bookId, chapterId)
+            val authorized = access.hasAuth(book.bookId, chapterId)
             ChapterBackupCandidate(
                 readerId = readerId,
                 chapterId = chapterId,
@@ -470,9 +405,9 @@ internal class ChapterBackupExporter(
                 divisionId = divisionId,
                 divisionTitle = divisionId?.let { divisions[it] } ?: "作品相关",
                 authorized = authorized,
-                cached = isChapterCached(context, book.bookId, chapterId, readerId),
+                cached = access.isChapterCached(context, book.bookId, chapterId, readerId),
             )
-        }.also { checkReader(readerId) }.sortedWith(compareBy<ChapterBackupCandidate> { it.index < 0 }.thenBy { it.index })
+        }.also { access.checkReader(readerId) }.sortedWith(compareBy<ChapterBackupCandidate> { it.index < 0 }.thenBy { it.index })
     }
 
     private fun exportSelectedChaptersOnWorker(
@@ -492,7 +427,7 @@ internal class ChapterBackupExporter(
         )
         var skipped = 0
         val chapters = selected.mapNotNull { candidate ->
-            val content = readCachedContent(context, book.bookId, candidate.chapterId, readerId)
+            val content = access.readCachedContent(context, book.bookId, candidate.chapterId, readerId)
             if (content == null) {
                 skipped += 1
                 return@mapNotNull null
@@ -508,12 +443,12 @@ internal class ChapterBackupExporter(
         if (chapters.isEmpty()) {
             error("没有可导出的已缓存章节")
         }
-        checkReader(readerId)
+        access.checkReader(readerId)
         ModuleFileLogger.i(logTag, "已读取 ${chapters.size} 章，跳过 $skipped 章，开始写入 ${format.displayName}")
         val missingIllustrations = destination.writeBookBackup(
             book, chapters, effectiveNaming, format, config.includeIllustrations,
         ) {
-            checkReader(readerId)
+            access.checkReader(readerId)
         }
         return ChapterBackupResult(
             chapterCount = chapters.size,
@@ -521,56 +456,6 @@ internal class ChapterBackupExporter(
             outputLabel = destination.pathLabel(listOf(effectiveNaming.directoryName)),
             missingIllustrations = missingIllustrations,
         )
-    }
-
-    /** 调用方在工作线程按当前目录核实授权。付费章仅接受与当前账号配对的缓存。 */
-    internal fun readForListening(
-        context: Context,
-        bookId: String,
-        chapterId: String,
-        readerId: String?,
-        paid: Boolean,
-    ): String? {
-        if (readerId != null) checkReader(readerId)
-        if (!hasAuth(bookId, chapterId)) return null
-        if (readerId == null) {
-            if (paid) return null
-            val file = hostFile("getDownloadingPathG", bookId, chapterId) ?: return null
-            return file.takeIf { it.isFile }?.readText(StandardCharsets.UTF_8)?.takeIf { it.isNotBlank() }
-        }
-        return readCachedContent(context, bookId, chapterId, readerId, allowShared = !paid)
-    }
-
-    private fun readCachedContent(
-        context: Context,
-        bookId: String,
-        chapterId: String,
-        readerId: String,
-        allowShared: Boolean = true,
-    ): String? {
-        val paths = chapterCachePaths(context, bookId, chapterId, readerId)
-        val gzipFile = paths.gzipFile
-        if (allowShared && gzipFile.exists()) {
-            return gzipFile.readText(StandardCharsets.UTF_8).takeIf { it.isNotBlank() }
-        }
-
-        val textFile = paths.textFile
-        val keyFile = paths.keyFile
-        if (!textFile.exists() || !keyFile.exists()) {
-            return null
-        }
-        val cipherText = textFile.readText(StandardCharsets.UTF_8)
-        val key = keyFile.readText(StandardCharsets.UTF_8)
-        return runCatching { decrypt(cipherText, key).takeIf { it.isNotBlank() } }
-            .getOrElse { throwable ->
-                ModuleFileLogger.w(logTag, "Failed to read chapter cache: ${throwable.javaClass.simpleName}")
-                null
-            }
-    }
-
-    private fun isChapterCached(context: Context, bookId: String, chapterId: String, readerId: String): Boolean {
-        val paths = chapterCachePaths(context, bookId, chapterId, readerId)
-        return paths.gzipFile.exists() || (paths.textFile.exists() && paths.keyFile.exists())
     }
 
     private fun catalogChapters(bookId: String): List<Any> {
@@ -598,102 +483,13 @@ internal class ChapterBackupExporter(
         }
     }
 
-    private fun hasAuth(bookId: String, chapterId: String): Boolean {
-        return runCatching {
-            val daoFactory = Class.forName(CiweiMaoClasses.DAO_FACTORY, false, classLoader)
-            val catalogDao = daoFactory.getMethod("getCatalogdao").invoke(null) ?: return false
-            val auth = catalogDao.javaClass.getMethod("hasAuth", String::class.java, String::class.java)
-                .invoke(catalogDao, bookId, chapterId) as? Int
-            auth == 1
-        }.getOrElse { throwable ->
-            ModuleFileLogger.w(logTag, "Failed to read chapter auth", throwable)
-            false
-        }
-    }
-
-    private fun decrypt(cipherText: String, key: String): String {
-        val keyBytes = MessageDigest.getInstance("SHA-256")
-            .digest(key.toByteArray(StandardCharsets.UTF_8))
-        val cipher = Cipher.getInstance("AES/CBC/PKCS7Padding")
-        cipher.init(
-            Cipher.DECRYPT_MODE,
-            SecretKeySpec(keyBytes, "AES"),
-            IvParameterSpec(ByteArray(AES_BLOCK_SIZE_BYTES)),
-        )
-        val encryptedBytes = Base64.decode(cipherText.toByteArray(StandardCharsets.UTF_8), Base64.DEFAULT)
-        return String(cipher.doFinal(encryptedBytes), StandardCharsets.UTF_8)
-    }
-
-    private fun currentReaderId(): String {
-        val userClass = Class.forName(CiweiMaoClasses.LOGINED_USER, false, classLoader)
-        val user = userClass.getMethod("getLoginedUser").invoke(null) ?: error(ACCOUNT_CHANGED)
-        val readerInfo = user.javaClass.getMethod("getReaderInfo").invoke(user) ?: error(ACCOUNT_CHANGED)
-        return readerInfo.stringMethod("getReader_id")?.takeIf { it.isNotBlank() } ?: error(ACCOUNT_CHANGED)
-    }
-
-    private fun chapterCachePaths(
-        context: Context,
-        bookId: String,
-        chapterId: String,
-        readerId: String,
-    ): ChapterCachePaths {
-        val bookDir = File(context.filesDir, "novelCiwei/reader/booksnew/$bookId")
-        val fallbackText = File(bookDir, "$chapterId.txt")
-        val fallbackGzip = File(bookDir, "${chapterId}gz.txt")
-        val fallbackKey = File(context.filesDir, "Yrhlcsy8/${readerChapterKey(chapterId, readerId)}")
-        return ChapterCachePaths(
-            textFile = hostFile("getDownloadingPath", bookId, chapterId) ?: fallbackText,
-            gzipFile = hostFile("getDownloadingPathG", bookId, chapterId) ?: fallbackGzip,
-            keyFile = hostKeyFile(chapterId, readerId) ?: fallbackKey,
-        )
-    }
-
-    private fun hostFile(methodName: String, bookId: String, chapterId: String): File? {
-        return runCatching {
-            val downThreadClass = Class.forName(CiweiMaoClasses.BUY_DOWN_THREAD, false, classLoader)
-            downThreadClass.getDeclaredMethod(methodName, String::class.java, String::class.java)
-                .also { it.isAccessible = true }
-                .invoke(null, bookId, chapterId) as? String
-        }.getOrNull()?.let(::File)
-    }
-
-    private fun hostKeyFile(chapterId: String, readerId: String): File? {
-        return runCatching {
-            val downThreadClass = Class.forName(CiweiMaoClasses.BUY_DOWN_THREAD, false, classLoader)
-            downThreadClass.getDeclaredMethod("g1", String::class.java)
-                .also { it.isAccessible = true }
-                .invoke(null, readerChapterKey(chapterId, readerId)) as? String
-        }.getOrNull()?.let(::File)
-    }
-
-    private fun readerChapterKey(chapterId: String, readerId: String): String {
-        return runCatching {
-            val base64Class = Class.forName(CiweiMaoClasses.BASE64_HELPER, false, classLoader)
-            base64Class.getMethod("b1", String::class.java)
-                .invoke(null, "$chapterId$readerId") as? String
-        }.getOrNull() ?: android.util.Base64.encodeToString(
-            "$chapterId$readerId".toByteArray(StandardCharsets.UTF_8),
-            android.util.Base64.DEFAULT,
-        ).trim()
-    }
-
     private fun requireEnabled(config: ChapterBackupConfig) {
         if (!config.enabled) {
             error("章节导出未启用")
         }
     }
 
-    private data class ChapterCachePaths(
-        val textFile: File,
-        val gzipFile: File,
-        val keyFile: File,
-    )
-
     private companion object {
-        const val AES_BLOCK_SIZE_BYTES = 16
-        const val ACCOUNT_CHANGED = "登录账号已变化，请重新打开导出页面"
-        // CheckDownTask 与 SignTask 同走 371 的 getC，请求排队和连接共用这个等待上限。
-        const val PREFLIGHT_TIMEOUT_MS = 330_000L
         const val DOWNLOAD_TIMEOUT_MS = 5 * 60 * 1000L
         const val EXPORT_AFTER_DOWNLOAD_DELAY_MS = 350L
     }

@@ -85,6 +85,7 @@ internal class ReaderPageHost(loader: ClassLoader, val catalog: ReaderCatalogHos
         val chapter: ReaderCatalogHost.Chapter,
         val layout: Layout,
         val offset: Int,
+        val rowTop: Int?,
     )
 
     private var lastLayout: Layout? = null
@@ -123,6 +124,7 @@ internal class ReaderPageHost(loader: ClassLoader, val catalog: ReaderCatalogHos
 
     fun scrolling(activity: Activity) = mode.get(activity) == "6"
     fun busy(activity: Activity) = loading.getBoolean(activity)
+    fun displayed(activity: Activity) = page(activity)?.let { displayedPage.invoke(it) }
     fun page(activity: Activity) = pageView.get(activity) as? View
     fun displays(view: View, layout: Layout, line: Line) =
         displayedPage.invoke(view) === layout.source[line.page]
@@ -152,6 +154,7 @@ internal class ReaderPageHost(loader: ClassLoader, val catalog: ReaderCatalogHos
         val id = bookId(activity) ?: return null
         val list = chapters.get(activity) as? List<*> ?: return null
         val visible: Any
+        var rowTop: Int? = null
         val chapter: Any
         val line: Line
         val layout: Layout
@@ -168,6 +171,7 @@ internal class ReaderPageHost(loader: ClassLoader, val catalog: ReaderCatalogHos
             chapter = list.getOrNull(chapterIndex.getInt(visible)) ?: return null
             layout = layout(activity, catalog.idOf(chapter)) as? Layout ?: return null
             line = layout.lines.firstOrNull { it.item === visible } ?: return null
+            rowTop = row(scroll, rowOf(scroll, line))?.top?.minus(this.list(scroll).paddingTop)
         } else {
             // 取消仿真翻页时，宿主先恢复索引，PageView 仍可能保留预览位图的第二页。
             val page = pageIndex(activity)
@@ -182,7 +186,7 @@ internal class ReaderPageHost(loader: ClassLoader, val catalog: ReaderCatalogHos
         }
         val entry = catalog.describe(chapter, id, account)
         if (!entry.readable) return null
-        return Position(id, bookTitle.invoke(info) as? String ?: "", cover.invoke(info) as? String, entry, layout, line.start)
+        return Position(id, bookTitle.invoke(info) as? String ?: "", cover.invoke(info) as? String, entry, layout, line.start, rowTop)
     }
 
     // 371 的滚动模式会跨章拼接同一批 Item，Activity.pageList 此时可能仍指向上一章。
