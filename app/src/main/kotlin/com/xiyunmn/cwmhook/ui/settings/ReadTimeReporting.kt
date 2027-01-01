@@ -32,7 +32,7 @@ import com.xiyunmn.cwmhook.core.compose.ModuleOverlayDialog
 import com.xiyunmn.cwmhook.core.compose.ModulePickerScope
 import com.xiyunmn.cwmhook.core.compose.cancelMovedTaps
 import com.xiyunmn.cwmhook.feature.readtime.ManualNovel
-import com.xiyunmn.cwmhook.feature.readtime.ManualReport
+import com.xiyunmn.cwmhook.feature.readtime.ReportRequest
 import com.xiyunmn.cwmhook.feature.readtime.ReadTimeFeature
 import com.xiyunmn.cwmhook.feature.readtime.ReadTimeSnapshot
 import com.xiyunmn.cwmhook.feature.readtime.ReadingBook
@@ -63,7 +63,7 @@ internal fun ManualReportForm(
     val book = editor.library.selected
     val minutes = editor.minutes.toIntOrNull()?.takeIf { it in 1..1440 }
     var timePicker by remember { mutableStateOf(false) }
-    var preview by remember { mutableStateOf<ManualReport?>(null) }
+    var preview by remember { mutableStateOf<ReportRequest?>(null) }
     val canSubmit = data.active && data.available && !data.busy && !editor.saving && !editor.writingBooks
     fun choose() {
         focus.clearFocus()
@@ -82,7 +82,7 @@ internal fun ManualReportForm(
                         modifier = Modifier.cancelMovedTaps(), insideMargin = settingsRowInsets,
                         onClick = ::choose,
                         endActions = {
-                            Text(stringResource(R.string.read_time_change), style = COUITheme.textStyles.bodyM,
+                            Text(stringResource(R.string.read_time_change), style = COUITheme.textStyles.bodyS,
                                 color = COUITheme.colorScheme.labelSecondary)
                             Icon(COUIIcons.Basic.ArrowRight, null, tint = COUITheme.colorScheme.labelTertiary)
                         },
@@ -110,7 +110,7 @@ internal fun ManualReportForm(
                 focus.clearFocus()
                 if (minutes != null && book != null && preview == null) {
                     val end = editor.end ?: (System.currentTimeMillis() / 1000 * 1000)
-                    preview = ManualReport(ReadingBook(data.account, book.id, book.title), minutes, end)
+                    preview = ReportRequest(ReadingBook(data.account, book.id, book.title), minutes * 60, end)
                 }
             },
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 12.dp).cancelMovedTaps(),
@@ -260,7 +260,7 @@ private fun ConfirmReport(
     activity: Activity,
     covers: ShelfCoverLoader,
     book: ManualNovel,
-    input: ManualReport,
+    input: ReportRequest,
     data: ReadTimeSnapshot,
     canSubmit: Boolean,
     close: () -> Unit,
@@ -286,7 +286,7 @@ private fun ConfirmReport(
                 BasicComponent(
                     title = stringResource(R.string.read_time_duration), insideMargin = settingsRowInsets,
                     endActions = {
-                        Text(stringResource(R.string.read_time_minute_count, input.minutes),
+                        Text(stringResource(R.string.read_time_minute_count, input.seconds / 60),
                             color = COUITheme.colorScheme.labelPrimary, style = COUITheme.textStyles.bodyM)
                     },
                 )

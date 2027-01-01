@@ -11,7 +11,7 @@ import java.io.File
 
 /** 只由本代的串行后台队列访问。宿主的 readTimes 由宿主独占。 */
 internal class ReadTimeStore(context: Context) : SQLiteOpenHelper(
-    context, File(context.noBackupFilesDir, "cwmhook_readtime.db").path, null, 4,
+    context, File(context.noBackupFilesDir, "cwmhook_readtime.db").path, null, 5,
 ) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -38,7 +38,7 @@ internal class ReadTimeStore(context: Context) : SQLiteOpenHelper(
         db.execSQL(
             """CREATE TABLE preferences(
                 account TEXT PRIMARY KEY, automatic INTEGER NOT NULL, minutes INTEGER NOT NULL,
-                library TEXT, since_ms INTEGER NOT NULL)"""
+                library TEXT, since_ms INTEGER NOT NULL, paused_until INTEGER NOT NULL DEFAULT 0)"""
         )
     }
 
@@ -71,6 +71,8 @@ internal class ReadTimeStore(context: Context) : SQLiteOpenHelper(
                 }
             }
             db.execSQL("DROP TABLE old_preferences")
+        } else if (oldVersion == 4) {
+            db.execSQL("ALTER TABLE preferences ADD COLUMN paused_until INTEGER NOT NULL DEFAULT 0")
         }
     }
 
@@ -84,7 +86,7 @@ internal class ReadTimeStore(context: Context) : SQLiteOpenHelper(
     private fun prune(db: SQLiteDatabase, period: ReadingPeriod) {
         db.delete("reports", "hidden=1 AND end_ms<=?", arrayOf(period.today.toString()))
         db.delete("intervals", "end_ms<=?", arrayOf(period.oldest.toString()))
-        db.delete("reports", "end_ms<=? AND state NOT IN ('READY','QUEUED','SENDING','UNKNOWN')",
+        db.delete("reports", "end_ms<=? AND state NOT IN ('QUEUED','SENDING','UNKNOWN')",
             arrayOf(period.oldest.toString()))
         prunedUntil = period.tomorrow
     }
@@ -116,16 +118,17 @@ internal class ReadTimeStore(context: Context) : SQLiteOpenHelper(
     fun saveOptions(account: String, automatic: Boolean, minutes: Int) = transaction { db ->
         begin(account, System.currentTimeMillis())
         db.execSQL(
-            "UPDATE preferences SET automatic=?,minutes=? WHERE account=?",
+            """UPDATE preferences SET automatic=?,minutes=?,
+                paused_until=CASE WHEN automatic=0 THEN 0 ELSE paused_until END WHERE account=?""",
             arrayOf<Any>(if (automatic) 1 else 0, minutes, account),
         )
     }
 
     fun options(account: String): ReadTimeOptions = readableDatabase.rawQuery(
-        "SELECT automatic,minutes,library FROM preferences WHERE account=?", arrayOf(account),
+        "SELECT automatic,minutes,library,paused_until FROM preferences WHERE account=?", arrayOf(account),
     ).use { rows ->
         if (!rows.moveToFirst()) ReadTimeOptions()
-        else ReadTimeOptions(rows.getInt(0) == 1, rows.getInt(1), ReportLibrary.decode(rows.getString(2)))
+        else ReadTimeOptions(rows.getInt(0) == 1, rows.getInt(1), ReportLibrary.decode(rows.getString(2)), rows.getLong(3))
     }
 
     fun clear(account: String, now: Long) = transaction { db ->
@@ -166,29 +169,6 @@ internal class ReadTimeStore(context: Context) : SQLiteOpenHelper(
         }
     }
 
-    fun ready(parts: List<ReadingInterval>) = transaction { db ->
-        for (part in parts) {
-            val seconds = ((part.end - part.start) / 1000).toInt()
-            if (seconds <= 0 || part.kind != ReadKind.NOVEL) continue
-            val end = part.end / 1000 * 1000
-            val start = end - seconds * 1000L
-            val args = arrayOf(part.book.account, part.book.id, end.toString(), start.toString())
-            val overlap = db.rawQuery(
-                "SELECT 1 FROM reports WHERE account=? AND book=? AND start_ms<? AND end_ms>? LIMIT 1", args
-            ).use { it.moveToFirst() }
-            if (!overlap) insertReady(db, part.book, start, end)
-        }
-    }
-
-    private fun insertReady(db: SQLiteDatabase, book: ReadingBook, start: Long, end: Long) {
-        if (end <= start) return
-        db.insertOrThrow("reports", null, values(book, ReadKind.NOVEL, start, end).apply {
-            put("seconds", (end - start) / 1000)
-            put("source", ReportSource.MANUAL.name)
-            put("state", ReportState.READY.name)
-        })
-    }
-
     fun hostStart(event: HostSubmission, now: Long): Long? = transaction { db ->
         val book = event.book
         val start = event.end - event.seconds * 1000L
@@ -203,10 +183,6 @@ internal class ReadTimeStore(context: Context) : SQLiteOpenHelper(
             db.execSQL("UPDATE reports SET state='SENDING', source='RETRY', sent_ms=? WHERE id=?", arrayOf(now, id))
             return@transaction id
         }
-        if (event.kind == ReadKind.NOVEL) {
-            db.delete("reports", "account=? AND book=? AND state='READY' AND start_ms<? AND end_ms>?",
-                arrayOf(book.account, book.id, event.end.toString(), start.toString()))
-        }
         db.insertOrThrow("reports", null, values(book, event.kind, start, event.end).apply {
             put("seconds", event.seconds)
             put("source", ReportSource.HOST.name)
@@ -215,72 +191,52 @@ internal class ReadTimeStore(context: Context) : SQLiteOpenHelper(
         })
     }
 
-    /** 与预览分开复核，包含清空历史后仍保留的当日占用及宿主补传。 */
-    fun claimManual(input: ManualReport, now: Long): ReadingReport? = transaction { db ->
-        val account = input.book.account
-        if (!input.validAt(now) || options(account).library.selected?.id != input.book.id) return@transaction null
-        if (reports(account, input.start).any(input::conflictsWith)) return@transaction null
-        val id = db.insertOrThrow("reports", null, values(input.book, ReadKind.NOVEL, input.start, input.end).apply {
-            put("seconds", input.minutes * 60)
-            put("source", ReportSource.MANUAL.name)
-            put("state", ReportState.SENDING.name)
-            put("sent_ms", now)
-        })
-        ReadingReport(id, input.book, input.start, input.end, input.minutes * 60,
-            ReportSource.MANUAL, ReportState.SENDING, sentAt = now)
-    }
+    data class Claim(val row: ReadingReport? = null, val nextCheckAt: Long? = null)
 
-    fun cancelManual(id: Long) {
-        writableDatabase.delete("reports", "id=? AND source='MANUAL' AND state='SENDING'", arrayOf(id.toString()))
-    }
-
-    // 已确认的手动区间不能再次自动补足。未知结果先暂停自动补足，收到明确回执后再结算。
-    fun finishManual(row: ReadingReport, state: ReportState, code: Int?, tip: String) = transaction { db ->
-        finish(row.id, state, code, tip)
-        if (state != ReportState.SUCCESS) return@transaction
-        val candidates = db.rawQuery(
-            """SELECT account,book,title,start_ms,end_ms,id FROM reports
-                WHERE account=? AND kind='NOVEL' AND state='READY' AND start_ms<? AND end_ms>?""",
-            arrayOf(row.book.account, row.end.toString(), row.start.toString()),
-        ).use { cursor ->
-            cursor.collect { getLong(5) to ReadingInterval(book(), ReadKind.NOVEL, getLong(3), getLong(4)) }
+    /** 书库、当日差额和区间占用在同一事务内复核，手动与自动均先占用再提交。 */
+    fun claimActive(account: String, manual: ReportRequest?, now: Long): Claim = transaction { db ->
+        val settings = options(account)
+        val period = ReadingPeriod(now)
+        if (manual == null && (!settings.automatic || settings.library.books.isEmpty())) return@transaction Claim()
+        val records = reports(account, manual?.start ?: period.today)
+        val request = manual ?: period.automatic(account, settings, records)
+        if (request == null) {
+            val blocked = settings.pausedUntil > now || period.waiting(records)
+            val met = period.totals(period.today, emptyList(), records).reportedSeconds >= settings.targetMinutes * 60L
+            val next = if (blocked || met) period.tomorrow else minOf(period.tomorrow, now + 60_000L)
+            return@transaction Claim(nextCheckAt = next)
         }
-        for ((id, part) in candidates) {
-            db.delete("reports", "id=?", arrayOf(id.toString()))
-            insertReady(db, part.book, part.start, row.start)
-            insertReady(db, part.book, row.end, part.end)
+        if (manual != null && (settings.library.selected?.id != manual.book.id || manual.seconds % 60 != 0)) {
+            return@transaction Claim()
         }
-    }
-
-    private fun superseded(db: SQLiteDatabase, row: ReadingReport): Boolean {
-        val args = arrayOf(row.book.account, row.book.id, row.id.toString(), row.end.toString(), row.start.toString())
-        val conflict = db.rawQuery(
-            """SELECT 1 FROM reports WHERE account=? AND book=? AND id<>? AND kind='NOVEL' AND state!='FAILED'
-                AND start_ms<? AND end_ms>? LIMIT 1""", args
-        ).use { it.moveToFirst() }
-        if (conflict) {
-            db.delete("reports", "id=? AND state IN ('READY','SENDING')", arrayOf(row.id.toString()))
+        if (request.book.account != account || !request.validAt(now) || records.any(request::conflictsWith)) {
+            return@transaction Claim()
         }
-        return conflict
-    }
-
-    fun claim(row: ReadingReport, source: ReportSource, now: Long): Boolean = transaction { db ->
-        if (superseded(db, row)) return@transaction false
-        val values = ContentValues().apply {
-            put("state", ReportState.SENDING.name)
-            put("sent_ms", now)
+        val source = if (manual == null) ReportSource.AUTO else ReportSource.MANUAL
+        val row = values(request.book, ReadKind.NOVEL, request.start, request.end).apply {
+            put("seconds", request.seconds)
             put("source", source.name)
+            put("state", ReportState.SENDING.name)
+            put("sent_ms", now)
         }
-        db.update(
-            "reports", values, "account=? AND id=? AND state='READY' AND kind='NOVEL'",
-            arrayOf(row.book.account, row.id.toString()),
-        ) == 1
+        val id = db.insertOrThrow("reports", null, row)
+        Claim(ReadingReport(id, request.book, request.start, request.end, request.seconds,
+            source, ReportState.SENDING, sentAt = now))
     }
 
-    fun release(row: ReadingReport) = transaction { db ->
-        if (!superseded(db, row)) {
-            db.execSQL("UPDATE reports SET state='READY',sent_ms=0,source=? WHERE id=? AND state='SENDING'",
-                arrayOf<Any>(row.source.name, row.id))
+    fun cancelActive(id: Long) {
+        writableDatabase.delete("reports", "id=? AND source IN ('MANUAL','AUTO') AND state='SENDING'", arrayOf(id.toString()))
+    }
+
+    fun finishActive(row: ReadingReport, state: ReportState, code: Int?, tip: String) = transaction { db ->
+        finish(row.id, state, code, tip)
+        if (state == ReportState.FAILED) {
+            // 明确拒绝后暂停当天的自动任务，关闭再开启可恢复。迟到回执只影响原账号、原日期。
+            val until = ReadingPeriod(row.sentAt).tomorrow
+            db.execSQL(
+                "UPDATE preferences SET paused_until=max(paused_until,?) WHERE account=? AND automatic=1",
+                arrayOf<Any>(until, row.book.account),
+            )
         }
     }
 
@@ -299,9 +255,10 @@ internal class ReadTimeStore(context: Context) : SQLiteOpenHelper(
 
     private fun Cursor.book() = ReadingBook(getString(0), getString(1), getString(2))
 
-    fun reports(account: String, from: Long, includeReady: Boolean = false): List<ReadingReport> = readableDatabase.rawQuery(
+    // 旧版 READY 是尚未发出的候选区间，真实阅读仍在 intervals 中。旧行按原有明细保留期清理。
+    private fun reports(account: String, from: Long): List<ReadingReport> = readableDatabase.rawQuery(
         """SELECT account,book,title,start_ms,end_ms,seconds,source,state,sent_ms,code,tip,id,kind,hidden
-            FROM reports WHERE account=? AND (end_ms>? ${if (includeReady) "OR state='READY'" else ""})
+            FROM reports WHERE account=? AND end_ms>? AND state!='READY'
             ORDER BY end_ms DESC, id DESC""",
         arrayOf(account, from.toString())
     ).use { cursor ->
@@ -327,7 +284,7 @@ internal class ReadTimeStore(context: Context) : SQLiteOpenHelper(
             cursor.collect { ReadingInterval(book(), ReadKind.valueOf(getString(3)), getLong(4), getLong(5)) }
         }
         val intervals = live.filter { it.book.account == account } + saved
-        val allReports = reports(account, period.oldest, includeReady = true)
+        val allReports = reports(account, period.oldest)
         val records = allReports.filterNot { it.hidden }
         val books = (intervals.filter { it.kind == ReadKind.NOVEL }.map { it.book } +
             records.filter { it.kind == ReadKind.NOVEL }.map { it.book }).distinctBy { it.id }

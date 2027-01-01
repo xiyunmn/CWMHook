@@ -96,7 +96,6 @@ private val ReportSource.label: Int
 
 private val ReportState.label: Int
     get() = when (this) {
-        ReportState.READY -> R.string.read_time_ready
         ReportState.SENDING -> R.string.read_time_sending
         ReportState.SUCCESS -> R.string.read_time_success
         ReportState.FAILED -> R.string.read_time_failed

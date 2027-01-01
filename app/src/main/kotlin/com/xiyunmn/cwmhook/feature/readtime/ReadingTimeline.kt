@@ -8,7 +8,7 @@ import java.time.temporal.TemporalAdjusters
 import kotlin.math.abs
 
 /** 统计按阅读发生日切片，原始记录只保留一份。 */
-internal class ReadingPeriod(now: Long, private val zone: ZoneId = ZoneId.systemDefault()) {
+internal class ReadingPeriod(private val now: Long, private val zone: ZoneId = ZoneId.systemDefault()) {
     private val date = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
     private fun LocalDate.start() = atStartOfDay(zone).toInstant().toEpochMilli()
 
@@ -76,23 +76,38 @@ internal class ReadingPeriod(now: Long, private val zone: ZoneId = ZoneId.system
             (it.state == ReportState.SENDING || it.state == ReportState.UNKNOWN)
     }
 
-    fun automatic(options: ReadTimeOptions, records: List<ReadingReport>): List<ReadingReport> {
-        val books = options.library.books
-        if (!options.automatic || options.targetMinutes !in 1..1440 || books.isEmpty()) return emptyList()
-        val current = records.filter { it.kind == ReadKind.NOVEL && it.end > today && it.start < tomorrow }
-        if (waiting(current)) return emptyList()
-        var left = options.targetMinutes * 60L - totals(today, emptyList(), current).reportedSeconds
-        if (left <= 0) return emptyList()
-        val order = books.mapIndexed { index, book -> book.id to index }.toMap()
-        val eligible = current.filter {
-            !it.hidden && it.state == ReportState.READY && it.book.id in order &&
-                it.start >= today && it.end <= tomorrow && it.seconds > 0
+    /** 优先用今天最近的完整空档。两个已上报区间之间的差额可分轮提交。 */
+    fun automatic(account: String, options: ReadTimeOptions, records: List<ReadingReport>): ReportRequest? {
+        if (!options.automatic || options.targetMinutes !in 1..1440 || options.pausedUntil > now) return null
+        val novel = options.library.books.firstOrNull { it.id.isNotBlank() && it.id != "0" } ?: return null
+        val current = records.filter {
+            it.book.account == account && it.kind == ReadKind.NOVEL && it.end > today && it.start < tomorrow
         }
-        return eligible.sortedWith(compareBy({ order.getValue(it.book.id) }, { it.start })).filter {
-            val fits = it.seconds <= left
-            if (fits) left -= it.seconds
-            fits
+        if (waiting(current)) return null
+        val remaining = options.targetMinutes * 60L - totals(today, emptyList(), current).reportedSeconds
+        if (remaining <= 0) return null
+        val desired = minOf(remaining, 3600L)
+        val book = ReadingBook(account, novel.id, novel.title)
+        var end = now / 1000 * 1000
+        var available = 0L
+        var best: ReportRequest? = null
+
+        fun consider(start: Long) {
+            val seconds = minOf(desired, (end - start) / 1000)
+            if (seconds <= 0) return
+            available += seconds
+            if (seconds > (best?.seconds ?: 0)) best = ReportRequest(book, seconds.toInt(), end)
         }
+
+        for (row in current.sortedByDescending { it.end }) {
+            if (row.state == ReportState.FAILED) continue
+            consider(row.end)
+            if (best?.seconds?.toLong() == desired) return best
+            end = minOf(end, row.start / 1000 * 1000)
+        }
+        consider(today)
+        // 午夜后若时间不足，等到有足够区间再提交，避免每次唤醒都产生零碎记录。
+        return best.takeIf { available >= desired }
     }
 }
 

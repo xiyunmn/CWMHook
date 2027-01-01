@@ -14,17 +14,15 @@ import com.xiyunmn.cwmhook.host.reader.ReaderAccount
 import com.xiyunmn.cwmhook.host.readtime.ReadingDelivery
 import io.github.libxposed.api.XposedModule
 import java.lang.ref.WeakReference
-import java.util.WeakHashMap
 
 internal object ReadTimeFeature : Application.ActivityLifecycleCallbacks {
     const val ID = "readtime"
     private var identity: ReaderAccount? = null
     private var app: Application? = null
     private var journal: ReadTimeJournal? = null
-    private var manual: ActiveReadTime? = null
+    private var reporting: ActiveReadTime? = null
     private var config = LibraryToolsConfig()
     private val timeline = ReadingTimeline()
-    private val held = WeakHashMap<Activity, MutableList<ReadingInterval>>()
     private var window = WeakReference<Activity>(null)
     private val pending = mutableMapOf<HostSubmission, Runnable>()
     private val buffer = mutableListOf<ReadingInterval>()
@@ -32,7 +30,7 @@ internal object ReadTimeFeature : Application.ActivityLifecycleCallbacks {
     private var sampling = false
     val enabled get() = config.readTime && !XposedCompat.isRetiring()
     val active get() = enabled && config.activeReadTime
-    val available get() = identity != null && manual != null && HostReports.available
+    val available get() = identity != null && reporting != null && HostReports.available
 
     fun account(): String? = runCatching { identity?.accountId() }.getOrNull()
 
@@ -49,9 +47,9 @@ internal object ReadTimeFeature : Application.ActivityLifecycleCallbacks {
         installPart("听书计时") { NativeListeningHooks.install(module, loader) }
         installPart("阅读上报记录") { HostReports.install(module, loader) }
         installPart("主动上报") {
-            if (manual == null) manual = ActiveReadTime(application, data, ReadingDelivery(loader))
+            if (reporting == null) reporting = ActiveReadTime(application, data, ReadingDelivery(loader))
         }
-        manual?.configure(active)
+        reporting?.configure(active)
     }
 
     private inline fun installPart(name: String, block: () -> Unit) {
@@ -64,7 +62,7 @@ internal object ReadTimeFeature : Application.ActivityLifecycleCallbacks {
 
     fun applyRuntimeConfig(activity: Activity, config: LibraryToolsConfig) {
         this.config = config
-        manual?.configure(active)
+        reporting?.configure(active)
         if (!enabled) {
             ReadingWindows.close()
             NativeListeningHooks.close()
@@ -78,7 +76,7 @@ internal object ReadTimeFeature : Application.ActivityLifecycleCallbacks {
     fun restore(activity: Activity?) {
         if (!enabled) return
         checkOwner()
-        manual?.foreground(activity)
+        reporting?.foreground(activity)
         ReadingWindows.refresh(activity)
     }
 
@@ -87,7 +85,7 @@ internal object ReadTimeFeature : Application.ActivityLifecycleCallbacks {
         if (lastOwner == current) return
         stopClocks()
         lastOwner = current
-        manual?.invalidate()
+        reporting?.invalidate()
         if (current != null) {
             val now = System.currentTimeMillis()
             journal?.write { begin(current, now) }
@@ -101,11 +99,11 @@ internal object ReadTimeFeature : Application.ActivityLifecycleCallbacks {
             return
         }
         checkOwner()
-        manual?.foreground(activity)
+        reporting?.foreground(activity)
     }
 
-    override fun onActivityPaused(activity: Activity) { manual?.pause(activity) }
-    override fun onActivityDestroyed(activity: Activity) { held.remove(activity) }
+    override fun onActivityPaused(activity: Activity) { reporting?.pause(activity) }
+    override fun onActivityDestroyed(activity: Activity) = Unit
     override fun onActivityCreated(activity: Activity, state: Bundle?) = Unit
     override fun onActivityStarted(activity: Activity) = Unit
     override fun onActivityStopped(activity: Activity) = Unit
@@ -140,7 +138,7 @@ internal object ReadTimeFeature : Application.ActivityLifecycleCallbacks {
                 // 音频会逐段切换输出，合并短时间内的落盘。
                 if (buffer.size == 1) main.postDelayed(saveAudio, 5000L)
             }
-            if (!sampling) manual?.schedule()
+            if (!sampling) reporting?.schedule()
         }
     }
 
@@ -157,15 +155,7 @@ internal object ReadTimeFeature : Application.ActivityLifecycleCallbacks {
     }
 
     private fun record(part: ReadingInterval) {
-        if (part.end <= part.start) return
-        buffer += part
-        if (part.kind != ReadKind.NOVEL) return
-        val owner = window.get() ?: return
-        val parts = held.getOrPut(owner) { mutableListOf() }
-        val previous = parts.lastOrNull()
-        if (previous != null && previous.book == part.book && previous.end == part.start) {
-            parts[parts.lastIndex] = previous.copy(end = part.end)
-        } else parts += part
+        if (part.end > part.start) buffer += part
     }
 
     private fun flush() {
@@ -181,29 +171,21 @@ internal object ReadTimeFeature : Application.ActivityLifecycleCallbacks {
         sampling = false
         buffer += timeline.checkpoint(System.currentTimeMillis(), SystemClock.elapsedRealtime(), null)
         window.clear()
-        held.clear()
         flush()
     }
 
     internal fun live() = buffer.toList() + timeline.current(SystemClock.elapsedRealtime())
     internal fun interrupted() = timeline.running || pending.isNotEmpty()
 
-    /** 仅在宿主生命周期明确跳过整个提交、又有本窗口真实可见区间时才允许补报。 */
-    fun readerSaved(activity: Activity, skipped: Boolean) {
+    fun readerSaved(activity: Activity) {
         if (window.get() === activity) change(ReadKind.NOVEL, null)
-        val parts = held.remove(activity) ?: return
-        if (!enabled || !skipped || !available) return
-        val owner = account() ?: return
-        if (!ReaderAccount.signedIn(owner) || parts.any { it.book.account != owner }) return
-        journal?.write { ready(parts) }
-        manual?.schedule()
     }
 
     fun hostStarted(event: HostSubmission) {
         val data = journal ?: return
         if (!ModuleLifetime.beginTask()) return
         // 另一个提交可能刚取得了数据库占用，等待回主线程。即使宿主同步完成也要让它重新核对。
-        manual?.invalidate()
+        reporting?.invalidate()
         val now = System.currentTimeMillis()
         val timeout = Runnable { hostFinished(event, ReportState.UNKNOWN, null, "") }
         pending[event] = timeout
@@ -225,7 +207,7 @@ internal object ReadTimeFeature : Application.ActivityLifecycleCallbacks {
             // write 接管落盘期间的代次保护。迟到的回执不再持有网络阶段的计数。
             if (timeout != null) ModuleLifetime.finishTask()
         }
-        manual?.schedule()
+        reporting?.schedule()
     }
 
     fun observe(activity: Activity, listener: (ReadTimeSnapshot) -> Unit): AutoCloseable {
@@ -234,13 +216,13 @@ internal object ReadTimeFeature : Application.ActivityLifecycleCallbacks {
         val subscription = data.observe(listener)
         return AutoCloseable {
             subscription.close()
-            manual?.schedule()
+            reporting?.schedule()
         }
     }
 
-    fun submit(activity: Activity, input: ManualReport) {
+    fun submit(activity: Activity, input: ReportRequest) {
         val key = input.book.account
-        if (active && key == account()) manual?.submit(activity, key, input) else journal?.changed()
+        if (active && key == account()) reporting?.submit(activity, key, input) else journal?.changed()
     }
 
     fun saveLibrary(account: String, library: ReportLibrary, saved: (Boolean) -> Unit) {
@@ -258,13 +240,13 @@ internal object ReadTimeFeature : Application.ActivityLifecycleCallbacks {
             saved(false)
             return
         }
-        manual?.invalidate()
+        reporting?.invalidate()
         data.launch {
             val success = runCatching { query(write) }.isSuccess
             saved(success && account == account())
             if (success) {
                 changed()
-                manual?.schedule()
+                reporting?.schedule()
             } else message(account, "本账号设置保存失败，请重试")
         }
     }
@@ -276,9 +258,8 @@ internal object ReadTimeFeature : Application.ActivityLifecycleCallbacks {
             return
         }
         val now = System.currentTimeMillis()
-        manual?.invalidate()
+        reporting?.invalidate()
         timeline.checkpoint(now, SystemClock.elapsedRealtime(), account)
-        held.clear()
         buffer.clear()
         data.launch {
             query { clear(account, now) }
@@ -288,17 +269,16 @@ internal object ReadTimeFeature : Application.ActivityLifecycleCallbacks {
 
     fun close() {
         app?.unregisterActivityLifecycleCallbacks(this)
-        manual?.configure(false)
+        reporting?.configure(false)
         ReadingWindows.close()
         NativeListeningHooks.close()
         HostReports.close()
         val last = buffer + timeline.checkpoint(System.currentTimeMillis(), SystemClock.elapsedRealtime(), null)
         journal?.close(last)
         pending.clear()
-        held.clear()
         buffer.clear()
         window.clear()
-        manual = null
+        reporting = null
         journal = null
         app = null
     }

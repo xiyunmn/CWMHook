@@ -22,9 +22,7 @@ internal class HostSubmission(
 
 /** 371 的三个页面、同步断网回调和异步 getData 均在主线程。仅在原调用期间持有页面。 */
 internal object HostReports {
-    private class Save(val page: ReportHost.Page, val activity: Activity, val kind: ReadKind?) {
-        var skipped = false
-    }
+    private class Save(val page: ReportHost.Page, val activity: Activity, val kind: ReadKind?)
 
     private class Attempt(val event: HostSubmission, val time: String) {
         var cacheSeen = false
@@ -44,8 +42,7 @@ internal object HostReports {
 
     @Volatile private var installed = false
     private var retryInstalled = false
-    val available: Boolean get() = installed && retryInstalled && skip != null
-    private var skip: ReportHost.ReaderSkip? = null
+    val available: Boolean get() = installed && retryInstalled
     private var saving: Save? = null
     private var dispatching: Attempt? = null
     private val pending = WeakHashMap<Any, Attempt>()
@@ -58,7 +55,6 @@ internal object HostReports {
             check(hooks.intercept(host.deliver, "result", ::delivered))
             check(hooks.intercept(host.submit, "submit", ::submitted))
             watch(hooks, host.reader, ReadKind.NOVEL)
-            hooks.target("阅读时长 · 小说跳过提交") { skip = host.ReaderSkip() }
             hooks.target("阅读时长 · 宿主补传") {
                 watch(hooks, host.retry(), null)
                 retryInstalled = true
@@ -77,19 +73,13 @@ internal object HostReports {
             val previous = saving
             val scope = if (ReadTimeFeature.enabled) Save(page, activity, kind) else null
             saving = scope
-            if (scope != null && kind == ReadKind.NOVEL) {
-                scope.skipped = runCatching { skip?.skipped(activity) == true }.getOrDefault(false)
-            }
-            var returned = false
             try {
-                val result = chain.proceed()
-                returned = true
-                result
+                chain.proceed()
             } finally {
                 if (installed && saving === scope) {
                     saving = previous
                     if (kind == ReadKind.NOVEL) {
-                        runCatching { ReadTimeFeature.readerSaved(activity, returned && scope?.skipped == true) }
+                        runCatching { ReadTimeFeature.readerSaved(activity) }
                     }
                 }
             }
@@ -99,8 +89,6 @@ internal object HostReports {
     private fun onMain() = Looper.myLooper() === Looper.getMainLooper()
 
     private fun Save.identify(task: Any, arguments: Any?): Attempt? {
-        // 保存期间一旦进入时长提交路径，即使无法关联到具体任务也不能再认定为跳过。
-        skipped = false
         if (!page.owns(activity, task)) return null
         if (task in pending || arguments !is Array<*>) return null
         val account = ReadTimeFeature.account() ?: return null
@@ -153,7 +141,6 @@ internal object HostReports {
 
     private fun queued(chain: Chain) {
         if (!onMain()) return
-        saving?.skipped = false
         val attempt = dispatching ?: return
         val event = attempt.event
         // 宿主从 Activity 重读书号和结束时间，快速切后台后可能已经变成另一段。
@@ -167,7 +154,6 @@ internal object HostReports {
     fun close() {
         installed = false
         retryInstalled = false
-        skip = null
         saving = null
         dispatching = null
         pending.clear()

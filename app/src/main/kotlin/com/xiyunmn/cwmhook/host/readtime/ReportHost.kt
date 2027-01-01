@@ -17,7 +17,6 @@ internal class ReportHost(loader: ClassLoader) : HostSymbols(loader) {
         const val TASK = "$NOVEL.task.task.bookcity.SaveTimeTask"
         const val COMIC = "$NOVEL.activity.bookshelf.reader.comic.ComicReadActivity"
         const val BOOK = "$NOVEL.task.data.common.BookInfo"
-        const val CHAPTER = "$NOVEL.task.data.common.ChapterInfo"
         val timestamp = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss").withResolverStyle(ResolverStyle.STRICT)
     }
 
@@ -85,38 +84,6 @@ internal class ReportHost(loader: ClassLoader) : HostSymbols(loader) {
             val book = info?.get(activity)?.takeIf { bookId.invoke(it) == id }
             val name = book?.let { title.invoke(it) as? String }.orEmpty()
             return Submission(id, name, time, end, seconds)
-        }
-    }
-
-    inner class ReaderSkip {
-        private val send = field(READER_ACTIVITY, "isSendAll")
-        private val chapters = field(READER_ACTIVITY, "chapterList")
-        private val cached = field(READER_ACTIVITY, "cacheCurIndex")
-        private val current = field(READER_ACTIVITY, "curIndex")
-        private val chapterId = field(READER_ACTIVITY, "curChapterId")
-        private val id = field(READER_ACTIVITY, "book_id")
-        private val info = field(READER_ACTIVITY, "bookInfo")
-        private val start = field(READER_ACTIVITY, "startTimeString")
-        private val loading = field(READER_ACTIVITY, "isLoading")
-        private val chapterBook = method(CHAPTER, "getBook_id")
-        private val chapter = method(CHAPTER, "getChapter_id")
-        private val valid = method(CHAPTER, "getIs_valid")
-        private val access = method(CHAPTER, "getAuth_access")
-
-        // D4 #48814 先检查目录范围，随后才因 isSendAll=false 返回。缺少任务本身不能证明跳过。
-        fun skipped(activity: Activity): Boolean {
-            if (send.getBoolean(activity) || loading.getBoolean(activity)) return false
-            val list = chapters.get(activity) as? List<*> ?: return false
-            if (list.getOrNull(cached.getInt(activity)) == null) return false
-            val item = list.getOrNull(current.getInt(activity)) ?: return false
-            val book = id.get(activity) as? String ?: return false
-            if (book.isBlank() || book == "0" || bookId.invoke(info.get(activity) ?: return false) != book) return false
-            val currentId = chapterId.get(activity) as? String ?: return false
-            if (currentId.isBlank() || currentId == "0" || chapterBook.invoke(item) != book ||
-                chapter.invoke(item) != currentId || valid.invoke(item) != 1 || access.invoke(item) != 1
-            ) return false
-            val from = millis(start.get(activity) as? String ?: return false) ?: return false
-            return from > 0 && System.currentTimeMillis() - from >= 1000L
         }
     }
 }

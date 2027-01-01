@@ -51,7 +51,7 @@ internal class ReadTimeEditor(data: ReadTimeSnapshot) {
     var minutes by mutableStateOf("")
     var end by mutableStateOf<Long?>(null)
     var picking by mutableStateOf(false)
-    var autoDraft by mutableStateOf(data.options)
+    var targetMinutes by mutableIntStateOf(data.options.targetMinutes)
     val autoScroll = ScrollState(0)
     private val stack = mutableStateListOf<Page>()
     val pages: List<Page> get() = stack
@@ -72,9 +72,9 @@ internal class ReadTimeEditor(data: ReadTimeSnapshot) {
         val coversParent get() = visible.targetState && visible.isIdle && !preview.moving
     }
 
-    fun openAutomatic(options: ReadTimeOptions) {
+    fun openAutomatic(minutes: Int) {
         if (saving || nested) return
-        autoDraft = options
+        targetMinutes = minutes
         stack.add(Page(isLibrary = false))
     }
 
@@ -178,8 +178,10 @@ internal fun ReadTimeSettings(
                             ReportLibraryPage(activity, covers, editor, data, Modifier.weight(1f))
                             ReadTimeFooter(R.string.read_time_done, true, back)
                         } else {
-                            AutomaticPage(activity, covers, editor, data, editor.autoDraft, Modifier.weight(1f))
-                            ReadTimeFooter(R.string.read_time_save, !editor.saving) { editor.saveAutomatic(editor.autoDraft) }
+                            AutomaticPage(activity, covers, editor, data, Modifier.weight(1f))
+                            ReadTimeFooter(R.string.read_time_save, !editor.saving) {
+                                editor.saveAutomatic(data.options.copy(targetMinutes = editor.targetMinutes))
+                            }
                         }
                     }
                 }
@@ -252,20 +254,17 @@ private fun ReadTimeHome(
 ) {
     var panel by remember { mutableStateOf<ReadTimePanel?>(null) }
     val enabled = config.readTime && config.activeReadTime
+    val showReporting = enabled && data.loggedIn
     val books = editor.library.books
     val focus = LocalFocusManager.current
     Column(modifier) {
         ReadTimeOverview(data) { panel = it }
-        ModuleGroup {
+        ModuleGroup(stringResource(R.string.read_time_report_settings)) {
             CardListGroup {
                 item {
-                    SettingsSwitchRow(config.readTime, { onChange(config.copy(readTime = it)) },
-                        stringResource(R.string.settings_read_time))
-                }
-                item {
                     val hint = when {
-                        !data.loggedIn -> R.string.read_time_guest
                         !config.readTime -> R.string.read_time_off
+                        !data.loggedIn -> R.string.read_time_guest
                         !data.available -> R.string.read_time_unavailable
                         enabled && !data.active -> R.string.read_time_apply
                         else -> null
@@ -276,32 +275,33 @@ private fun ReadTimeHome(
                         summary = hint?.let { stringResource(it) },
                     )
                 }
-                if (enabled && data.loggedIn) item {
-                    ReportLink(
-                        stringResource(R.string.read_time_library),
-                        stringResource(R.string.read_time_books, books.size),
-                    ) {
-                        focus.clearFocus()
-                        editor.openLibrary()
+                if (showReporting) {
+                    item {
+                        ReportLink(
+                            stringResource(R.string.read_time_library),
+                            stringResource(R.string.read_time_books, books.size),
+                        ) {
+                            focus.clearFocus()
+                            editor.openLibrary()
+                        }
+                    }
+                    item {
+                        SettingsSwitchRow(
+                            checked = data.options.automatic,
+                            onCheckedChange = { editor.saveAutomatic(data.options.copy(automatic = it)) },
+                            title = stringResource(R.string.read_time_auto),
+                            summary = automaticSummary(data, books.isEmpty()),
+                            onOpen = {
+                                focus.clearFocus()
+                                editor.openAutomatic(data.options.targetMinutes)
+                            },
+                        )
                     }
                 }
             }
         }
-        if (enabled && data.loggedIn) {
+        if (showReporting) {
             ManualReportForm(activity, covers, editor, data)
-            ModuleGroup {
-                SettingsSwitchRow(
-                    checked = data.options.automatic,
-                    onCheckedChange = { editor.saveAutomatic(data.options.copy(automatic = it)) },
-                    title = stringResource(R.string.read_time_auto),
-                    summary = stringResource(R.string.read_time_goal, data.options.targetMinutes,
-                        automaticProgress(data, data.options.targetMinutes, books.isEmpty())),
-                    onOpen = {
-                        focus.clearFocus()
-                        editor.openAutomatic(data.options)
-                    },
-                )
-            }
         } else if (data.status.isNotBlank()) ReadTimeCaption(data.status)
         ModuleGroup(stringResource(R.string.read_time_history)) {
             CardListGroup {
@@ -317,7 +317,13 @@ private fun ReadTimeHome(
                 }
             }
         }
-        if (data.since > 0) ReadTimeCaption(stringResource(R.string.read_time_since, readingDate(data.since)))
+        if (data.since > 0) {
+            Text(
+                stringResource(R.string.read_time_since, readingDate(data.since)),
+                modifier = Modifier.padding(horizontal = 32.dp).padding(bottom = 12.dp),
+                style = COUITheme.textStyles.bodyXS, color = COUITheme.colorScheme.labelSecondary,
+            )
+        }
     }
     when (val open = panel) {
         null -> Unit
@@ -342,7 +348,7 @@ internal fun ReportLink(title: String, value: String? = null, onClick: () -> Uni
     ArrowPreference(
         title, modifier = Modifier.cancelMovedTaps(), insideMargin = settingsRowInsets, onClick = onClick,
         endActions = {
-            if (value != null) Text(value, style = COUITheme.textStyles.bodyM, color = COUITheme.colorScheme.labelSecondary)
+            if (value != null) Text(value, style = COUITheme.textStyles.bodyS, color = COUITheme.colorScheme.labelSecondary)
         },
     )
 }

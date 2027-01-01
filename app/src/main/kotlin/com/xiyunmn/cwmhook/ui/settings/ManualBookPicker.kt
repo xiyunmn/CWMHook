@@ -76,7 +76,7 @@ internal fun BookInfo(
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(book.name(), maxLines = 1, overflow = TextOverflow.Ellipsis,
                 style = COUITheme.textStyles.headlineXS, color = colors.labelPrimary)
-            val style = COUITheme.textStyles.bodyS
+            val style = if (detailed) COUITheme.textStyles.bodyS else COUITheme.textStyles.bodyXS
             if (detailed) {
                 if (book.author.isNotBlank()) Text(book.author, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     style = style, color = colors.labelSecondary)

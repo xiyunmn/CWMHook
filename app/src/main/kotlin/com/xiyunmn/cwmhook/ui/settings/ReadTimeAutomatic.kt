@@ -5,31 +5,43 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.xiyunmn.cwmhook.R
 import com.xiyunmn.cwmhook.core.compose.ModuleGroup
 import com.xiyunmn.cwmhook.core.compose.ModuleOverlayDialog
-import com.xiyunmn.cwmhook.feature.advancedsearch.SearchAction
-import com.xiyunmn.cwmhook.feature.readtime.ReadTimeOptions
+import com.xiyunmn.cwmhook.core.compose.cancelMovedTaps
 import com.xiyunmn.cwmhook.feature.readtime.ReadTimeSnapshot
 import com.xiyunmn.cwmhook.host.bookshelf.ShelfCoverLoader
 import io.github.suqi8.coui.kmp.basic.*
 import io.github.suqi8.coui.kmp.layout.DialogButtonBar
 import io.github.suqi8.coui.kmp.layout.DialogButtonBarAction
+import io.github.suqi8.coui.kmp.preference.PreferenceCategory
+import io.github.suqi8.coui.kmp.preference.PreferenceCategoryDefaults
 import io.github.suqi8.coui.kmp.theme.COUITheme
 
+private fun ReadTimeSnapshot.automaticNotice(remaining: Long, empty: Boolean): Int? = when {
+    !options.automatic || remaining <= 0 -> null
+    empty -> R.string.read_time_auto_empty
+    targetPending -> R.string.read_time_auto_wait
+    options.pausedUntil > System.currentTimeMillis() -> R.string.read_time_auto_paused
+    else -> null
+}
+
 @Composable
-internal fun automaticProgress(data: ReadTimeSnapshot, minutes: Int, empty: Boolean): String {
-    val remaining = minutes * 60L - data.targetSeconds
-    return when {
-        remaining <= 0 -> stringResource(R.string.read_time_met)
-        empty -> stringResource(R.string.read_time_auto_empty)
-        data.targetPending -> stringResource(R.string.read_time_auto_wait)
-        else -> stringResource(R.string.read_time_remaining, compactDuration(remaining))
-    }
+private fun progressLabel(remaining: Long): String =
+    if (remaining <= 0) stringResource(R.string.read_time_met)
+    else stringResource(R.string.read_time_remaining, compactDuration(remaining))
+
+@Composable
+internal fun automaticSummary(data: ReadTimeSnapshot, empty: Boolean): String {
+    val goal = stringResource(R.string.read_time_goal, data.options.targetMinutes)
+    if (!data.options.automatic) return goal
+    val remaining = data.options.targetMinutes * 60L - data.targetSeconds
+    val notice = data.automaticNotice(remaining, empty)
+    return if (notice != null) stringResource(notice)
+    else stringResource(R.string.read_time_goal_progress, goal, progressLabel(remaining))
 }
 
 @Composable
@@ -38,47 +50,55 @@ internal fun AutomaticPage(
     covers: ShelfCoverLoader,
     editor: ReadTimeEditor,
     data: ReadTimeSnapshot,
-    draft: ReadTimeOptions,
     modifier: Modifier,
 ) {
     var choosing by remember { mutableStateOf(false) }
     val books = editor.library.books
     val colors = COUITheme.colorScheme
-    val target = draft.targetMinutes
+    val styles = COUITheme.textStyles
+    val target = editor.targetMinutes
+    val remaining = target * 60L - data.targetSeconds
     Column(modifier.fillMaxWidth().verticalScroll(editor.autoScroll).padding(top = 8.dp)) {
         ModuleGroup {
-            CardListGroup {
-                item {
-                    SettingsSwitchRow(draft.automatic, { editor.autoDraft = draft.copy(automatic = it) },
-                        stringResource(R.string.read_time_auto), enabled = !editor.saving)
+            ReportLink(stringResource(R.string.read_time_target), stringResource(R.string.read_time_minute_count, target)) {
+                if (!editor.saving) choosing = true
+            }
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 6.dp, bottom = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                FlowRow(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        stringResource(R.string.read_time_progress_reported, compactDuration(data.targetSeconds)),
+                        modifier = Modifier.padding(end = 8.dp), style = styles.bodyS, color = colors.primaryText,
+                    )
+                    Text(progressLabel(remaining), style = styles.bodyS, color = colors.labelSecondary)
                 }
-                item {
-                    ReportLink(stringResource(R.string.read_time_target), stringResource(R.string.read_time_minute_count, target)) {
-                        if (!editor.saving) choosing = true
-                    }
-                }
+                LinearProgressIndicator(
+                    modifier = Modifier.fillMaxWidth(),
+                    progress = (data.targetSeconds / (target * 60f)).coerceIn(0f, 1f),
+                )
+                val notice = data.automaticNotice(remaining, books.isEmpty())
+                Text(
+                    data.status.ifBlank { stringResource(notice ?: R.string.read_time_auto_hint) },
+                    style = styles.bodyXS, color = colors.labelSecondary,
+                )
             }
         }
-        if (data.status.isNotBlank()) ReadTimeCaption(data.status)
-        ModuleGroup(stringResource(R.string.read_time_progress)) {
-            BasicComponent(
-                title = stringResource(R.string.read_time_progress_reported), insideMargin = settingsRowInsets,
-                endActions = {
-                    Text(compactDuration(data.targetSeconds), style = COUITheme.textStyles.bodyM, color = colors.primaryText)
-                },
-            )
-            LinearProgressIndicator(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                progress = (data.targetSeconds / (target * 60f)).coerceIn(0f, 1f),
-            )
-            ReadTimeCaption(automaticProgress(data, target, books.isEmpty()))
-        }
-        ReadTimeCaption(stringResource(R.string.read_time_auto_hint))
-        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(stringResource(R.string.read_time_library), modifier = Modifier.weight(1f).padding(start = 14.dp),
-                style = COUITheme.textStyles.bodyS, color = colors.labelSecondary)
-            SearchAction(stringResource(R.string.read_time_manage), { editor.openLibrary() }, enabled = !editor.saving)
-        }
+        PreferenceCategory(
+            title = stringResource(R.string.read_time_order),
+            endWidget = {
+                if (books.isNotEmpty()) {
+                    PreferenceCategoryDefaults.TextButton(
+                        stringResource(R.string.read_time_manage), { editor.openLibrary() }, Modifier.cancelMovedTaps(),
+                    )
+                }
+            },
+        )
         ModuleGroup {
             if (books.isEmpty()) {
                 ReportLink(stringResource(R.string.read_time_add_book)) { editor.openLibrary() }
@@ -89,7 +109,7 @@ internal fun AutomaticPage(
                             BasicComponent(
                                 insideMargin = settingsRowInsets,
                                 startAction = {
-                                    Text((index + 1).toString(), style = COUITheme.textStyles.bodyM, color = colors.labelSecondary)
+                                    Text((index + 1).toString(), style = styles.bodyS, color = colors.labelSecondary)
                                 },
                             ) { BookInfo(activity, covers, book) }
                         }
@@ -97,7 +117,6 @@ internal fun AutomaticPage(
                 }
             }
         }
-        ReadTimeCaption(stringResource(R.string.read_time_library_hint))
     }
     if (choosing) {
         var show by remember { mutableStateOf(true) }
@@ -117,7 +136,7 @@ internal fun AutomaticPage(
                 positive = DialogButtonBarAction(
                     stringResource(R.string.read_time_ok), recommended = true, enabled = show && minutes != null,
                 ) {
-                    if (minutes != null) editor.autoDraft = draft.copy(targetMinutes = minutes)
+                    if (minutes != null) editor.targetMinutes = minutes
                     show = false
                 },
             )

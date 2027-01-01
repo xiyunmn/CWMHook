@@ -6,7 +6,7 @@ internal data class ReadingBook(val account: String, val id: String, val title: 
 
 internal enum class ReportSource { HOST, RETRY, MANUAL, AUTO }
 
-internal enum class ReportState { READY, SENDING, SUCCESS, FAILED, UNKNOWN, QUEUED }
+internal enum class ReportState { SENDING, SUCCESS, FAILED, UNKNOWN, QUEUED }
 
 internal data class ReadingInterval(
     val book: ReadingBook,
@@ -44,17 +44,18 @@ internal data class ReadTimeOptions(
     val automatic: Boolean = false,
     val targetMinutes: Int = 60,
     val library: ReportLibrary = ReportLibrary(),
+    val pausedUntil: Long = 0,
 )
 
-/** 预览时固定时间，确认前后共用同一个区间。手动填写的记录只进上报账本。 */
-internal data class ManualReport(val book: ReadingBook, val minutes: Int, val end: Long) {
-    val start get() = end - minutes * 60_000L
+/** 手动预览和自动补足都固定到整秒，主动上报只写入上报记录。 */
+internal data class ReportRequest(val book: ReadingBook, val seconds: Int, val end: Long) {
+    val start get() = end - seconds * 1000L
 
-    fun validAt(now: Long) = minutes in 1..1440 && book.id.isNotBlank() &&
+    fun validAt(now: Long) = seconds in 1..86_400 && book.id.isNotBlank() && book.id != "0" &&
         end % 1000L == 0L && end in (now - 86_400_000L)..now
 
     fun conflictsWith(row: ReadingReport) = book.account == row.book.account && row.kind == ReadKind.NOVEL &&
-        row.state != ReportState.READY && row.state != ReportState.FAILED && start < row.end && end > row.start
+        row.state != ReportState.FAILED && start < row.end && end > row.start
 }
 
 internal data class ReadTimeSnapshot(

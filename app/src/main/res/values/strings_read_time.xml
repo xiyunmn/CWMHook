@@ -11,8 +11,9 @@
     <string name="read_time_hms">%1$d 小时 %2$d 分 %3$d 秒</string>
     <string name="read_time_ms">%1$d 分 %2$d 秒</string>
     <string name="read_time_seconds">%1$d 秒</string>
+    <string name="read_time_report_settings">上报设置</string>
     <string name="read_time_active">主动上报</string>
-    <string name="read_time_off">开启阅读时长后可用</string>
+    <string name="read_time_off">请先在上一级开启「阅读时长」</string>
     <string name="read_time_guest">游客仅统计本机阅读时长，登录后可上报</string>
     <string name="read_time_unavailable">主动上报暂不可用，可查看统计和记录</string>
     <string name="read_time_apply">请先保存并应用开关设置，再确认上报</string>
@@ -69,16 +70,18 @@
     <string name="read_time_conflict">与已上报或待确认的时段重叠，请调整时长或结束时间</string>
 
     <string name="read_time_auto">每日自动补足</string>
-    <string name="read_time_auto_wait">有上报结果待确认，已暂停补足</string>
+    <string name="read_time_auto_wait">等待上报结果，已暂停补足</string>
+    <string name="read_time_auto_paused">今日已暂停，重新开启可恢复</string>
     <string name="read_time_auto_empty">书库为空，已暂停补足</string>
-    <string name="read_time_goal">每日目标 %1$d 分钟 · %2$s</string>
+    <string name="read_time_goal">目标 %1$d 分钟</string>
+    <string name="read_time_goal_progress">%1$s · %2$s</string>
     <string name="read_time_met">今日已达标</string>
-    <string name="read_time_remaining">距目标还差 %1$s</string>
-    <string name="read_time_progress">今日进度</string>
-    <string name="read_time_progress_reported">已成功上报</string>
-    <string name="read_time_auto_hint">今天手动上报成功的时长也计入目标。自动补足使用书库中今天尚未上报的小说阅读记录。</string>
+    <string name="read_time_remaining">还差 %1$s</string>
+    <string name="read_time_progress_reported">今日已上报 %1$s</string>
+    <string name="read_time_auto_hint">手动上报也计入每日目标。</string>
+    <string name="read_time_order">选书顺序</string>
     <string name="read_time_target">每日目标</string>
-    <string name="read_time_save">保存本账号设置</string>
+    <string name="read_time_save">保存每日目标</string>
 
     <string name="read_time_history">记录管理</string>
     <string name="read_time_intervals">阅读明细</string>
@@ -98,7 +101,6 @@
     <string name="read_time_host">宿主提交</string>
     <string name="read_time_retry">宿主补传</string>
     <string name="read_time_all">全部</string>
-    <string name="read_time_ready">待上报</string>
     <string name="read_time_sending">上报中</string>
     <string name="read_time_success">上报成功</string>
     <string name="read_time_failed">上报失败</string>
